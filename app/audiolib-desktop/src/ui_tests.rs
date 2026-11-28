@@ -929,19 +929,38 @@ fn result_favorite_cell_never_selects_or_auditions_the_row() {
     }
 }
 
-fn result_row_position(ui: &AppWindow, label: &str) -> slint::LogicalPosition {
-    let row = ElementHandle::find_by_accessible_label(ui, label)
-        .find(|element| element.accessible_role() == Some(AccessibleRole::ListItem))
-        .unwrap_or_else(|| panic!("Missing result row: {label}"));
-    // The leading cell owns favorites. Selection/preview/drag checks must hit
-    // the row's content area rather than accidentally testing that button.
-    let hit = row
-        .query_descendants()
-        .match_id("AppWindow::result-hit")
-        .find_first()
-        .expect("the classic result content hit area");
+pub(crate) fn result_row_position(ui: &AppWindow, label: &str) -> slint::LogicalPosition {
+    try_result_row_position(ui, label).unwrap()
+}
+
+pub(crate) fn try_result_row_position(
+    ui: &AppWindow,
+    label: &str,
+) -> Result<slint::LogicalPosition, String> {
+    let find_row = |name: &str| {
+        ElementHandle::find_by_accessible_label(ui, name)
+            .find(|element| element.accessible_role() == Some(AccessibleRole::ListItem))
+    };
+    let row = find_row(label)
+        .or_else(|| {
+            let prefix = if ui.get_chinese() {
+                "已播放："
+            } else {
+                "Played: "
+            };
+            find_row(&format!("{prefix}{label}"))
+        })
+        .ok_or_else(|| format!("Missing result row: {label}"))?;
+    // The leading cell owns favorites. Use the content target of the displayed row.
+    let hit = ["AppWindow::result-hit", "AppWindow::studio-result-hit"]
+        .iter()
+        .find_map(|id| row.query_descendants().match_id(*id).find_first())
+        .ok_or_else(|| format!("Missing result content hit area: {label}"))?;
     let origin = hit.absolute_position();
-    slint::LogicalPosition::new(origin.x + 8.0, origin.y + hit.size().height / 2.0)
+    Ok(slint::LogicalPosition::new(
+        origin.x + 8.0,
+        origin.y + hit.size().height / 2.0,
+    ))
 }
 
 pub(crate) fn click_label(ui: &AppWindow, label: &str) {
@@ -2209,6 +2228,7 @@ fn menu_bar_record_actions_use_displayed_id_and_current_folder_path() {
     ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
     ui.set_has_selection(true);
     ui.set_selected_id("42".into());
+    ui.set_selected_folder_id("45".into());
     ui.set_selected_folder_path("D:\\Sounds\\Aircraft".into());
     // The result page may refresh while the inspector still displays record 42.
     ui.set_rows(ModelRc::new(VecModel::from(vec![AudioRow {
@@ -2224,7 +2244,8 @@ fn menu_bar_record_actions_use_displayed_id_and_current_folder_path() {
     });
     let folders = Rc::new(RefCell::new(Vec::new()));
     let observed = folders.clone();
-    ui.on_folder_action_requested(move |path, action| {
+    ui.on_folder_action_requested(move |id, path, action| {
+        assert_eq!(id.as_str(), "45");
         observed.borrow_mut().push((path.to_string(), action));
     });
     let library = Rc::new(RefCell::new(Vec::new()));
@@ -3271,6 +3292,7 @@ fn folder_context_menu_uses_window_coordinates_and_retains_its_original_path() {
     // Windows workbenches now render their commands inside the main view.
     ui.set_native_macos(true);
     let original = FolderRow {
+        id: "9007199254740993".into(),
         name: "Original folder".into(),
         path: "D:\\Sounds\\Original".into(),
         ..Default::default()
@@ -3278,7 +3300,8 @@ fn folder_context_menu_uses_window_coordinates_and_retains_its_original_path() {
     ui.set_folders(ModelRc::new(VecModel::from(vec![original.clone()])));
     let actions = Rc::new(RefCell::new(Vec::new()));
     let observed = actions.clone();
-    ui.on_folder_action_requested(move |path, action| {
+    ui.on_folder_action_requested(move |id, path, action| {
+        assert_eq!(id.as_str(), "9007199254740993");
         observed.borrow_mut().push((path.to_string(), action));
     });
     ui.show().unwrap();
@@ -3290,8 +3313,9 @@ fn folder_context_menu_uses_window_coordinates_and_retains_its_original_path() {
     let popup = slint::LogicalPosition::new(400.0, 300.0);
     ui.invoke_show_folder_menu(original.clone(), popup);
     ui.set_folders(ModelRc::new(VecModel::from(vec![FolderRow {
+        id: "2".into(),
         name: "Replacement folder".into(),
-        path: "D:\\Sounds\\Replacement".into(),
+        path: "D:\\Sounds\\original".into(),
         ..Default::default()
     }])));
     let open = ElementHandle::find_by_accessible_label(&ui, "Open in Finder")
@@ -3309,6 +3333,20 @@ fn folder_context_menu_uses_window_coordinates_and_retains_its_original_path() {
         ),
     );
     assert_eq!(&*actions.borrow(), &[("D:\\Sounds\\Original".into(), 0)]);
+    ui.invoke_show_folder_menu(original.clone(), popup);
+    let remove = ElementHandle::find_by_accessible_label(&ui, "Remove folder from library…")
+        .next()
+        .expect("remove folder context action");
+    let origin = remove.absolute_position();
+    let size = remove.size();
+    click_at(
+        &ui,
+        slint::LogicalPosition::new(
+            popup.x + origin.x + size.width / 2.0,
+            popup.y + origin.y + size.height / 2.0,
+        ),
+    );
+    assert_eq!(actions.borrow()[1], ("D:\\Sounds\\Original".into(), 1));
     ui.invoke_show_folder_menu(original, popup);
     let rescan = ElementHandle::find_by_accessible_label(&ui, "Full scan this folder…")
         .next()
@@ -3327,7 +3365,7 @@ fn folder_context_menu_uses_window_coordinates_and_retains_its_original_path() {
     assert_eq!(ui.get_scan_path(), "D:\\Sounds\\Original");
     assert_eq!(
         actions.borrow().len(),
-        1,
+        2,
         "The context scan must wait for confirmation"
     );
     ui.hide().unwrap();

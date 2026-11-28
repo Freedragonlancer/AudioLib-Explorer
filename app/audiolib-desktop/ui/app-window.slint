@@ -39,7 +39,7 @@ export struct AudioRow {
     wave-state: int,
     wave: image,
 }
-export struct FolderRow { name: string, count: string, path: string, depth: int, expanded: bool, has-children: bool }
+export struct FolderRow { id: string, name: string, count: string, path: string, depth: int, expanded: bool, has-children: bool }
 /// One declared library/album and how many present records carry it.
 export struct AlbumRow { id: string, name: string, count: string, cover: image }
 export { CrumbRow }
@@ -53,7 +53,7 @@ export struct SourceRow { id: string, name: string, subtitle: string, kind: int,
 export struct ServerRootRow { name: string, path: string, status: string, offline: bool, scanning: bool, file-count: string, missing: string, last-scan: string, message: string }
 // Top-level local folders (parent_id IS NULL): the Manage library scan-roots list.
 export struct PathMatchRow { original: string, target: string, reason: string, chosen: bool, available: bool, previous: bool, next: bool }
-export struct LocalScanRootRow { name: string, path: string, file-count: string, invalid: bool }
+export struct LocalScanRootRow { id: string, name: string, path: string, file-count: string, invalid: bool }
 export struct RemoteFolderRow { name: string, path: string }
 export struct RemoteBreadcrumbRow { name: string, path: string }
 export struct VendorMappingRow { label: string, selected: int }
@@ -1549,6 +1549,7 @@ export component AppWindow inherits Window {
         }
     }
     in-out property <int> selected-folder: -1;
+    in property <string> selected-folder-id: "";
     in property <string> selected-folder-path: "";
     in property <[AudioRow]> rows;
     // Keep menu dependencies independent of result-model identity changes.
@@ -2654,7 +2655,7 @@ export component AppWindow inherits Window {
     property <int> filter-count: (root.sample-filter > 0 ? 1 : 0) + (root.bit-filter > 0 ? 1 : 0) + (root.channel-filter > 0 ? 1 : 0) + (root.favorites-only ? 1 : 0) + (root.tagged-only ? 1 : 0) + (root.tag-filter != "" ? max(1, root.tag-term-count) : 0) + (root.color-filter != "" ? 1 : 0) + (root.album-filter != "" ? 1 : 0) + (root.duration-min != "" || root.duration-max != "" ? 1 : 0);
     callback file-action-requested(string, int);
     callback favorite-set-requested(string, bool);
-    callback folder-action-requested(string, int);
+    callback folder-action-requested(string, string, int);
     callback selection-step-requested(int);
     // Keep the native menu state stable when a search crosses an empty page.
     // Slint's Windows menu rebuild temporarily disables native window redraw.
@@ -3095,7 +3096,7 @@ export component AppWindow inherits Window {
             }
             MenuItem { title: root.chinese ? "刷新素材库" : "Refresh library"; enabled: root.menu-ready; shortcut: @keys(F5); activated => { root.refresh-requested(); } }
             MenuSeparator { }
-            MenuItem { title: (root.chinese ? "移除当前目录（保留源文件）…" : "Remove current folder (keep source files)…") + root.removal-suffix; enabled: root.menu-ready && root.selected-folder-path != "" && root.removal-allowed; activated => { root.folder-action-requested(root.selected-folder-path, 1); } }
+            MenuItem { title: (root.chinese ? "移除当前目录（保留源文件）…" : "Remove current folder (keep source files)…") + root.removal-suffix; enabled: root.menu-ready && root.selected-folder-path != "" && root.removal-allowed; activated => { root.folder-action-requested(root.selected-folder-id, root.selected-folder-path, 1); } }
         }
         Menu { title: root.chinese ? "视图" : "View"; enabled: root.menu-ready;
             Menu { title: root.chinese ? "主题" : "Theme";
@@ -5095,12 +5096,12 @@ main-scroll := ScrollView {
         Menu {
             MenuItem { title: root.context-folder.name; enabled: false; }
             MenuSeparator { }
-            MenuItem { title: (root.chinese ? "打开文件夹" : root.native-macos ? "Open in Finder" : "Open in Explorer") + root.ro-suffix; enabled: !root.remote-mode; activated => { root.folder-action-requested(root.context-folder.path, 0); } }
+            MenuItem { title: (root.chinese ? "打开文件夹" : root.native-macos ? "Open in Finder" : "Open in Explorer") + root.ro-suffix; enabled: !root.remote-mode; activated => { root.folder-action-requested(root.context-folder.id, root.context-folder.path, 0); } }
             MenuItem { title: root.chinese ? "复制文件夹路径" : "Copy folder path"; activated => { root.copy-text(root.context-folder.path); } }
             MenuSeparator { }
             MenuItem { title: (root.chinese ? "增量扫描此文件夹…" : "Incremental scan this folder…") + root.ro-suffix; enabled: !root.scanning && !root.remote-mode; activated => { root.prepare-scan(0, root.context-folder.path); } }
             MenuItem { title: (root.chinese ? "全量扫描此文件夹…" : "Full scan this folder…") + root.ro-suffix; enabled: !root.scanning && !root.remote-mode; activated => { root.prepare-scan(1, root.context-folder.path); } }
-            MenuItem { title: (root.chinese ? "从素材库移除目录…" : "Remove folder from library…") + root.removal-suffix; enabled: root.removal-allowed; activated => { root.folder-action-requested(root.context-folder.path, 1); } }
+            MenuItem { title: (root.chinese ? "从素材库移除目录…" : "Remove folder from library…") + root.removal-suffix; enabled: root.removal-allowed; activated => { root.folder-action-requested(root.context-folder.id, root.context-folder.path, 1); } }
             MenuItem { title: (root.chinese ? "添加文件夹…" : "Add folder…") + root.ro-suffix; enabled: !root.scanning && !root.remote-mode; activated => { root.prepare-scan(0, ""); } }
         }
     }

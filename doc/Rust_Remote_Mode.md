@@ -817,7 +817,7 @@ any shared cache entry alive.
    is held 15 s, then closed and resumed with `Range` when needed). A reused entry fetches
    only its missing parts with `If-Range` (strong ETag); a different version replaces the
    entry when nobody reads it and fails with `Changed` otherwise (a selection restarts
-   once). The pcm ETag is opaque (`"<src>-pcm2-…"` today). Each read that waits more than
+   once). The pcm ETag is opaque (`"<src>-pcm3-…"` today). Each read that waits more than
    30 s for data fails (per-read limit in the transport; there is no total body limit).
 4. **FLAC previews** are decoded with Symphonia on the fetch thread into a synthetic
    16/24-bit WAV (header + total frames, so the engine stays WAV-only). The total comes
@@ -1251,7 +1251,7 @@ after an uncertain error such as `408`). Playback tracking is retired; there is 
 per file.
 
 `--url` (e.g. `https://audiolib.example.com:8443`) uses that address for this run only; it
-is normalised like the dialog input and never saved, and the saved token is still sent.
+uses the credentials bound to that endpoint. An unknown endpoint is contacted without a token.
 `remote status` adds `address` (`base_url`, `api_url`, `scheme`, `host`, effective
 `port`, `path_prefix`) and `tls` (verification policy, `trust_store`,
 `self_signed_accepted: false`). `remote test` adds `server_url` (normalised), `tls` (the

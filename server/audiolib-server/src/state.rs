@@ -1183,9 +1183,16 @@ impl AppState {
         let ServedAudio {
             file, path, etag, ..
         } = self.open_audio_reporting(id, progress)?;
-        drop(file);
         progress.clear();
-        let key = WaveformKey::new(self.library_id(), id, &path, &etag, params);
+        // Older detail entries could have been decoded by reopening a replaced path.
+        // Namespace only this cache; list thumbnail identities are independent.
+        let key = WaveformKey::new(
+            self.library_id(),
+            id,
+            &path,
+            &format!("pinned-{etag}"),
+            params,
+        );
         let etag = key.etag(zstd);
         if if_none_match.is_some_and(|value| crate::stream::none_match(value, &etag)) {
             return Ok(WaveformReply::NotModified { etag });
@@ -1198,7 +1205,7 @@ impl AppState {
             Some(json) => json,
             None => {
                 let started = Instant::now();
-                let json = waveform::compute(&path, params, cancel)
+                let json = waveform::compute_file(file, params, cancel)
                     .map_err(|error| self.decode_failure(&path, error))?;
                 tracing::info!(
                     id,

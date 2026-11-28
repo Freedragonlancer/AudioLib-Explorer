@@ -975,6 +975,7 @@ impl SqliteProvider {
         } else {
             path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
         };
+        path_identity::validate_source_path(&resolved)?;
         let reader = self.reader()?;
         // Keep the resolved identity and projected row in one read snapshot;
         // another writer may otherwise reuse the numeric ID between statements.
@@ -1123,6 +1124,8 @@ impl SqliteProvider {
         // (including macOS /var -> /private/var and Windows short names), but
         // retain a missing old path after a physical move or case-only rename.
         // Other I/O failures are errors.
+        path_identity::validate_source_path(source)?;
+        path_identity::validate_source_path(&target)?;
         let requested_source_text = folder_path_text(source).trim_end_matches('/').to_string();
         let resolved_source = match source.canonicalize() {
             Ok(source) => source,
@@ -1141,6 +1144,8 @@ impl SqliteProvider {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => source.to_path_buf(),
             Err(error) => return Err(error.into()),
         };
+        path_identity::validate_source_path(&resolved_source)?;
+        path_identity::validate_source_path(&parent_resolved_source)?;
         let parent_resolved_source_text = folder_path_text(&parent_resolved_source)
             .trim_end_matches('/')
             .to_string();
@@ -1288,6 +1293,7 @@ impl SqliteProvider {
                     desired.display()
                 ))
             })?;
+            path_identity::validate_source_path(&real)?;
             if !relocation_path_matches(&display_path(&real), &display_path(&desired)) {
                 return Err(validation(
                     "Relocation folders must use real paths without directory links",
@@ -1322,6 +1328,7 @@ impl SqliteProvider {
                     ))
                 })?;
             // A directory link must not move the record out of its preserved tree.
+            path_identity::validate_source_path(&real)?;
             if !relocation_path_matches(&display_path(&real), &display_path(&desired)) {
                 return Err(validation(
                     "Relocation targets must use real paths without directory links",
@@ -1435,6 +1442,7 @@ impl SqliteProvider {
                 "Relink target must be an existing supported audio file",
             ));
         }
+        path_identity::validate_source_path(&path)?;
         let before = fs::metadata(&path)?;
         let metadata = audiolib_audio::probe(&path)?;
         let after = fs::metadata(&path)?;

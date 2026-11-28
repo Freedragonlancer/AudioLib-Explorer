@@ -82,6 +82,11 @@ mod library_progress;
 mod path_repair;
 #[path = "result_page_navigation.rs"]
 mod result_page_navigation;
+#[path = "result_rows.rs"]
+mod result_rows;
+#[cfg(test)]
+use result_rows::publish_audio_rows;
+use result_rows::update_result_row;
 #[path = "result_window.rs"]
 mod result_window;
 #[path = "search_tasks.rs"]
@@ -640,6 +645,7 @@ impl Model for FolderTreeModel {
         self.visible
             .get(index)
             .map(|(folder, depth, children)| FolderRow {
+                id: folder.id.to_string().into(),
                 name: folder.name.clone().into(),
                 count: folder.file_count.to_string().into(),
                 path: folder.path.clone().into(),
@@ -681,6 +687,13 @@ fn folder_selection(
 
 fn publish_folder_selection(ui: &AppWindow, row: i32, crumbs: &[Folder]) {
     ui.set_selected_folder(row);
+    ui.set_selected_folder_id(
+        crumbs
+            .last()
+            .map(|folder| folder.id.to_string())
+            .unwrap_or_default()
+            .into(),
+    );
     ui.set_selected_folder_path(
         crumbs
             .last()
@@ -947,7 +960,7 @@ pub struct Controller {
     single_click_play_wake: Condvar,
     playback: Mutex<PlaybackConfig>,
     records: Mutex<Vec<AudioFile>>,
-    waveform_row_indices: Arc<Mutex<HashMap<i64, usize>>>,
+    result_row_indices: Arc<Mutex<HashMap<i64, usize>>>,
     selected: Mutex<Option<AudioFile>>,
     metadata: Mutex<MetadataState>,
     metadata_wake: Condvar,
@@ -1290,7 +1303,7 @@ impl Controller {
             config: Arc::new(Mutex::new(config)),
             playback: Mutex::new(playback),
             records: Mutex::new(Vec::new()),
-            waveform_row_indices: Arc::default(),
+            result_row_indices: Arc::default(),
             selected: Mutex::new(None),
             metadata: Mutex::new(MetadataState::default()),
             metadata_wake: Condvar::new(),
@@ -1387,10 +1400,10 @@ impl Controller {
                 .into(),
         );
         controller.start_workers();
-        controller.refresh_library_info();
         controller.reload_tree();
         controller.request_search(ui, true, true);
         controller.init_remote(remote);
+        controller.refresh_library_info();
         controller.init_search_workspace();
         controller.start_artwork_precache();
         controller.find_metadata_recovery();
@@ -1578,15 +1591,16 @@ impl Controller {
             if !c.available() {
                 return;
             }
-            let mut selected = c.multi_selection.lock().unwrap();
-            if checked {
-                selected.extend(c.records.lock().unwrap().iter().map(|file| file.id));
-            } else {
-                selected.clear();
-                *c.selection_anchor.lock().unwrap() = None;
+            if let Some(ui) = c.ui.upgrade() {
+                c.change_checked(&ui, |selected| {
+                    if checked {
+                        selected.extend(c.records.lock().unwrap().iter().map(|file| file.id));
+                    } else {
+                        selected.clear();
+                        *c.selection_anchor.lock().unwrap() = None;
+                    }
+                });
             }
-            drop(selected);
-            c.publish_checked();
         });
         let c = self.clone();
         ui.on_batch_requested(move || c.apply_batch());
@@ -1784,10 +1798,12 @@ impl Controller {
             let Some(row) = ui.get_local_scan_roots().row_data(selected as usize) else {
                 return;
             };
-            let path = row.path.to_string();
-            let id = match c.provider().find_folder_by_path(Path::new(&path)) {
-                Ok(Some(folder)) => folder.id,
-                Ok(None) => {
+            let Ok(id) = row.id.parse::<i64>() else {
+                return;
+            };
+            match c.provider().get_folder(id) {
+                Ok(folder) if folder.path == row.path.as_str() => {}
+                Ok(_) => {
                     c.status(
                         if c.chinese.load(Ordering::Acquire) {
                             "未找到该扫描根目录的库记录。"
@@ -1806,51 +1822,28 @@ impl Controller {
             c.propose_operation(LibraryOperation::RemoveFolder(id));
         });
         let c = self.clone();
-        ui.on_folder_action_requested(move |path, action| {
-            // Server mode: removing a folder's records is a server call when this PC may
-            // manage; everything else (reveal) stays local-only.
-            if action == 1 && c.remote_read_only() {
-                if c.refuse_server_removal() || !c.available() {
-                    return;
-                }
-                let id = c
-                    .tree
-                    .lock()
-                    .unwrap()
-                    .known
-                    .values()
-                    .find(|folder| same_path(Path::new(&folder.path), Path::new(path.as_str())))
-                    .map(|folder| folder.id);
-                match id {
-                    Some(id) => c.propose_operation(LibraryOperation::RemoveFolder(id)),
-                    None => c.status(
-                        if c.chinese.load(Ordering::Acquire) {
-                            "找不到所选目录的记录，请刷新后再试。"
-                        } else {
-                            "The selected folder is unknown; reload the tree and try again."
-                        }
-                        .into(),
-                    ),
-                }
-                return;
-            }
-            if c.refuse_remote_write() {
-                return;
-            }
+        ui.on_folder_action_requested(move |id, path, action| {
             if action == 0 {
-                c.open_explorer(path.to_string(), false);
-            } else if action == 1 && c.available() {
-                let id = c
-                    .tree
-                    .lock()
-                    .unwrap()
-                    .known
-                    .values()
-                    .find(|folder| same_path(Path::new(&folder.path), Path::new(path.as_str())))
-                    .map(|folder| folder.id);
-                if let Some(id) = id {
-                    c.propose_operation(LibraryOperation::RemoveFolder(id));
+                if !c.refuse_remote_write() {
+                    c.open_explorer(path.to_string(), false);
                 }
+                return;
+            }
+            if action != 1 || !c.available() || (c.remote_read_only() && c.refuse_server_removal())
+            {
+                return;
+            }
+            if let Some(id) = c.displayed_folder_id(id.as_str(), path.as_str()) {
+                c.propose_operation(LibraryOperation::RemoveFolder(id));
+            } else {
+                c.status(
+                    if c.chinese.load(Ordering::Acquire) {
+                        "找不到所选目录的记录，请刷新后再试。"
+                    } else {
+                        "The selected folder is unknown; reload the tree and try again."
+                    }
+                    .into(),
+                );
             }
         });
         let c = self.clone();
@@ -2134,50 +2127,24 @@ impl Controller {
         });
     }
 
-    fn publish_checked(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let selected = self.multi_selection.lock().unwrap();
-        let rows = self
-            .records
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|file| {
-                let mut row = audio_row(file);
-                row.checked = selected.contains(&file.id);
-                row
-            })
-            .collect::<Vec<_>>();
-        let rows = self.decorate_list_waveforms(rows);
-        ui.set_checked_count(selected.len() as i32);
-        publish_audio_rows(&ui, rows);
-    }
-
     fn select_row(self: &Arc<Self>, index: i32, toggle: bool, range: bool, play: bool) {
         if !self.available() {
             return;
         }
-        let ids: Vec<_> = self
-            .records
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|file| file.id)
-            .collect();
-        let id = update_row_selection(
-            &ids,
-            &mut self.multi_selection.lock().unwrap(),
-            &mut self.selection_anchor.lock().unwrap(),
-            index as usize,
-            toggle,
-            range,
-        );
+        let Some(ui) = self.ui.upgrade() else { return };
+        let id = self.change_checked(&ui, |selected| {
+            update_row_selection(
+                &self.records.lock().unwrap(),
+                selected,
+                &mut self.selection_anchor.lock().unwrap(),
+                index as usize,
+                toggle,
+                range,
+            )
+        });
         if let Some(id) = id {
-            if let Some(ui) = self.ui.upgrade() {
-                ui.set_preserve_result_scroll(false);
-                ui.set_selected_row(index);
-            }
-            self.publish_checked();
+            ui.set_preserve_result_scroll(false);
+            ui.set_selected_row(index);
             self.select_id(id, play && !toggle && !range);
         }
     }
@@ -3240,6 +3207,7 @@ impl Controller {
                 request.folder_id = None;
                 request.offset = 0;
                 ui.set_selected_folder(-1);
+                ui.set_selected_folder_id("".into());
                 ui.set_selected_folder_path("".into());
             }
         }
@@ -3335,6 +3303,7 @@ impl Controller {
         ui.set_selected_row(-1);
         ui.set_selected_id("".into());
         ui.set_selected_folder(-1);
+        ui.set_selected_folder_id("".into());
         ui.set_selected_folder_path("".into());
         ui.set_has_selection(false);
         ui.set_selected_missing(false);
@@ -3397,6 +3366,7 @@ impl Controller {
 
     fn refresh_library_info(self: &Arc<Self>) {
         let provider = self.provider();
+        let local = !self.remote_read_only();
         let generation = self.library_generation.load(Ordering::Acquire);
         let info_generation = self.library_info_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let c = self.clone();
@@ -3406,7 +3376,35 @@ impl Controller {
             post(c.ui.clone(), move |ui| {
                 c2.publish_library_info(&ui, generation, info_generation, result);
             });
+            // A disconnected network root can take time to stat. Keep these checks
+            // off the event loop and independent of interactive tree navigation.
+            if !c.library_info_current(generation, info_generation) {
+                return;
+            }
+            let rows = if local {
+                match provider.folders(None) {
+                    Ok(folders) => Self::local_scan_root_rows(&folders),
+                    Err(error) => {
+                        tracing::warn!(%error, "Unable to refresh local scan roots");
+                        return;
+                    }
+                }
+            } else {
+                Vec::new()
+            };
+            let weak = c.ui.clone();
+            post(weak, move |ui| {
+                if c.library_info_current(generation, info_generation) {
+                    Self::publish_local_scan_roots(&ui, rows);
+                }
+            });
         });
+    }
+
+    fn library_info_current(&self, generation: u64, info_generation: u64) -> bool {
+        self.library_generation.load(Ordering::Acquire) == generation
+            && self.library_info_generation.load(Ordering::Acquire) == info_generation
+            && !self.shutdown.load(Ordering::Acquire)
     }
 
     fn publish_library_info(
@@ -3416,10 +3414,7 @@ impl Controller {
         info_generation: u64,
         result: audiolib_core::Result<audiolib_core::LibraryInfo>,
     ) {
-        if self.library_generation.load(Ordering::Acquire) != generation
-            || self.library_info_generation.load(Ordering::Acquire) != info_generation
-            || self.shutdown.load(Ordering::Acquire)
-        {
+        if !self.library_info_current(generation, info_generation) {
             return;
         }
         match result {
@@ -4020,23 +4015,10 @@ impl Controller {
                                     }
                                     *c2.request.lock().unwrap() = job.request.clone();
                                 }
-                                let checked = c2.multi_selection.lock().unwrap().clone();
-                                let rows = page
-                                    .results
-                                    .iter()
-                                    .map(|file| {
-                                        let mut row = audio_row(file);
-                                        row.checked = checked.contains(&file.id);
-                                        row
-                                    })
-                                    .collect::<Vec<_>>();
-                                c2.replace_result_records(page.results);
-                                let rows = c2.decorate_list_waveforms(rows);
-                                let selected_id = ui.get_selected_id();
-                                let selected_row =
-                                    rows.iter().position(|row| row.id == selected_id);
-                                publish_audio_rows(&ui, rows);
-                                ui.set_selected_row(selected_row.map_or(-1, |index| index as i32));
+                                // Only a forward join uses the displayed records themselves as its prefix.
+                                let append = append_only
+                                    && job.window.as_ref().is_some_and(|plan| plan.direction > 0);
+                                c2.publish_result_records(&ui, page.results, append);
                                 if let Some(y) = preserved_y.filter(|_| !append_only) {
                                     ui.invoke_restore_result_window_viewport(y);
                                 }
@@ -4570,24 +4552,7 @@ impl Controller {
             self.request_search(ui, true, false);
             return;
         }
-        let checked = self.multi_selection.lock().unwrap().clone();
-        let rows = {
-            let mut records = self.records.lock().unwrap();
-            if let Some(file) = records.iter_mut().find(|file| file.id == saved.id) {
-                *file = saved.clone();
-            } else {
-                return;
-            }
-            records
-                .iter()
-                .map(|file| {
-                    let mut row = audio_row(file);
-                    row.checked = checked.contains(&file.id);
-                    row
-                })
-                .collect()
-        };
-        publish_audio_rows(ui, self.decorate_list_waveforms(rows));
+        self.publish_saved_row(ui, saved);
     }
 
     fn request_search(self: &Arc<Self>, ui: &AppWindow, immediate: bool, reset: bool) {
@@ -5324,6 +5289,7 @@ impl Controller {
         folders
             .iter()
             .map(|folder| LocalScanRootRow {
+                id: folder.id.to_string().into(),
                 name: folder.name.clone().into(),
                 path: folder.path.clone().into(),
                 file_count: folder.file_count.to_string().into(),
@@ -5333,24 +5299,35 @@ impl Controller {
             .collect()
     }
 
-    fn publish_local_scan_roots(&self, ui: &AppWindow, rows: Vec<LocalScanRootRow>) {
-        let previous_path = {
+    fn displayed_folder_id(&self, id: &str, path: &str) -> Option<i64> {
+        let id = id.parse::<i64>().ok()?;
+        self.tree
+            .lock()
+            .unwrap()
+            .known
+            .get(&id)
+            .filter(|folder| folder.path == path)
+            .map(|folder| folder.id)
+    }
+
+    fn publish_local_scan_roots(ui: &AppWindow, rows: Vec<LocalScanRootRow>) {
+        let model = ui.get_local_scan_roots();
+        if model.row_count() == rows.len() && model.iter().eq(rows.iter().cloned()) {
+            return;
+        }
+        let previous_id = {
             let selected = ui.get_local_scan_root_selected();
-            let model = ui.get_local_scan_roots();
             if selected >= 0 {
                 model
                     .row_data(selected as usize)
-                    .map(|row| row.path.to_string())
+                    .map(|row| row.id.to_string())
             } else {
                 None
             }
         };
-        let next_selected = previous_path
+        let next_selected = previous_id
             .as_deref()
-            .and_then(|path| {
-                rows.iter()
-                    .position(|row| same_path(Path::new(row.path.as_str()), Path::new(path)))
-            })
+            .and_then(|id| rows.iter().position(|row| row.id.as_str() == id))
             .map_or(-1, |index| index as i32);
         ui.set_local_scan_roots(ModelRc::new(VecModel::from(rows)));
         ui.set_local_scan_root_selected(next_selected);
@@ -5397,13 +5374,6 @@ impl Controller {
                 Arc::downgrade(&matches)
             } else {
                 Weak::new()
-            };
-            // Top-level folders are the local scan-roots list (independent of the
-            // search-filtered tree matches).
-            let scan_roots = if c.remote_read_only() {
-                Vec::new()
-            } else {
-                Self::local_scan_root_rows(&c.provider().folders(None).unwrap_or_default())
             };
             let mut children = HashMap::<Option<i64>, Vec<Folder>>::new();
             for folder in displayed_folders {
@@ -5464,7 +5434,6 @@ impl Controller {
                     expanded,
                     matches: model_matches,
                 }));
-                c2.publish_local_scan_roots(&ui, scan_roots);
                 let mut tree = c2.tree.lock().unwrap();
                 tree.visible = visible;
                 tree.known = Arc::new(known);
@@ -5714,12 +5683,7 @@ impl Controller {
             // A page can publish while this selection waits for Metadata. Locate
             // the completed identity in the current page instead of retaining its
             // old row index or the previous inspector's highlight.
-            let selected_row = c2
-                .records
-                .lock()
-                .unwrap()
-                .iter()
-                .position(|file| file.id == displayed.id);
+            let selected_row = c2.result_row_index(displayed.id);
             ui.set_selected_row(selected_row.map_or(-1, |index| index as i32));
             ui.set_metadata_dirty(dirty);
             ui.set_audio_ready(false);
@@ -7622,54 +7586,12 @@ impl Controller {
         }
     }
 
-    /// Install result order and its lookup for asynchronous Waveform deliveries.
-    fn replace_result_records(&self, records: Vec<AudioFile>) {
-        *self.waveform_row_indices.lock().unwrap() = records
-            .iter()
-            .enumerate()
-            .map(|(index, file)| (file.id, index))
-            .collect();
-        *self.records.lock().unwrap() = records;
-    }
-
     /// Request visible Waveforms first, then one screen below and above.
     fn request_list_waveforms(&self, first: i32, count: i32) {
         let first = usize::try_from(first).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0).max(1);
         let ids = window_ids(&self.records.lock().unwrap(), first, count, |file| file.id);
         self.list_waveforms.set_window(ids, count);
-    }
-
-    /// Keep already known list Waveforms on rows being (re)published.
-    fn decorate_list_waveforms(&self, mut rows: Vec<AudioRow>) -> Vec<AudioRow> {
-        let played = self.cached_history_scope().map(|scope| {
-            let played = self.played_this_session.lock().unwrap();
-            rows.iter()
-                .filter_map(|row| {
-                    let id = row.id.parse::<i64>().ok()?;
-                    played
-                        .contains(&(scope.clone(), id, row.file_path.to_string()))
-                        .then_some(id)
-                })
-                .collect::<HashSet<_>>()
-        });
-        let scale = self
-            .ui
-            .upgrade()
-            .map_or(1.0, |ui| ui.window().scale_factor());
-        for row in &mut rows {
-            row.played = row
-                .id
-                .parse::<i64>()
-                .ok()
-                .is_some_and(|id| played.as_ref().is_some_and(|ids| ids.contains(&id)));
-            if let Ok(id) = row.id.parse::<i64>()
-                && let Some(cell) = self.list_waveforms.cached(id)
-            {
-                apply_list_waveform(row, &cell, scale);
-            }
-        }
-        rows
     }
 
     fn command(&self, command: AudioCommand) {
@@ -7833,12 +7755,7 @@ impl Controller {
         }
         let Some(ui) = self.ui.upgrade() else { return };
         if matches!(action, 0 | 1) {
-            let index = self
-                .records
-                .lock()
-                .unwrap()
-                .iter()
-                .position(|file| file.id == id);
+            let index = self.result_row_index(id);
             ui.set_selected_row(index.map_or(-1, |index| index as i32));
             self.select_id(id, action == 0);
             return;
@@ -7926,26 +7843,6 @@ impl Controller {
             ui.set_edit_favorite(favorite);
         }
         self.publish_favorite_row(&ui, id, favorite);
-    }
-
-    fn publish_favorite_row(&self, ui: &AppWindow, id: i64, favorite: bool) {
-        let checked = self.multi_selection.lock().unwrap().clone();
-        let rows = {
-            let mut records = self.records.lock().unwrap();
-            let Some(file) = records.iter_mut().find(|file| file.id == id) else {
-                return;
-            };
-            file.favorite = favorite;
-            records
-                .iter()
-                .map(|file| {
-                    let mut row = audio_row(file);
-                    row.checked = checked.contains(&file.id);
-                    row
-                })
-                .collect()
-        };
-        publish_audio_rows(ui, self.decorate_list_waveforms(rows));
     }
 
     /// A failed favorite write must not leave the row showing a value that was not stored.
@@ -8433,36 +8330,6 @@ fn should_stop_on_focus_loss(
         && (pending_play || matches!(state, PlaybackState::Playing | PlaybackState::Loading))
 }
 
-/// Refresh or append a retained row prefix in place, preserving native gestures,
-/// scrolling animations and the viewport. Reorders and removals replace delegates.
-fn publish_audio_rows(ui: &AppWindow, rows: Vec<AudioRow>) {
-    let has_page_rows = !rows.is_empty();
-    if ui.get_menu_has_page_rows() != has_page_rows {
-        ui.set_menu_has_page_rows(has_page_rows);
-    }
-    let existing = ui.get_rows();
-    if let Some(model) = existing.as_any().downcast_ref::<VecModel<AudioRow>>()
-        && model.row_count() <= rows.len()
-        && (model.row_count() > 0 || rows.is_empty())
-        && (0..model.row_count()).all(|index| {
-            model
-                .row_data(index)
-                .is_some_and(|current| current.id == rows[index].id)
-        })
-    {
-        let previous_count = model.row_count();
-        for (index, row) in rows.into_iter().enumerate() {
-            if index >= previous_count {
-                model.push(row);
-            } else if model.row_data(index).as_ref() != Some(&row) {
-                model.set_row_data(index, row);
-            }
-        }
-        return;
-    }
-    ui.set_rows(ModelRc::new(VecModel::from(rows)));
-}
-
 /// Retain the selected reload until its Load succeeds, so cancelled Play requests
 /// can be retried. A reload for a record that is no longer selected is dropped.
 fn reload_target(pending: &mut Option<i64>, selected: Option<i64>) -> Option<i64> {
@@ -8823,16 +8690,16 @@ fn output_summary(status: &audiolib_audio::PlaybackStatus) -> String {
 // Keep the range anchor by file identity: a refreshed/sorted page must not reuse
 // an obsolete row index. Shift replaces the range; Ctrl+Shift extends it.
 fn update_row_selection(
-    visible_ids: &[i64],
+    visible: &[AudioFile],
     selected: &mut HashSet<i64>,
     anchor: &mut Option<i64>,
     index: usize,
     toggle: bool,
     range: bool,
 ) -> Option<i64> {
-    let &id = visible_ids.get(index)?;
+    let id = visible.get(index)?.id;
     if range {
-        let start = anchor.and_then(|id| visible_ids.iter().position(|&item| item == id));
+        let start = anchor.and_then(|id| visible.iter().position(|file| file.id == id));
         let start = start.unwrap_or_else(|| {
             *anchor = Some(id);
             index
@@ -8840,7 +8707,11 @@ fn update_row_selection(
         if !toggle {
             selected.clear();
         }
-        selected.extend(&visible_ids[start.min(index)..=start.max(index)]);
+        selected.extend(
+            visible[start.min(index)..=start.max(index)]
+                .iter()
+                .map(|file| file.id),
+        );
     } else {
         if toggle {
             if !selected.remove(&id) {
@@ -9028,17 +8899,12 @@ fn publish_list_waveforms(
     cells: Vec<(i64, ListWaveformCell)>,
 ) {
     let rows = ui.get_rows();
-    let Some(model) = rows.as_any().downcast_ref::<VecModel<AudioRow>>() else {
-        return;
-    };
     let scale = ui.window().scale_factor();
     for (id, cell) in cells {
-        if let Some(&index) = indices.get(&id)
-            && let Some(mut row) = model.row_data(index)
-            && row.id.as_str().parse::<i64>() == Ok(id)
-        {
-            apply_list_waveform(&mut row, &cell, scale);
-            model.set_row_data(index, row);
+        if let Some(&index) = indices.get(&id) {
+            update_result_row(&rows, index, id, |row| {
+                apply_list_waveform(row, &cell, scale);
+            });
         }
     }
 }
@@ -9068,7 +8934,7 @@ impl ListWaveformHost for Controller {
     }
     fn deliver_list_waveforms(&self, generation: u64, cells: Vec<(i64, ListWaveformCell)>) {
         let service = self.list_waveforms.clone();
-        let indices = self.waveform_row_indices.clone();
+        let indices = self.result_row_indices.clone();
         post(self.ui.clone(), move |ui| {
             if service.generation() == generation {
                 publish_list_waveforms(&ui, &indices.lock().unwrap(), cells);
@@ -9077,48 +8943,6 @@ impl ListWaveformHost for Controller {
     }
 }
 
-fn audio_row(file: &AudioFile) -> AudioRow {
-    let tag_labels = crate::detail_presentation::labels(file);
-    let tag_extra = tag_labels.len().saturating_sub(3).min(i32::MAX as usize) as i32;
-    let marker = file
-        .color
-        .as_deref()
-        .and_then(parse_color)
-        .unwrap_or(slint::Color::from_rgb_u8(51, 58, 69));
-    AudioRow {
-        id: file.id.to_string().into(),
-        file_path: file.file_path.clone().into(),
-        name: file.filename.clone().into(),
-        folder: Path::new(&file.file_path)
-            .parent()
-            .map_or(String::new(), |path| path.to_string_lossy().into_owned())
-            .into(),
-        duration: format!("{:.2}s", file.duration).into(),
-        duration_clock: format_time(file.duration).into(),
-        format: if file.bit_depth == 0 {
-            format!("{:.1}k / —", file.sample_rate as f64 / 1000.0)
-        } else {
-            format!(
-                "{:.1}k / {}b",
-                file.sample_rate as f64 / 1000.0,
-                file.bit_depth
-            )
-        }
-        .into(),
-        channels: file.channels.to_string().into(),
-        tags: audiolib_core::display_tags(&file.tags, &file.attributes).into(),
-        tag_preview: ModelRc::new(VecModel::from(
-            tag_labels.into_iter().take(3).collect::<Vec<_>>(),
-        )),
-        tag_extra,
-        album: file.album.clone().into(),
-        favorite: file.favorite,
-        missing: file.missing,
-        checked: false,
-        marker,
-        ..Default::default()
-    }
-}
 fn parse_color(value: &str) -> Option<slint::Color> {
     let value = value.strip_prefix('#')?;
     if value.len() != 6 {
@@ -9948,6 +9772,18 @@ mod tests {
     #[test]
     fn row_multiselection_toggles_ranges_and_reanchors_after_page_changes() {
         let ids = [10, 20, 30, 40, 50];
+        let files = |ids: &[i64]| {
+            ids.iter()
+                .map(|&id| {
+                    audiolib_core::AudioFileData {
+                        id,
+                        ..Default::default()
+                    }
+                    .into()
+                })
+                .collect::<Vec<AudioFile>>()
+        };
+        let records = files(&ids);
         let mut selected = HashSet::new();
         let mut anchor = None;
         for (index, toggle, range, expected) in [
@@ -9962,14 +9798,28 @@ mod tests {
             (0, true, false, vec![10]),
         ] {
             assert_eq!(
-                update_row_selection(&ids, &mut selected, &mut anchor, index, toggle, range),
+                update_row_selection(&records, &mut selected, &mut anchor, index, toggle, range),
                 Some(ids[index])
             );
             assert_eq!(selected, expected.into_iter().collect());
         }
-        update_row_selection(&[30, 10, 20], &mut selected, &mut anchor, 2, false, true);
+        update_row_selection(
+            &files(&[30, 10, 20]),
+            &mut selected,
+            &mut anchor,
+            2,
+            false,
+            true,
+        );
         assert_eq!(selected, HashSet::from([10, 20]));
-        update_row_selection(&[50, 60], &mut selected, &mut anchor, 1, false, true);
+        update_row_selection(
+            &files(&[50, 60]),
+            &mut selected,
+            &mut anchor,
+            1,
+            false,
+            true,
+        );
         assert_eq!(selected, HashSet::from([60]));
         assert_eq!(anchor, Some(60));
         assert_eq!(

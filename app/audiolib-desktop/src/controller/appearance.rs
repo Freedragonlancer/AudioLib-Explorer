@@ -253,8 +253,7 @@ impl Controller {
         self.chinese.store(chinese, Ordering::Release);
         *self.single_click_play_pending.lock().unwrap() = true;
         self.single_click_play_wake.notify_one();
-        let c = self.clone();
-        std::thread::spawn(move || c.reload_tree());
+        self.reload_tree();
         if let Some(ui) = self.ui.upgrade() {
             ui.set_chinese(chinese);
             self.publish_path_review(&ui);
