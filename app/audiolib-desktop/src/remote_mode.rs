@@ -5582,7 +5582,11 @@ mod tests {
         for action in [2, 4, 5, 6, 7, 10, 11] {
             controller.library_action(action);
         }
-        ui.invoke_folder_action_requested(root.join("sounds").display().to_string().into(), 1);
+        ui.invoke_folder_action_requested(
+            "1".into(),
+            root.join("sounds").display().to_string().into(),
+            1,
+        );
         controller.apply_batch();
         assert!(
             !ui.get_confirmation_visible(),

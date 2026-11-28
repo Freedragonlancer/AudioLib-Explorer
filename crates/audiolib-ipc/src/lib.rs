@@ -25,8 +25,7 @@ impl Drop for ServerGuard {
     }
 }
 
-/// The pipe has a per-user name and rejects remote clients.
-pub fn pipe_name() -> String {
+fn legacy_pipe_name() -> String {
     let user = std::env::var("USERNAME").unwrap_or_else(|_| "local".into());
     let user: String = user
         .chars()
@@ -37,6 +36,22 @@ pub fn pipe_name() -> String {
     #[cfg(test)]
     let name = format!("{name}.test.{}", std::process::id());
     name
+}
+
+fn scoped_pipe_name(root: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    let canonical = root
+        .canonicalize()
+        .or_else(|_| std::path::absolute(root))
+        .unwrap_or_else(|_| root.to_path_buf());
+    let identity = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+    format!("{}.{identity:x}", legacy_pipe_name())
+}
+
+/// Per-user local playback pipe for this installation's active data directory.
+pub fn pipe_name() -> String {
+    let root = audiolib_core::config::AppConfig::default_root().unwrap_or_else(|_| ".".into());
+    scoped_pipe_name(&root)
 }
 
 #[cfg(windows)]
@@ -127,12 +142,21 @@ mod platform {
         Ok(ServerGuard { shutdown })
     }
 
+    /// Read the status of an older, unscoped desktop before changing its preferences.
+    pub fn legacy_status() -> Result<Value> {
+        request_on(legacy_pipe_name(), serde_json::json!({"command": "status"}))
+    }
+
     pub fn request(value: Value) -> Result<Value> {
+        request_on(pipe_name(), value)
+    }
+
+    fn request_on(name: String, value: Value) -> Result<Value> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         runtime.block_on(async {
-            let mut stream = ClientOptions::new().open(pipe_name()).map_err(|error| {
+            let mut stream = ClientOptions::new().open(name).map_err(|error| {
                 Error::NotFound(format!(
                     "AudioLib Explorer is not running or local control is unavailable: {error}"
                 ))
@@ -147,7 +171,13 @@ mod platform {
     }
 }
 #[cfg(windows)]
-pub use platform::{request, start_server};
+pub use platform::{legacy_status, request, start_server};
+
+#[cfg(not(windows))]
+/// Windows legacy IPC is unavailable on other platforms.
+pub fn legacy_status() -> Result<Value> {
+    request(Value::Null)
+}
 
 #[cfg(not(windows))]
 pub fn start_server(_: Handler) -> Result<ServerGuard> {
@@ -161,6 +191,15 @@ pub fn request(_: Value) -> Result<Value> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    #[test]
+    fn distinct_data_directories_select_distinct_pipes() {
+        let root = std::env::temp_dir();
+        assert_eq!(scoped_pipe_name(&root), scoped_pipe_name(&root.join(".")));
+        assert_ne!(
+            scoped_pipe_name(&root.join("v1")),
+            scoped_pipe_name(&root.join("beta"))
+        );
+    }
     #[test]
     fn bounded_local_control_roundtrip() {
         let guard = start_server(Arc::new(audiolib_core::success)).unwrap();

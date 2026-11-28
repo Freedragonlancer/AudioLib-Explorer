@@ -2271,14 +2271,7 @@ impl Controller {
             );
             return;
         }
-        let id = self
-            .tree
-            .lock()
-            .unwrap()
-            .known
-            .values()
-            .find(|folder| folder.path == path)
-            .map(|folder| folder.id);
+        let id = self.displayed_folder_id(ui.get_selected_folder_id().as_str(), &path);
         let Some(id) = id else {
             ui.set_sm_manage_error(true);
             ui.set_sm_manage_message(

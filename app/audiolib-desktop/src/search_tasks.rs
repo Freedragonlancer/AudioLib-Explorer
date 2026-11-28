@@ -461,6 +461,7 @@ impl Controller {
     }
 
     fn show_unavailable_index(&self, ui: &AppWindow, request: &SearchRequest, album_missing: bool) {
+        ui.set_selected_folder_id("".into());
         ui.set_selected_folder_path("".into());
         ui.set_status(if album_missing {
             self.localized(
@@ -1809,6 +1810,7 @@ impl Controller {
         ui.set_has_selection(false);
         ui.set_selected_row(-1);
         ui.set_selected_folder(-1);
+        ui.set_selected_folder_id("".into());
         ui.set_selected_folder_path("".into());
         ui.set_checked_count(0);
         ui.set_can_previous(false);
@@ -1997,22 +1999,14 @@ impl Controller {
         let records = cache
             .as_ref()
             .map_or_else(Vec::new, |cache| cache.records.clone());
-        let checked = self.multi_selection.lock().unwrap().clone();
-        let selected_row = records
-            .iter()
-            .position(|file| file.id.to_string() == ui.get_selected_id().as_str());
-        let rows = records
-            .iter()
-            .map(|file| {
-                let mut row = audio_row(file);
-                row.checked = checked.contains(&file.id);
-                row
-            })
-            .collect();
-        self.replace_result_records(records);
-        publish_audio_rows(ui, self.decorate_list_waveforms(rows));
-        ui.set_selected_row(selected_row.map_or(-1, |index| index as i32));
-        ui.set_checked_count(checked.len() as i32);
+        self.publish_result_records(ui, records, false);
+        ui.set_selected_folder_id(
+            task.definition
+                .folder
+                .as_ref()
+                .map_or_else(String::new, |folder| folder.id.to_string())
+                .into(),
+        );
         ui.set_selected_folder_path(
             task.definition
                 .folder

@@ -94,6 +94,43 @@ pub fn waveform_with_read_buffer(
         cancel,
     )
 }
+/// Decode a bounded Waveform from a single opened file. Returns the peaks and full
+/// source frame count from that handle, including when its path is replaced.
+pub fn waveform_file_range(
+    mut file: fs::File,
+    start: u64,
+    end: Option<u64>,
+    buckets: u32,
+    colors: bool,
+    cancel: &AtomicBool,
+) -> Result<(WaveformData, u64)> {
+    use std::io::Seek;
+    file.rewind()?;
+    let length = file.metadata()?.len();
+    let info = crate::wav::read_info_reader(&mut file, length, false, false)?;
+    let total = info.metadata.frames;
+    let end = end.unwrap_or(total).min(total);
+    if buckets == 0 {
+        return Err(Error::Validation(
+            "Waveform buckets must be positive".into(),
+        ));
+    }
+    if start >= end {
+        return Err(Error::Validation(format!(
+            "The frame range {start}..{end} is empty for a file of {total} frames"
+        )));
+    }
+    let request = WaveformRequest {
+        samples_per_pixel: u32::try_from((end - start).div_ceil(u64::from(buckets)))
+            .unwrap_or(u32::MAX),
+        start_frame: start,
+        end_frame: Some(end),
+        include_colors: colors,
+    };
+    let decoder = Decoder::open_local_file(file, info)?;
+    Ok((waveform_from_decoder(decoder, request, cancel)?, total))
+}
+
 /// Whole-file summary of `buckets` columns (`samples_per_pixel = ceil(frames / buckets)`,
 /// at least 1) from a single open: the frame count comes from the decoder's own header
 /// parse, which stops at the `data` chunk, so trailing chunks (ID3, SMED, iXML, ...) are

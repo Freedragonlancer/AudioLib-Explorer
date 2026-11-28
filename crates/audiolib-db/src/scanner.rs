@@ -302,6 +302,7 @@ impl ScanService {
             return Err(Error::Validation("Scan workers must be 0..=16".into()));
         }
         let root = validate_scan_root(root, &options.allowed_roots)?;
+        crate::path_identity::validate_source_path(&root)?;
         let _lease = LibraryLease::acquire(self.provider.database_path())?;
         let session_id = self.provider.start_scan(&root, options.incremental)?;
         let mut progress = ScanProgress {
@@ -423,6 +424,7 @@ impl ScanService {
         let mut batch = Vec::with_capacity(options.batch_size);
         let mut seen = Vec::with_capacity(options.batch_size);
         let mut last_folder: Option<PathBuf> = None;
+        let mut folder_index = crate::path_identity::ScanFolderIndex::default();
         let mut last_progress = Instant::now();
         let producer_stop = AtomicBool::new(false);
         // Exclude only this provider's verified owned store, never a directory
@@ -533,7 +535,11 @@ impl ScanService {
                                 if let Some(folder) = path.parent()
                                     && last_folder.as_deref() != Some(folder)
                                 {
-                                    self.provider.ensure_scan_folder(folder, root)?;
+                                    self.provider.ensure_scan_folder_with(
+                                        folder,
+                                        root,
+                                        &mut |conn, path| folder_index.lookup(conn, path),
+                                    )?;
                                     last_folder = Some(folder.to_path_buf());
                                 }
                                 match result? {
@@ -743,6 +749,7 @@ fn probe_entry(
     incremental: bool,
     fingerprint: &mut rusqlite::Statement<'_>,
 ) -> Result<ProbeOutcome> {
+    crate::path_identity::validate_source_path(path)?;
     let info = fs::metadata(path)?;
     let size = info.len();
     let mtime_ns = i64::try_from(
