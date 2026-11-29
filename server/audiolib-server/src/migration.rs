@@ -15,6 +15,76 @@ use std::{sync::PoisonError, time::Duration};
 
 pub(crate) const HEADER: &str = audiolib_core::server_upgrade::MIGRATION_HEADER;
 
+const STEADY_REPORT_TTL: Duration = Duration::from_secs(5);
+const ACTIVE_REPORT_TTL: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SidecarStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn sidecar_stamp(db: &std::path::Path) -> Option<SidecarStamp> {
+    let mut name = db.as_os_str().to_os_string();
+    name.push(".migration9.json");
+    let metadata = std::fs::metadata(std::path::PathBuf::from(name)).ok()?;
+    Some(SidecarStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(unix)]
+        dev: {
+            use std::os::unix::fs::MetadataExt;
+            metadata.dev()
+        },
+        #[cfg(unix)]
+        ino: {
+            use std::os::unix::fs::MetadataExt;
+            metadata.ino()
+        },
+    })
+}
+
+/// Cached `migration9::Report` keyed by sidecar metadata and refresh time.
+#[derive(Clone)]
+pub(crate) struct CachedMigrationReport {
+    report: Report,
+    sidecar_stamp: Option<SidecarStamp>,
+    refreshed_at: std::time::Instant,
+}
+
+impl CachedMigrationReport {
+    pub(crate) fn new(db: &std::path::Path, report: Report) -> Self {
+        Self {
+            report,
+            sidecar_stamp: sidecar_stamp(db),
+            refreshed_at: std::time::Instant::now(),
+        }
+    }
+
+    pub(crate) fn report(&self) -> &Report {
+        &self.report
+    }
+
+    pub(crate) fn is_fresh(&self, db: &std::path::Path) -> bool {
+        let ttl = if matches!(
+            self.report.state,
+            MigrationState::Preflight
+                | MigrationState::BackingUp
+                | MigrationState::Running
+                | MigrationState::Switching
+        ) {
+            ACTIVE_REPORT_TTL
+        } else {
+            STEADY_REPORT_TTL
+        };
+        self.refreshed_at.elapsed() < ttl && self.sidecar_stamp == sidecar_stamp(db)
+    }
+}
+
 /// A single canonical main response, including its original query diagnostics.
 pub(crate) struct CachedSearch {
     revision: u64,
@@ -108,12 +178,14 @@ pub(crate) async fn status(
     let state = service.app_state()?;
     let cancel = service.migration_cancellation();
     let report = tokio::task::spawn_blocking(move || {
-        migration9::execute(
+        let report = migration9::execute(
             state.provider().database_path(),
             Action::Status,
             &Options::default(),
             &cancel,
-        )
+        );
+        state.set_migration_report(report.clone());
+        report
     })
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -135,23 +207,38 @@ pub(crate) async fn action(
         return Err(ApiError::validation("Unsupported admin action"));
     }
     let state = service.app_state()?;
-    let path = state.provider().database_path().to_path_buf();
-    let work_path = path.clone();
+    let work_path = state.provider().database_path().to_path_buf();
     let cancel = service.migration_cancellation();
     let mut worker = tokio::task::spawn_blocking(move || {
         migration9::execute(&work_path, action, &Options::default(), &cancel)
     });
     let report = if matches!(action, Action::Start | Action::Resume) {
         match tokio::time::timeout(Duration::from_millis(100), &mut worker).await {
-            Ok(result) => result.map_err(|e| ApiError::internal(e.to_string()))?,
-            Err(_) => tokio::task::spawn_blocking(move || migration9::status(&path))
-                .await
-                .map_err(|e| ApiError::internal(e.to_string()))??,
+            Ok(result) => {
+                let report = result.map_err(|e| ApiError::internal(e.to_string()))?;
+                state.set_migration_report(report.clone());
+                report
+            }
+            Err(_) => {
+                let bg_state = state.clone();
+                let tracked = tokio::spawn(async move {
+                    if let Ok(report) = worker.await {
+                        bg_state.set_migration_report(report);
+                    }
+                });
+                service.track_migration_worker(tracked);
+                let status_state = state.clone();
+                tokio::task::spawn_blocking(move || status_state.refresh_migration_report())
+                    .await
+                    .map_err(|e| ApiError::internal(e.to_string()))??
+            }
         }
     } else {
-        worker
+        let report = worker
             .await
-            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        state.set_migration_report(report.clone());
+        report
     };
     let code = match report.error_code {
         Some(Failure::AlreadyRunning | Failure::Locked | Failure::NotMigrated) => {
@@ -187,12 +274,13 @@ pub(crate) async fn headers(
         return next.run(request).await;
     }
     let report = match service.app_state() {
-        Ok(state) => tokio::task::spawn_blocking(move || {
-            migration9::status(state.provider().database_path())
-        })
-        .await
-        .ok()
-        .and_then(Result::ok),
+        Ok(state) => match state.cached_migration_report() {
+            Some(cached) => Some(cached),
+            None => tokio::task::spawn_blocking(move || state.refresh_migration_report())
+                .await
+                .ok()
+                .and_then(Result::ok),
+        },
         Err(_) => None,
     };
     if let Some(report) = &report {
@@ -266,7 +354,7 @@ pub(crate) async fn search(
     mut request: SearchRequest,
 ) -> Result<Response, ApiError> {
     let (report, page) = tokio::task::spawn_blocking(move || -> audiolib_core::Result<_> {
-        let report = migration9::status(state.provider().database_path())?;
+        let report = state.cached_or_refresh_migration_report()?;
         let unavailable = report.switch.as_ref().is_none_or(|s| s.user_version != 9);
         if unavailable && request.scope == SearchScope::Path {
             return Ok((true, None));

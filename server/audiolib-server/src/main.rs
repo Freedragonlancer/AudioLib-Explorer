@@ -231,6 +231,10 @@ async fn run() -> Result<Option<Deployment>> {
         tracing::warn!("Library startup has not reached a cancellation boundary");
         clean_shutdown = false;
     }
+    if !service.drain_shutdown(SCAN_SHUTDOWN).await {
+        tracing::warn!("Schema-9 migration worker did not finish before shutdown timeout");
+        clean_shutdown = false;
+    }
     if let Readiness::Ready(state) = service.readiness() {
         match tokio::task::spawn_blocking(move || {
             state.shutdown(SCAN_SHUTDOWN)?;

@@ -71,6 +71,8 @@ pub(super) fn prepare(conn: &mut Connection, cancel: &AtomicBool) -> Result<()> 
         .map_err(db_error)?;
     tx.execute_batch(dir_search::CREATE_RUNS)
         .map_err(db_error)?;
+    tx.execute_batch(dir_search::CREATE_RUNS_LO_INDEX)
+        .map_err(db_error)?;
     dir_search::install_tracking(&tx)?;
     tx.execute("DELETE FROM audiolib_dir_dirty", [])
         .map_err(db_error)?;
@@ -94,7 +96,7 @@ fn backup_path(path: &Path, saved: &Saved) -> Result<PathBuf> {
     {
         return Err(invalid("Invalid migration backup name"));
     }
-    Ok(path.parent().unwrap().join(name))
+    Ok(parent_dir(path)?.join(name))
 }
 pub(super) fn validate_backup(path: &Path, saved: &Saved) -> Result<()> {
     let conn = open(&backup_path(path, saved)?, false)?;
@@ -134,9 +136,10 @@ pub(super) fn backup(
     if saved.backup.is_some() {
         return validate_backup(path, saved);
     }
+    let parent = parent_dir(path)?;
     let file = tempfile::Builder::new()
         .prefix(".mig9-backup-")
-        .tempfile_in(path.parent().unwrap())?;
+        .tempfile_in(parent)?;
     let mut destination = Connection::open(file.path()).map_err(db_error)?;
     {
         let backup = rusqlite::backup::Backup::new(source, &mut destination).map_err(db_error)?;
@@ -160,7 +163,7 @@ pub(super) fn backup(
     drop(destination);
     file.as_file().sync_all()?;
     let name = format!("audiolib-rollback-mig9-{}.db", uuid::Uuid::new_v4());
-    file.persist_noclobber(path.parent().unwrap().join(&name))
+    file.persist_noclobber(parent.join(&name))
         .map_err(|e| Error::Io(e.error))?;
     saved.backup = Some(name);
     save(path, saved)

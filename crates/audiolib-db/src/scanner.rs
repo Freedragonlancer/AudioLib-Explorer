@@ -67,7 +67,11 @@ struct ScanControl {
 impl ScanCancellation {
     /// Cancel queued work and wake paused workers. A final transaction is allowed to drain.
     pub fn cancel(&self) {
-        let _guard = self.0.gate.lock().unwrap();
+        let _guard = self
+            .0
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !self.is_finishing() {
             self.0.cancelled.store(true, Ordering::Release);
             self.0.paused.store(false, Ordering::Release);
@@ -77,7 +81,11 @@ impl ScanCancellation {
     /// Stop enumeration and abort the final folder-statistics statement.
     /// Unlike [`Self::cancel`], this still applies while that statement is draining.
     pub fn interrupt(&self) {
-        let _guard = self.0.gate.lock().unwrap();
+        let _guard = self
+            .0
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.0.interrupt.store(true, Ordering::Release);
         self.0.cancelled.store(true, Ordering::Release);
         self.0.paused.store(false, Ordering::Release);
@@ -96,7 +104,11 @@ impl ScanCancellation {
     /// [`Self::interrupt`] also marks the scan cancelled and is left intact, so
     /// quit can still abort the folder-statistics statement.
     pub fn clear_finish_interrupt(&self) {
-        let _guard = self.0.gate.lock().unwrap();
+        let _guard = self
+            .0
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !self.is_cancelled() {
             self.0.interrupt.store(false, Ordering::Release);
         }
@@ -114,7 +126,11 @@ impl ScanCancellation {
     }
     /// Request a pause without waiting for filesystem or database work on the caller.
     pub fn pause(&self) -> bool {
-        let _guard = self.0.gate.lock().unwrap();
+        let _guard = self
+            .0
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.is_cancelled() || self.is_finishing() {
             return false;
         }
@@ -123,7 +139,11 @@ impl ScanCancellation {
     }
     /// Continue the same in-memory scan, retaining its queue, counters and session.
     pub fn resume(&self) {
-        let _guard = self.0.gate.lock().unwrap();
+        let _guard = self
+            .0
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.0.paused.store(false, Ordering::Release);
         self.0.wake.notify_all();
     }
@@ -136,14 +156,18 @@ impl ScanCancellation {
         self.0.finishing.load(Ordering::Acquire)
     }
     fn wait(&self) {
-        let guard = self.0.gate.lock().unwrap();
+        let guard = self
+            .0
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.is_pause_requested() && !self.is_cancelled() {
             // The timeout also lets the producer observe its independent stop flag on errors.
             drop(
                 self.0
                     .wake
                     .wait_timeout(guard, Duration::from_millis(100))
-                    .unwrap(),
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
             );
         }
     }
@@ -166,7 +190,11 @@ impl ScanCancellation {
     fn begin_finish(&self, progress: &mut ScanProgress, callback: &mut impl FnMut(ScanProgress)) {
         loop {
             self.checkpoint(progress, callback);
-            let _guard = self.0.gate.lock().unwrap();
+            let _guard = self
+                .0
+                .gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !self.is_pause_requested() {
                 self.0.finishing.store(true, Ordering::Release);
                 progress.finalizing = true;
@@ -449,7 +477,9 @@ impl ScanService {
                             // The mutex protects only dequeueing, never file I/O or parsing.
                             let entry = jobs
                                 .lock()
-                                .unwrap()
+                                .map_err(|_| {
+                                    Error::Database("Scan worker queue lock was poisoned".into())
+                                })?
                                 .recv_timeout(Duration::from_millis(100));
                             let entry = match entry {
                                 Ok(entry) => entry,
@@ -523,10 +553,19 @@ impl ScanService {
                             callback(progress.clone());
                         }
                         Probed::Vendor(path) => {
-                            if vendor_tables.is_none() {
-                                *vendor_tables = Some(VendorTableSpool::new(root)?);
+                            let spooled = (|| -> Result<()> {
+                                if vendor_tables.is_none() {
+                                    *vendor_tables = Some(VendorTableSpool::new(root)?);
+                                }
+                                if let Some(spool) = vendor_tables.as_ref() {
+                                    spool.push(&path)?;
+                                }
+                                Ok(())
+                            })();
+                            if let Err(error) = spooled {
+                                record_issue(progress, display_path(&path), error.to_string());
+                                callback(progress.clone());
                             }
-                            vendor_tables.as_ref().unwrap().push(&path)?;
                         }
                         Probed::Audio(path, result) => {
                             progress.discovered += 1;

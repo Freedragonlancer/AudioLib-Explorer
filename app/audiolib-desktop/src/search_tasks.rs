@@ -631,64 +631,104 @@ impl Controller {
     }
 
     pub(super) fn start_workspace_worker(self: &Arc<Self>) {
-        let c = self.clone();
-        std::thread::Builder::new()
-            .name("audiolib-search-workspace".into())
-            .spawn(move || {
-                loop {
-                    let mut writes = c.workspace_writes.lock().unwrap();
-                    while writes.jobs.is_empty() && !c.shutdown.load(Ordering::Acquire) {
-                        writes = c.workspace_wake.wait(writes).unwrap();
-                    }
-                    let Some(job) = writes.jobs.pop_front() else {
-                        return;
-                    };
-                    writes.in_flight = true;
-                    drop(writes);
-                    let result = job
-                        .provider
-                        .save_search_workspace(&job.target, &job.workspace)
-                        .map_err(|error| error.to_string());
-                    let target = job.target.clone();
-                    let mut writes = c.workspace_writes.lock().unwrap();
+        struct WorkspaceInFlightGuard<'a> {
+            controller: &'a Controller,
+            target: Option<SearchWorkspaceTarget>,
+            completed: bool,
+        }
+        impl Drop for WorkspaceInFlightGuard<'_> {
+            fn drop(&mut self) {
+                if !self.completed {
+                    let mut writes = self
+                        .controller
+                        .workspace_writes
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     writes.in_flight = false;
-                    // A failed write is retained as an error until a later explicit save
-                    // succeeds; the latest state remains in the event-loop workspace.
-                    writes.errors.retain(|(target, _)| target != &job.target);
-                    let error = result.err();
-                    if let Some(error) = &error {
-                        writes.errors.push((job.target, error.clone()));
-                    }
-                    c.workspace_wake.notify_all();
-                    drop(writes);
-                    let c2 = c.clone();
-                    post(c.ui.clone(), move |ui| {
-                        let state = c2.task_workspace.lock().unwrap();
-                        if state.target.as_ref() != Some(&target)
-                            || state.protected
-                            || state.restore_failed
-                        {
-                            return;
-                        }
-                        let error = c2
-                            .workspace_writes
-                            .lock()
-                            .unwrap()
-                            .errors
-                            .iter()
-                            .find(|(failed, _)| failed == &target)
-                            .map(|(_, error)| error.clone());
-                        ui.set_search_workspace_error(
-                            error
-                                .map_or_else(String::new, |error| {
-                                    format!("Search workspace could not be saved: {error}")
-                                })
-                                .into(),
+                    if let Some(target) = self.target.take() {
+                        let error = internal_error(
+                            self.controller.chinese.load(Ordering::Acquire),
+                            "保存搜索工作区",
+                            "Saving search workspace",
                         );
-                    });
+                        writes.errors.retain(|(existing, _)| existing != &target);
+                        writes.errors.push((target, error));
+                    }
+                    self.controller.workspace_wake.notify_all();
                 }
-            })
-            .expect("spawn workspace worker");
+            }
+        }
+        let c = self.clone();
+        self.register_worker(
+            std::thread::Builder::new()
+                .name("audiolib-search-workspace".into())
+                .spawn(move || {
+                    loop {
+                        let mut writes = c.workspace_writes.lock().unwrap();
+                        while writes.jobs.is_empty() && !c.shutdown.load(Ordering::Acquire) {
+                            writes = c.workspace_wake.wait(writes).unwrap();
+                        }
+                        let Some(job) = writes.jobs.pop_front() else {
+                            return;
+                        };
+                        writes.in_flight = true;
+                        drop(writes);
+                        let mut in_flight = WorkspaceInFlightGuard {
+                            controller: &c,
+                            target: Some(job.target.clone()),
+                            completed: false,
+                        };
+                        let chinese = c.chinese.load(Ordering::Acquire);
+                        let result = survive_panic(
+                            || {
+                                job.provider
+                                    .save_search_workspace(&job.target, &job.workspace)
+                                    .map_err(|error| error.to_string())
+                            },
+                            || internal_error(chinese, "保存搜索工作区", "Saving search workspace"),
+                        );
+                        let target = job.target.clone();
+                        let mut writes = c.workspace_writes.lock().unwrap();
+                        writes.in_flight = false;
+                        // A failed write is retained as an error until a later explicit save
+                        // succeeds; the latest state remains in the event-loop workspace.
+                        writes.errors.retain(|(target, _)| target != &job.target);
+                        let error = result.err();
+                        if let Some(error) = &error {
+                            writes.errors.push((job.target, error.clone()));
+                        }
+                        in_flight.completed = true;
+                        c.workspace_wake.notify_all();
+                        drop(writes);
+                        let c2 = c.clone();
+                        post(c.ui.clone(), move |ui| {
+                            let state = c2.task_workspace.lock().unwrap();
+                            if state.target.as_ref() != Some(&target)
+                                || state.protected
+                                || state.restore_failed
+                            {
+                                return;
+                            }
+                            let error = c2
+                                .workspace_writes
+                                .lock()
+                                .unwrap()
+                                .errors
+                                .iter()
+                                .find(|(failed, _)| failed == &target)
+                                .map(|(_, error)| error.clone());
+                            ui.set_search_workspace_error(
+                                error
+                                    .map_or_else(String::new, |error| {
+                                        format!("Search workspace could not be saved: {error}")
+                                    })
+                                    .into(),
+                            );
+                        });
+                    }
+                })
+                .expect("spawn workspace worker"),
+        );
     }
 
     pub(super) fn wait_workspace_writes(&self) -> Result<(), String> {

@@ -86,31 +86,20 @@ pub(crate) fn allowed(product: Product, text: &str) -> bool {
         return true;
     }
     if text.starts_with("licenses/") {
-        let lower = text.to_ascii_lowercase();
-        return ![
-            ".exe",
-            ".dll",
-            ".cmd",
-            ".bat",
-            ".ps1",
-            ".sh",
-            ".db",
-            ".sqlite",
-            ".wav",
-            ".log",
-            ".sqlite3",
-            ".db-wal",
-            ".db-shm",
-            ".sqlite-wal",
-            ".sqlite-shm",
-            ".sqlite3-wal",
-            ".sqlite3-shm",
-        ]
-        .iter()
-        .any(|extension| lower.ends_with(extension))
-            && !lower.ends_with("settings.json")
-            && !matches!(lower.rsplit('/').next(), Some("tokens.json" | ".env"))
-            && !lower.ends_with(".server-state.json");
+        let Some(file_name) = text.rsplit('/').next() else {
+            return false;
+        };
+        if file_name.is_empty() || file_name.starts_with('.') {
+            return false;
+        }
+        let lower = file_name.to_ascii_lowercase();
+        if lower.ends_with(".txt") || lower.ends_with(".md") {
+            return true;
+        }
+        return !file_name.contains('.')
+            && (lower.starts_with("license")
+                || lower.starts_with("notice")
+                || lower.starts_with("copying"));
     }
     match product {
         Product::Desktop => matches!(

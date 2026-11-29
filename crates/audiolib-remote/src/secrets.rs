@@ -10,7 +10,7 @@
 //! describe ([`DataSourceSettings::legacy_profile_id`]), so older clients keep working;
 //! see [`RemoteSecrets::reconcile`] and [`RemoteSecrets::mirror`].
 use crate::error::{RemoteError, Result};
-use crate::util::write_atomic;
+use crate::util::write_atomic_private;
 use audiolib_core::config::DataSourceSettings;
 use audiolib_core::server_url::ServerAddress;
 use serde::{Deserialize, Serialize};
@@ -329,12 +329,7 @@ pub fn save_secrets(data_root: &Path, secrets: &RemoteSecrets) -> Result<()> {
         data.extend_from_slice(PLAIN_MAGIC);
         data.extend(json);
     }
-    write_atomic(&path, &data)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    write_atomic_private(&path, &data)?;
     Ok(())
 }
 

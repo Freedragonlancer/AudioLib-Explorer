@@ -35,6 +35,9 @@ use tokio::sync::Semaphore;
 
 /// Concurrent `/library/snapshot` preparations; further requests get 409 `BUSY`.
 const SNAPSHOT_SLOTS: usize = 2;
+/// Concurrent `/api/vendor-import/preview` uploads or server-path discoveries; further
+/// requests get 503 `BUSY`.
+const VENDOR_PREVIEW_SLOTS: usize = 2;
 /// Upper bound for the folder walk that resolves a root's file count.
 const MAX_FOLDER_DEPTH: usize = 256;
 /// Name prefix of snapshot temporary directories (see [`AppState::prepare_snapshot`]).
@@ -579,6 +582,10 @@ struct Inner {
     stats: StatsCache,
     /// One bounded main-search response while schema-9 backfill is active.
     migration_search: Mutex<Option<crate::migration::CachedSearch>>,
+    /// Cached schema-9 migration status report, refreshed on open, transitions, and polling.
+    migration_report: RwLock<Option<crate::migration::CachedMigrationReport>>,
+    /// Bounded concurrency slots for vendor-import previews.
+    vendor_preview_slots: Arc<Semaphore>,
     /// Serializes root additions and removals from the admin page.
     roots_edit: Mutex<()>,
     stream_open_delay_ms: AtomicU64,
@@ -841,6 +848,11 @@ impl AppState {
             )
             .with_server_settings(security.clone()),
         );
+        let initial_migration_report = audiolib_db::migration9::status(provider.database_path())
+            .ok()
+            .map(|report| {
+                crate::migration::CachedMigrationReport::new(provider.database_path(), report)
+            });
         // Root directories are deliberately not touched here (a sleeping NAS disk would
         // delay startup); the root monitor checks them in the background.
         let state = Self {
@@ -854,6 +866,8 @@ impl AppState {
                 roots_edit: Mutex::new(()),
                 stats: StatsCache::load(provider_path),
                 migration_search: Mutex::new(None),
+                migration_report: RwLock::new(initial_migration_report),
+                vendor_preview_slots: Arc::new(Semaphore::new(VENDOR_PREVIEW_SLOTS)),
                 stream_open_delay_ms: AtomicU64::new(0),
                 snapshot_delay_ms: AtomicU64::new(0),
                 stat_delay_ms: AtomicU64::new(0),
@@ -1026,6 +1040,49 @@ impl AppState {
 
     pub(crate) fn migration_search_cache(&self) -> &Mutex<Option<crate::migration::CachedSearch>> {
         &self.inner.migration_search
+    }
+
+    pub(crate) fn cached_migration_report(&self) -> Option<audiolib_db::migration9::Report> {
+        let guard = self
+            .inner
+            .migration_report
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard
+            .as_ref()
+            .filter(|cached| cached.is_fresh(self.inner.provider.database_path()))
+            .map(|cached| cached.report().clone())
+    }
+
+    pub(crate) fn set_migration_report(&self, report: audiolib_db::migration9::Report) {
+        let cached = crate::migration::CachedMigrationReport::new(
+            self.inner.provider.database_path(),
+            report,
+        );
+        *self
+            .inner
+            .migration_report
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(cached);
+    }
+
+    pub(crate) fn refresh_migration_report(&self) -> Result<audiolib_db::migration9::Report> {
+        let report = audiolib_db::migration9::status(self.inner.provider.database_path())?;
+        self.set_migration_report(report.clone());
+        Ok(report)
+    }
+
+    pub(crate) fn cached_or_refresh_migration_report(
+        &self,
+    ) -> Result<audiolib_db::migration9::Report> {
+        if let Some(report) = self.cached_migration_report() {
+            return Ok(report);
+        }
+        self.refresh_migration_report()
+    }
+
+    pub(crate) fn vendor_preview_slots(&self) -> Arc<Semaphore> {
+        self.inner.vendor_preview_slots.clone()
     }
 
     /// Immutable library identity pinned by this AppState and its DataProvider.
@@ -1460,8 +1517,18 @@ impl AppState {
         info_only: bool,
     ) -> std::result::Result<audiolib_core::compatibility::SnapshotFormat, crate::ApiError> {
         let actual = self.snapshot_format()?;
-        let selected = crate::compatibility::read_format(headers, &actual, info_only)?;
-        if selected != actual && !self.legacy_snapshots_enabled() {
+        self.read_format_for_peer_with_actual(headers, &actual, info_only)
+    }
+
+    /// Select a peer's read representation using an already-inspected actual format.
+    pub(crate) fn read_format_for_peer_with_actual(
+        &self,
+        headers: &axum::http::HeaderMap,
+        actual: &audiolib_core::compatibility::SnapshotFormat,
+        info_only: bool,
+    ) -> std::result::Result<audiolib_core::compatibility::SnapshotFormat, crate::ApiError> {
+        let selected = crate::compatibility::read_format(headers, actual, info_only)?;
+        if selected != *actual && !self.legacy_snapshots_enabled() {
             return Err(crate::ApiError::new(
                 axum::http::StatusCode::CONFLICT,
                 "SNAPSHOT_FORMAT_UNSUPPORTED",
@@ -2444,6 +2511,7 @@ pub fn spawn_revision_poller(state: AppState, every: Duration) -> tokio::task::J
             let poll_state = state.clone();
             match tokio::task::spawn_blocking(move || {
                 poll_state.inner.snapshot_registry.prune();
+                let _ = poll_state.refresh_migration_report();
                 poll_state.poll_revision()
             })
             .await

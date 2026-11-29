@@ -24,7 +24,7 @@ mod native {
     use std::path::{Component, Path, Prefix};
     use windows::Win32::Foundation::{
         DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC,
-        DV_E_TYMED, E_NOTIMPL, E_OUTOFMEMORY, OLE_E_ADVISENOTSUPPORTED, POINT, S_OK,
+        DV_E_TYMED, E_NOTIMPL, E_OUTOFMEMORY, GlobalFree, OLE_E_ADVISENOTSUPPORTED, POINT, S_OK,
     };
     use windows::Win32::System::Com::{
         DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject, IDataObject_Impl,
@@ -163,6 +163,7 @@ mod native {
                 let global = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, self.bytes.len())?;
                 let target = GlobalLock(global);
                 if target.is_null() {
+                    let _ = GlobalFree(Some(global));
                     return Err(E_OUTOFMEMORY.into());
                 }
                 std::ptr::copy_nonoverlapping(

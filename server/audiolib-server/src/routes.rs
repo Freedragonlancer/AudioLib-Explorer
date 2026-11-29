@@ -656,7 +656,12 @@ async fn capabilities(
     }
     let served = ready
         .as_ref()
-        .and_then(|state| state.read_format_for_peer(request.headers(), true).ok());
+        .zip(format.as_ref())
+        .and_then(|(state, actual)| {
+            state
+                .read_format_for_peer_with_actual(request.headers(), actual, true)
+                .ok()
+        });
     let library_schema = format.as_ref().map(|format| {
         let mut formats = vec![format.id.clone()];
         if format.format.schema_version == 9

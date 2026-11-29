@@ -1,5 +1,6 @@
 // app/audiolib-desktop/src/vendor_import_ui.rs
 //! Library-bound vendor table preview, mapping, confirmation and durable batch actions.
+use super::super::{internal_error, survive_panic, try_post};
 use super::*;
 use audiolib_core::vendor_import::{
     VendorCandidatePage, VendorImportHistory, VendorImportOptions, VendorImportPreview,
@@ -7,6 +8,56 @@ use audiolib_core::vendor_import::{
 };
 use slint::{ModelRc, SharedString, VecModel};
 use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::AtomicU64;
+
+static NEXT_VENDOR_EXPORT_TMP: AtomicU64 = AtomicU64::new(1);
+
+struct VendorWorkerGuard {
+    controller: Arc<Controller>,
+    generation: u64,
+    request: u64,
+    previous: i32,
+    posted: bool,
+}
+
+impl Drop for VendorWorkerGuard {
+    fn drop(&mut self) {
+        if !self.posted {
+            let c = self.controller.clone();
+            let generation = self.generation;
+            let request = self.request;
+            let previous = self.previous;
+            if !try_post(self.controller.ui.clone(), move |ui| {
+                if c.vendor_context(generation, request) {
+                    ui.set_vi_state(previous);
+                    c.finish_vendor_job(&ui);
+                } else {
+                    c.search_v2_busy.store(false, Ordering::Release);
+                    if c.close_after_operation.swap(false, Ordering::AcqRel) {
+                        c.request_close(&ui);
+                    }
+                }
+            }) {
+                self.controller
+                    .search_v2_busy
+                    .store(false, Ordering::Release);
+            }
+        }
+    }
+}
+
+struct TempExportFile {
+    path: Option<PathBuf>,
+}
+
+impl Drop for TempExportFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "vendor_import_ui_tests.rs"]
@@ -519,31 +570,50 @@ impl Controller {
             "Checking and parsing tables…",
         ));
         let mut files = self.search_v2_ux.lock().unwrap().vendor.files.clone();
+        let dialog = self.begin_native_dialog();
         let c = self.clone();
         std::thread::spawn(move || {
-            let result = (|| -> Result<_, String> {
-                let Some(path) = crate::dialogs::choose(
-                    false,
-                    crate::dialogs::FileKind::VendorTable,
-                    chinese,
-                    owner,
-                )?
-                else {
-                    return Ok(None);
-                };
-                audiolib_core::vendor_import::precheck(&path, limits)
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.text(chinese))?;
-                if !files.contains(&path) {
-                    files.push(path);
-                }
-                provider
-                    .vendor_import_preview_files(&files, &options)
-                    .map(|preview| Some((files, preview)))
-                    .map_err(|e| e.to_string())
-            })();
-            post(c.ui.clone(), move |ui| {
+            let mut guard = VendorWorkerGuard {
+                controller: c.clone(),
+                generation,
+                request,
+                previous,
+                posted: false,
+            };
+            let result = survive_panic(
+                || -> Result<_, String> {
+                    let chosen = {
+                        let _dialog = dialog;
+                        crate::dialogs::choose(
+                            false,
+                            crate::dialogs::FileKind::VendorTable,
+                            chinese,
+                            owner,
+                        )
+                    }?;
+                    let Some(path) = chosen else {
+                        return Ok(None);
+                    };
+                    audiolib_core::vendor_import::precheck(&path, limits)
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.text(chinese))?;
+                    if !files.contains(&path) {
+                        files.push(path);
+                    }
+                    provider
+                        .vendor_import_preview_files(&files, &options)
+                        .map(|preview| Some((files, preview)))
+                        .map_err(|e| e.to_string())
+                },
+                || internal_error(chinese, "读取厂商资料表", "Reading vendor tables"),
+            );
+            let weak = c.ui.clone();
+            if try_post(weak, move |ui| {
                 if !c.vendor_context(generation, request) {
+                    c.search_v2_busy.store(false, Ordering::Release);
+                    if c.close_after_operation.swap(false, Ordering::AcqRel) {
+                        c.request_close(&ui);
+                    }
                     return;
                 }
                 match result {
@@ -558,7 +628,9 @@ impl Controller {
                     }
                 }
                 c.finish_vendor_job(&ui);
-            });
+            }) {
+                guard.posted = true;
+            }
         });
     }
 
@@ -1658,63 +1730,118 @@ impl Controller {
         let Some((generation, request)) = self.begin_vendor_job(&ui) else {
             return;
         };
+        let dialog = self.begin_native_dialog();
         let c = self.clone();
         std::thread::spawn(move || {
-            let result = (|| -> Result<(), String> {
-                let Some(path) =
-                    crate::dialogs::choose(true, crate::dialogs::FileKind::Csv, chinese, owner)?
-                else {
-                    return Ok(());
-                };
-                let mut output = std::io::BufWriter::new(
-                    std::fs::File::create(path).map_err(|e| e.to_string())?,
-                );
-                writeln!(output, "source_file,sheet,row,status,values")
-                    .map_err(|e| e.to_string())?;
-                let mut offset = 0;
-                loop {
-                    let rows = provider
-                        .vendor_import_rows(&id, offset, 500)
-                        .map_err(|e| e.to_string())?;
-                    if rows.is_empty() {
-                        break;
-                    }
-                    offset += rows.len() as u64;
-                    for row in rows {
-                        if row.matched_id.is_some() && !row.suggested && candidate_total(&row) <= 1
+            let mut guard = VendorWorkerGuard {
+                controller: c.clone(),
+                generation,
+                request,
+                previous,
+                posted: false,
+            };
+            let result = survive_panic(
+                || -> Result<(), String> {
+                    let chosen = {
+                        let _dialog = dialog;
+                        crate::dialogs::choose(true, crate::dialogs::FileKind::Csv, chinese, owner)
+                    }?;
+                    let Some(path) = chosen else {
+                        return Ok(());
+                    };
+                    let parent = path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    let stem = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("export");
+                    let (temp_path, file) = loop {
+                        let seq = NEXT_VENDOR_EXPORT_TMP.fetch_add(1, Ordering::Relaxed);
+                        let candidate =
+                            parent.join(format!(".{stem}.{}.{seq}.tmp", std::process::id()));
+                        match std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&candidate)
                         {
-                            continue;
-                        }
-                        let values =
-                            serde_json::to_string(&row.values).map_err(|e| e.to_string())?;
-                        let cells = [
-                            row.source_file,
-                            row.sheet,
-                            row.row.to_string(),
-                            if row.candidates.is_empty() {
-                                "unmatched"
-                            } else {
-                                "needs_confirmation"
+                            Ok(file) => break (candidate, file),
+                            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                                continue;
                             }
-                            .into(),
-                            values,
-                        ];
-                        writeln!(
-                            output,
-                            "{}",
-                            cells
-                                .iter()
-                                .map(|s| csv_cell(s))
-                                .collect::<Vec<_>>()
-                                .join(",")
-                        )
-                        .map_err(|e| e.to_string())?;
+                            Err(error) => return Err(error.to_string()),
+                        }
+                    };
+                    let mut temp_guard = TempExportFile {
+                        path: Some(temp_path.clone()),
+                    };
+                    {
+                        let mut output = std::io::BufWriter::new(file);
+                        writeln!(output, "source_file,sheet,row,status,values")
+                            .map_err(|e| e.to_string())?;
+                        let mut offset = 0;
+                        loop {
+                            let rows = provider
+                                .vendor_import_rows(&id, offset, 500)
+                                .map_err(|e| e.to_string())?;
+                            if rows.is_empty() {
+                                break;
+                            }
+                            offset += rows.len() as u64;
+                            for row in rows {
+                                if row.matched_id.is_some()
+                                    && !row.suggested
+                                    && candidate_total(&row) <= 1
+                                {
+                                    continue;
+                                }
+                                let values = serde_json::to_string(&row.values)
+                                    .map_err(|e| e.to_string())?;
+                                let cells = [
+                                    row.source_file,
+                                    row.sheet,
+                                    row.row.to_string(),
+                                    if row.candidates.is_empty() {
+                                        "unmatched"
+                                    } else {
+                                        "needs_confirmation"
+                                    }
+                                    .into(),
+                                    values,
+                                ];
+                                writeln!(
+                                    output,
+                                    "{}",
+                                    cells
+                                        .iter()
+                                        .map(|s| csv_cell(s))
+                                        .collect::<Vec<_>>()
+                                        .join(",")
+                                )
+                                .map_err(|e| e.to_string())?;
+                            }
+                        }
+                        output.flush().map_err(|e| e.to_string())?;
+                        output
+                            .into_inner()
+                            .map_err(|e| e.to_string())?
+                            .sync_all()
+                            .map_err(|e| e.to_string())?;
                     }
-                }
-                output.flush().map_err(|e| e.to_string())
-            })();
-            post(c.ui.clone(), move |ui| {
+                    std::fs::rename(&temp_path, &path).map_err(|e| e.to_string())?;
+                    temp_guard.path = None;
+                    Ok(())
+                },
+                || internal_error(chinese, "导出未匹配记录", "Exporting unmatched rows"),
+            );
+            let weak = c.ui.clone();
+            if try_post(weak, move |ui| {
                 if !c.vendor_context(generation, request) {
+                    c.search_v2_busy.store(false, Ordering::Release);
+                    if c.close_after_operation.swap(false, Ordering::AcqRel) {
+                        c.request_close(&ui);
+                    }
                     return;
                 }
                 if let Err(error) = result {
@@ -1722,7 +1849,9 @@ impl Controller {
                 }
                 ui.set_vi_state(previous);
                 c.finish_vendor_job(&ui);
-            });
+            }) {
+                guard.posted = true;
+            }
         });
     }
 }
