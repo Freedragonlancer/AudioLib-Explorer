@@ -597,7 +597,7 @@ component LibraryListRow inherits Rectangle {
     background: Theme.interactive-fill(root.selected, hit.has-hover, hit.pressed, transparent);
     accessible-role: list-item; accessible-label: root.album.name + " (" + root.album.count + ")";
     HorizontalLayout {
-        padding-left: 6px * Theme.ui-scale; padding-right: 18px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
+        padding-left: 6px * Theme.ui-scale; padding-right: 4px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
         if root.show-cover: thumbnail := Rectangle {
             width: 26px * Theme.ui-scale; height: self.width; y: (parent.height - self.height) / 2;
             background: Theme.raised; border-radius: 3px * Theme.ui-scale;
@@ -2599,7 +2599,7 @@ export component AppWindow inherits Window {
     // Preferred widths survive temporary window constraints and inspector hiding.
     in-out property <length> sidebar-preferred-width: round(198 * Theme.ui-scale) * 1px;
     // Fluent overlays a 14 logical-pixel scrollbar on the viewport, including its hover target.
-    private property <length> inspector-scroll-inset: 14px + 4px * Theme.ui-scale;
+    private property <length> vertical-scrollbar-inset: 14px + 4px * Theme.ui-scale;
     in-out property <length> inspector-preferred-width: round(320 * Theme.ui-scale) * 1px;
     // The saved ratio survives collapsing a section and temporary window constraints.
     in-out property <bool> folders-section-expanded: true;
@@ -3522,6 +3522,7 @@ main-scroll := ScrollView {
                             visible: directory-sections.libraries-expanded;
                             viewport-width: self.visible-width; accessible-role: list;
                             for album in root.albums: album-row := LibraryListRow {
+                                x: 0px; width: max(0px, album-list.visible-width - root.vertical-scrollbar-inset);
                                 album: album; artwork-enabled: root.artwork-enabled;
                                 show-cover: root.album-show-cover; show-name: root.album-show-name; show-count: root.album-show-count;
                                 selected: !root.album-filter-unavailable && root.album-filter-id == album.id;
@@ -3964,7 +3965,7 @@ main-scroll := ScrollView {
                         changed restore-revision => { if !Theme.modern-style { self.viewport-y = clamp(root.task-inspector-viewport-y, min(0px, self.visible-height - self.viewport-height), 0px); } }
                         property <string> displayed-id: root.selected-id;
                         changed displayed-id => { if !Theme.modern-style { if !root.task-restoring { self.viewport-y = 0px; } } }
-                        VerticalLayout { spacing: root.short-layout ? 4px * Theme.ui-scale : 7px * Theme.ui-scale; padding-right: root.inspector-scroll-inset; alignment: start;
+                        VerticalLayout { spacing: root.short-layout ? 4px * Theme.ui-scale : 7px * Theme.ui-scale; padding-right: root.vertical-scrollbar-inset; alignment: start;
                             // The favorite belongs to this sound, so it sits beside its name.
                             HorizontalLayout { spacing: 6px * Theme.ui-scale;
                                 Text { horizontal-stretch: 1; min-width: 0px; min-height: 22px * Theme.ui-scale; max-height: (root.short-layout ? 22px : 40px) * Theme.ui-scale; vertical-stretch: 0; text: root.selected-name; color: Theme.text(3, 0, Theme.ink); font-size: Theme.font(13); font-weight: 600; wrap: word-wrap; overflow: elide; }
@@ -4362,6 +4363,7 @@ main-scroll := ScrollView {
                             visible: studio-directory-sections.libraries-expanded;
                             viewport-width: self.visible-width; accessible-role: list;
                             for album in root.albums: studio-album-row := LibraryListRow {
+                                x: 0px; width: max(0px, studio-album-list.visible-width - root.vertical-scrollbar-inset);
                                 album: album; artwork-enabled: root.artwork-enabled;
                                 show-cover: root.album-show-cover; show-name: root.album-show-name; show-count: root.album-show-count;
                                 selected: !root.album-filter-unavailable && root.album-filter-id == album.id;
@@ -4849,7 +4851,7 @@ main-scroll := ScrollView {
                         changed restore-revision => { if Theme.modern-style { self.viewport-y = clamp(root.task-inspector-viewport-y, min(0px, self.visible-height - self.viewport-height), 0px); } }
                         property <string> displayed-id: root.selected-id;
                         changed displayed-id => { if Theme.modern-style { if !root.task-restoring { self.viewport-y = 0px; } } }
-                        VerticalLayout { spacing: 10px * Theme.ui-scale; padding-right: root.inspector-scroll-inset; alignment: start;
+                        VerticalLayout { spacing: 10px * Theme.ui-scale; padding-right: root.vertical-scrollbar-inset; alignment: start;
                             if root.selected-album != "" || (root.artwork-enabled && root.album-cover-ready): HorizontalLayout { height: root.artwork-enabled && root.album-cover-ready ? 80px * Theme.ui-scale : 36px * Theme.ui-scale; spacing: 12px * Theme.ui-scale;
                                 Image { visible: root.artwork-enabled && root.album-cover-ready; width: root.artwork-enabled && root.album-cover-ready ? 76px * Theme.ui-scale : 0px; height: 76px * Theme.ui-scale; image-fit: cover; source: root.album-cover; }
                                 VerticalLayout { alignment: center; spacing: 5px * Theme.ui-scale;

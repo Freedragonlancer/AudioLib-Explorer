@@ -174,6 +174,84 @@ fn library_row_keeps_the_thumbnail_name_and_count_on_one_line() {
 }
 
 #[test]
+fn selected_library_row_stays_clear_of_the_hovered_scrollbar() {
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    for (theme, list_id, layout) in [
+        (
+            audiolib_core::config::DEFAULT_THEME,
+            "AppWindow::album-list",
+            "classic",
+        ),
+        (
+            audiolib_core::config::STUDIO_THEME,
+            "AppWindow::studio-album-list",
+            "studio",
+        ),
+    ] {
+        for scale in [1.0, 1.5] {
+            let ui = window(true, 1080.0 * scale, 700.0 * scale, scale);
+            crate::theme::apply_theme(&ui, theme);
+            ui.set_folders_section_expanded(false);
+            ui.set_albums(ModelRc::new(VecModel::from(
+                (0..48)
+                    .map(|index| AlbumRow {
+                        id: index.to_string().into(),
+                        name: format!("Fixture library {index}").into(),
+                        count: "120".into(),
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+            let weak = ui.as_weak();
+            ui.on_album_selected(move |id| weak.unwrap().set_album_filter_id(id));
+            settle();
+
+            let list = ElementHandle::find_by_element_id(&ui, list_id)
+                .next()
+                .expect("library list");
+            let track = list
+                .query_descendants()
+                .match_id("ScrollView::vertical-bar")
+                .find_first()
+                .expect("overflowing library list scrollbar");
+            let selected_label = "Fixture library 1 (120)";
+            let selected = labelled(&ui, selected_label);
+            click(&ui, &selected);
+            assert_eq!(ui.get_album_filter_id().as_str(), "1");
+
+            let position = slint::LogicalPosition::new(midpoint(&track).x, midpoint(&selected).y);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+            near(selected.absolute_position().x, list.absolute_position().x);
+            assert!(
+                selected.absolute_position().x + selected.size().width
+                    < track.absolute_position().x,
+                "{layout} at {scale}×: selected row overlaps the hovered scrollbar"
+            );
+            save_sidebar_snapshot(&ui, &format!("library-scrollbar-{layout}-x{scale}.png"));
+
+            let before = selected.absolute_position().y;
+            pointer(&ui, position, true);
+            move_vertical(&ui, position, 20.0 * scale);
+            pointer(&ui, offset(position, 20.0 * scale), false);
+            let after = ElementHandle::find_by_accessible_label(&ui, selected_label).next();
+            assert!(
+                after.is_none_or(|row| row.absolute_position().y < before),
+                "{layout} at {scale}×: scrollbar drag"
+            );
+            assert_eq!(ui.get_album_filter_id().as_str(), "1");
+            ui.hide().unwrap();
+        }
+    }
+}
+
+#[test]
 fn software_rendered_chevrons_follow_each_section_disclosure_state() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: true,
