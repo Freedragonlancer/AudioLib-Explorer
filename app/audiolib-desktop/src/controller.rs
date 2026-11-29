@@ -923,15 +923,14 @@ impl Drop for ActiveDialogGuard {
             .active_dialogs
             .fetch_sub(1, Ordering::AcqRel)
             - 1;
-        if remaining == 0
-            && self
-                .controller
-                .close_after_operation
-                .load(Ordering::Acquire)
-        {
+        // The last dialog can exit while the UI is still recording a close request.
+        // Recheck on that same UI thread, after the current callback returns.
+        if remaining == 0 {
             let c = self.controller.clone();
             post(self.controller.ui.clone(), move |ui| {
-                if c.close_after_operation.swap(false, Ordering::AcqRel) {
+                if c.active_dialogs.load(Ordering::Acquire) == 0
+                    && c.close_after_operation.swap(false, Ordering::AcqRel)
+                {
                     c.request_close(&ui);
                 }
             });

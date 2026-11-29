@@ -725,6 +725,7 @@ impl SqliteProvider {
         conn.pragma_update(None, "mmap_size", 0).map_err(db_error)?;
         let tokenizer = load_tokenizer();
         schema::register_tokenizer(&conn, tokenizer.clone())?;
+        dir_search::upgrade_published_tracking(&conn)?;
         let derived = schema::source_tags_ready(&conn)?;
         Ok(Self {
             album_namespace: RwLock::new(albums::namespace(&conn)?),

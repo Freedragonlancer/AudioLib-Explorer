@@ -5,7 +5,7 @@ use audiolib_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::Path,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::UNIX_EPOCH,
@@ -476,6 +476,10 @@ pub fn cached_waveform_with_cancel(
 /// Best-effort bounded eviction: when the waveform cache directory exceeds file-count or
 /// byte limits, remove the oldest `.json` cache entries (never the just-written entry).
 fn prune_cache_dir(cache_dir: &Path, keep: &Path) {
+    prune_to_limits(cache_dir, keep, MAX_CACHE_FILES, MAX_CACHE_TOTAL_BYTES);
+}
+
+fn prune_to_limits(cache_dir: &Path, keep: &Path, max_files: usize, max_bytes: u64) {
     let Ok(entries) = fs::read_dir(cache_dir) else {
         return;
     };
@@ -486,7 +490,20 @@ fn prune_cache_dir(cache_dir: &Path, keep: &Path) {
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
+        let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if stem.len() != 16
+            || !stem
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            continue;
+        }
+        let Ok(fingerprint) = u64::from_str_radix(stem, 16) else {
+            continue;
+        };
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
         if !meta.is_file() {
@@ -495,23 +512,74 @@ fn prune_cache_dir(cache_dir: &Path, keep: &Path) {
         let len = meta.len();
         let modified = meta.modified().unwrap_or(UNIX_EPOCH);
         total_bytes = total_bytes.saturating_add(len);
-        files.push((path, len, modified));
+        files.push((path, len, modified, fingerprint));
     }
     let mut total_files = files.len();
-    if total_files <= MAX_CACHE_FILES && total_bytes <= MAX_CACHE_TOTAL_BYTES {
+    if total_files <= max_files && total_bytes <= max_bytes {
         return;
     }
-    files.sort_by_key(|(_, _, modified)| *modified);
-    for (path, len, _) in files {
-        if total_files <= MAX_CACHE_FILES && total_bytes <= MAX_CACHE_TOTAL_BYTES {
+    files.sort_by_key(|(_, _, modified, _)| *modified);
+    for (path, len, _, fingerprint) in files {
+        if total_files <= max_files && total_bytes <= max_bytes {
             break;
         }
         if path == keep {
             continue;
         }
-        if fs::remove_file(&path).is_ok() {
+        // Confirm the header produced by our serializer before evicting from a
+        // caller-supplied directory. Only potential victims need a content read.
+        if owns_cache_entry(&path, fingerprint) && fs::remove_file(&path).is_ok() {
             total_files = total_files.saturating_sub(1);
             total_bytes = total_bytes.saturating_sub(len);
         }
+    }
+}
+
+fn owns_cache_entry(path: &Path, fingerprint: u64) -> bool {
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = Vec::new();
+    if file.take(96).read_to_end(&mut header).is_err() {
+        return false;
+    }
+    let Some((version, fields)) = header
+        .strip_prefix(br#"{"version":"#)
+        .and_then(|rest| std::str::from_utf8(rest).ok())
+        .and_then(|rest| rest.split_once(','))
+    else {
+        return false;
+    };
+    version
+        .parse::<u32>()
+        .is_ok_and(|v| (1..=CACHE_VERSION).contains(&v))
+        && fields.starts_with(&format!(r#""fingerprint":{fingerprint},"waveform":{{"#))
+}
+
+#[cfg(test)]
+mod eviction_tests {
+    use super::*;
+
+    #[test]
+    fn evicts_only_owned_waveforms_and_retains_current_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |id| dir.path().join(format!("{id:016x}.json"));
+        for (id, version) in [
+            (1, CACHE_VERSION),
+            (2, CACHE_VERSION),
+            (4, CACHE_VERSION - 1),
+        ] {
+            fs::write(
+                entry(id),
+                format!(r#"{{"version":{version},"fingerprint":{id},"waveform":{{}}}}"#),
+            )
+            .unwrap();
+        }
+        let settings = dir.path().join("settings.json");
+        fs::write(&settings, "{}").unwrap();
+        fs::write(entry(3), "unrelated file").unwrap();
+        prune_to_limits(dir.path(), &entry(2), 0, 0);
+        assert!(!entry(1).exists() && !entry(4).exists());
+        assert!(entry(2).is_file() && entry(3).is_file() && settings.is_file());
     }
 }

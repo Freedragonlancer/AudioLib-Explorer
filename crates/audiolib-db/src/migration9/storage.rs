@@ -71,8 +71,6 @@ pub(super) fn prepare(conn: &mut Connection, cancel: &AtomicBool) -> Result<()> 
         .map_err(db_error)?;
     tx.execute_batch(dir_search::CREATE_RUNS)
         .map_err(db_error)?;
-    tx.execute_batch(dir_search::CREATE_RUNS_LO_INDEX)
-        .map_err(db_error)?;
     dir_search::install_tracking(&tx)?;
     tx.execute("DELETE FROM audiolib_dir_dirty", [])
         .map_err(db_error)?;

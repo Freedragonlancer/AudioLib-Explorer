@@ -32,16 +32,10 @@ impl Drop for VendorWorkerGuard {
                 if c.vendor_context(generation, request) {
                     ui.set_vi_state(previous);
                     c.finish_vendor_job(&ui);
-                } else {
-                    c.search_v2_busy.store(false, Ordering::Release);
-                    if c.close_after_operation.swap(false, Ordering::AcqRel) {
-                        c.request_close(&ui);
-                    }
                 }
             }) {
                 self.controller
-                    .search_v2_busy
-                    .store(false, Ordering::Release);
+                    .release_unposted_vendor_job(generation, request);
             }
         }
     }
@@ -282,13 +276,52 @@ impl Controller {
             && !self.shutdown.load(Ordering::Acquire)
     }
 
+    fn run_vendor_request<T: Send + 'static>(
+        self: &Arc<Self>,
+        generation: u64,
+        request: u64,
+        work: impl FnOnce() -> audiolib_core::Result<T> + Send + 'static,
+        complete: impl FnOnce(&Arc<Self>, AppWindow, audiolib_core::Result<T>) + Send + 'static,
+    ) {
+        let c = self.clone();
+        std::thread::spawn(move || {
+            let result = survive_panic(work, || {
+                audiolib_core::Error::Validation(internal_error(
+                    c.chinese.load(Ordering::Acquire),
+                    "处理厂商资料表",
+                    "Processing vendor tables",
+                ))
+            });
+            let owner = c.clone();
+            if !try_post(c.ui.clone(), move |ui| {
+                if c.vendor_context(generation, request) {
+                    complete(&c, ui, result);
+                }
+            }) {
+                owner.release_unposted_vendor_job(generation, request);
+            }
+        });
+    }
+
+    fn release_unposted_vendor_job(&self, generation: u64, request: u64) {
+        let state = self.search_v2_ux.lock().unwrap();
+        if self.library_generation.load(Ordering::Acquire) == generation
+            && state.vendor.request == request
+        {
+            self.search_v2_busy.store(false, Ordering::Release);
+            if let Some(poll) = &state.vendor.poll {
+                poll.store(false, Ordering::Release);
+            }
+        }
+    }
+
     fn begin_vendor_job(&self, ui: &AppWindow) -> Option<(u64, u64)> {
         if !self.available() || ui.get_vi_state() == VI_HIDDEN {
             return None;
         }
-        self.search_v2_busy.store(true, Ordering::Release);
         let request = {
             let mut state = self.search_v2_ux.lock().unwrap();
+            self.search_v2_busy.store(true, Ordering::Release);
             state.vendor.request = state.vendor.request.wrapping_add(1);
             state.vendor.request
         };
@@ -610,10 +643,6 @@ impl Controller {
             let weak = c.ui.clone();
             if try_post(weak, move |ui| {
                 if !c.vendor_context(generation, request) {
-                    c.search_v2_busy.store(false, Ordering::Release);
-                    if c.close_after_operation.swap(false, Ordering::AcqRel) {
-                        c.request_close(&ui);
-                    }
                     return;
                 }
                 match result {
@@ -971,13 +1000,11 @@ impl Controller {
         let Some((generation, request)) = self.begin_vendor_job(&ui) else {
             return;
         };
-        let c = self.clone();
-        std::thread::spawn(move || {
-            let result = provider.vendor_import_mapping(&id, &options);
-            post(c.ui.clone(), move |ui| {
-                if !c.vendor_context(generation, request) {
-                    return;
-                }
+        self.run_vendor_request(
+            generation,
+            request,
+            move || provider.vendor_import_mapping(&id, &options),
+            move |c, ui, result| {
                 match result {
                     Ok(preview) => c.publish_vendor_preview(&ui, preview, None),
                     Err(error) => {
@@ -986,8 +1013,8 @@ impl Controller {
                     }
                 }
                 c.finish_vendor_job(&ui);
-            });
-        });
+            },
+        );
     }
 
     fn publish_vendor_rows(&self, ui: &AppWindow) {
@@ -1184,13 +1211,7 @@ impl Controller {
         };
         ui.set_vi_candidates_visible(false);
         self.search_v2_ux.lock().unwrap().vendor.candidates = None;
-        let c = self.clone();
-        std::thread::spawn(move || {
-            let result = provider.vendor_import_rows(&id, offset, PAGE_ROWS);
-            post(c.ui.clone(), move |ui| {
-                if !c.vendor_context(generation, request) {
-                    return;
-                }
+        self.run_vendor_request(generation, request, move || provider.vendor_import_rows(&id, offset, PAGE_ROWS), move |c, ui, result| {
                 match result {
                     Ok(rows) => {
                         if let Some(p) = c.search_v2_ux.lock().unwrap().vendor.pending.as_mut() {
@@ -1212,7 +1233,6 @@ impl Controller {
                 }
                 ui.set_vi_state(previous);
                 c.finish_vendor_job(&ui);
-            });
         });
     }
 
@@ -1295,13 +1315,11 @@ impl Controller {
         let Some((generation, request)) = self.begin_vendor_job(&ui) else {
             return;
         };
-        let c = self.clone();
-        std::thread::spawn(move || {
-            let result = provider.vendor_import_candidates(&id, &row_id, offset, 32);
-            post(c.ui.clone(), move |ui| {
-                if !c.vendor_context(generation, request) {
-                    return;
-                }
+        self.run_vendor_request(
+            generation,
+            request,
+            move || provider.vendor_import_candidates(&id, &row_id, offset, 32),
+            move |c, ui, result| {
                 match result {
                     Ok(page)
                         if page.offset == offset
@@ -1328,8 +1346,8 @@ impl Controller {
                 }
                 ui.set_vi_state(previous);
                 c.finish_vendor_job(&ui);
-            });
-        });
+            },
+        );
     }
 
     fn publish_vendor_candidates(&self, ui: &AppWindow) {
@@ -1470,13 +1488,11 @@ impl Controller {
         let Some((generation, request)) = self.begin_vendor_job(&ui) else {
             return;
         };
-        let c = self.clone();
-        std::thread::spawn(move || {
-            let result = provider.vendor_import_status(&id);
-            post(c.ui.clone(), move |ui| {
-                if !c.vendor_context(generation, request) {
-                    return;
-                }
+        self.run_vendor_request(
+            generation,
+            request,
+            move || provider.vendor_import_status(&id),
+            move |c, ui, result| {
                 match result {
                     Ok(status) => {
                         c.publish_vendor_preview(&ui, status.preview.clone(), Some(&status))
@@ -1487,8 +1503,8 @@ impl Controller {
                     }
                 }
                 c.finish_vendor_job(&ui);
-            });
-        });
+            },
+        );
     }
 
     fn save_vendor_template(self: &Arc<Self>) {
@@ -1530,21 +1546,19 @@ impl Controller {
         let Some((generation, request)) = self.begin_vendor_job(&ui) else {
             return;
         };
-        let c = self.clone();
-        std::thread::spawn(move || {
-            let result = provider.vendor_import_save_template(&template);
-            post(c.ui.clone(), move |ui| {
-                if !c.vendor_context(generation, request) {
-                    return;
-                }
+        self.run_vendor_request(
+            generation,
+            request,
+            move || provider.vendor_import_save_template(&template),
+            move |c, ui, result| {
                 if let Err(error) = result {
                     ui.set_vi_catalog_error(error.to_string().into());
                 }
                 ui.set_vi_state(previous);
                 c.finish_vendor_job(&ui);
                 c.load_vendor_catalog();
-            });
-        });
+            },
+        );
     }
 
     fn vendor_write(self: &Arc<Self>, commit: bool) {
@@ -1640,7 +1654,8 @@ impl Controller {
             );
             let (result, status, selected) =
                 outcome.unwrap_or_else(|error| (Err(error), None, None));
-            post(c.ui.clone(), move |ui| {
+            let owner = c.clone();
+            if !try_post(c.ui.clone(), move |ui| {
                 if !c.vendor_context(generation, request) {
                     return;
                 }
@@ -1691,7 +1706,9 @@ impl Controller {
                     c.request_search(&ui, true, false);
                 }
                 c.load_vendor_catalog();
-            });
+            }) {
+                owner.release_unposted_vendor_job(generation, request);
+            }
         });
     }
 
@@ -1838,10 +1855,6 @@ impl Controller {
             let weak = c.ui.clone();
             if try_post(weak, move |ui| {
                 if !c.vendor_context(generation, request) {
-                    c.search_v2_busy.store(false, Ordering::Release);
-                    if c.close_after_operation.swap(false, Ordering::AcqRel) {
-                        c.request_close(&ui);
-                    }
                     return;
                 }
                 if let Err(error) = result {

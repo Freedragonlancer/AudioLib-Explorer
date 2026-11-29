@@ -353,10 +353,10 @@ mod platform {
                         };
                         let handler = handler.clone();
                         tokio::spawn(async move {
-                            let _permit = permit;
                             let transaction = async {
                                 let request = read_message(&mut connection).await?;
-                                let reply = tokio::task::spawn_blocking(move || handler(request))
+                                // A timed-out connection can leave its blocking handler running.
+                                let (reply, _permit) = spawn_handler(handler, request, permit)
                                     .await
                                     .map_err(|error| {
                                         Error::Validation(format!("IPC handler failed: {error}"))
@@ -369,6 +369,14 @@ mod platform {
                 });
             })?;
         Ok(ServerGuard { shutdown })
+    }
+
+    fn spawn_handler(
+        handler: Handler,
+        request: Value,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> tokio::task::JoinHandle<(Value, tokio::sync::OwnedSemaphorePermit)> {
+        tokio::task::spawn_blocking(move || (handler(request), permit))
     }
 
     /// Read the status of an older, unscoped desktop before changing its preferences.
@@ -397,6 +405,37 @@ mod platform {
             .await
             .map_err(|_| Error::Validation("Local playback control timed out".into()))?
         })
+    }
+    #[cfg(test)]
+    mod handler_tests {
+        use super::*;
+
+        #[tokio::test]
+        async fn timed_out_waiter_remains_bounded_until_handler_exits() {
+            let slots = Arc::new(Semaphore::new(1));
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let gates = std::sync::Mutex::new(Some((started, wait)));
+            let handler = Arc::new(move |request| {
+                let (started, wait) = gates.lock().unwrap().take().unwrap();
+                started.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                request
+            });
+            let job = spawn_handler(
+                handler,
+                Value::Null,
+                slots.clone().try_acquire_owned().unwrap(),
+            );
+            ready.await.unwrap();
+            drop(job); // The connection timeout drops the outstanding await.
+            assert!(slots.clone().try_acquire_owned().is_err());
+            release.send(()).unwrap();
+            let _permit = tokio::time::timeout(Duration::from_secs(5), slots.acquire())
+                .await
+                .unwrap()
+                .unwrap();
+        }
     }
 }
 #[cfg(windows)]

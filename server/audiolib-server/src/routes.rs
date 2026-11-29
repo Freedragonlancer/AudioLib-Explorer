@@ -352,7 +352,7 @@ async fn require_bearer(
     if let Err(error) = authorized {
         return error.into_response();
     }
-    if let Some(response) = crate::migration::switching_write(&request) {
+    if let Some(response) = crate::migration::switching_write(&mut request).await {
         return response;
     }
     if !matches!(
@@ -496,7 +496,7 @@ fn managed_route(method: &Method, path: &str) -> bool {
 /// Managed API admission owns the settings lease only while reloading and checking
 /// bearer then management policy. The settings file and secret headers stay on the
 /// blocking worker; admitted operations need not be revoked by later policy changes.
-async fn authorize_managed(
+pub(crate) async fn authorize_managed(
     security: Arc<crate::Security>,
     headers: HeaderMap,
     connection: Option<ConnectionInfo>,
@@ -567,7 +567,11 @@ async fn guard_api_mutation(request: Request, next: Next) -> Response {
 }
 
 /// Authorize the request per the authentication mode only (no library needed).
-async fn require_token(State(service): State<Service>, request: Request, next: Next) -> Response {
+async fn require_token(
+    State(service): State<Service>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let connection = request.extensions().get::<ConnectionInfo>().copied();
     match authorize_token(
         service.security().clone(),
@@ -577,7 +581,7 @@ async fn require_token(State(service): State<Service>, request: Request, next: N
     )
     .await
     {
-        Ok(()) => match crate::migration::switching_write(&request) {
+        Ok(()) => match crate::migration::switching_write(&mut request).await {
             Some(response) => response,
             None => next.run(request).await,
         },

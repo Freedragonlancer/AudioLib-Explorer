@@ -822,6 +822,7 @@ impl crate::SqliteProvider {
         let _lease = AdministrationLease::shared(&path)?;
         let conn = open(&path, true)?;
         validate_ready(&conn)?;
+        crate::dir_search::upgrade_published_tracking(&conn)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;").map_err(db_error)?;
         let tokenizer = crate::load_tokenizer();
         crate::schema::register_tokenizer(&conn, tokenizer.clone())?;

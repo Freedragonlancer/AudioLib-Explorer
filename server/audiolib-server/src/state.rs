@@ -583,6 +583,7 @@ struct Inner {
     /// One bounded main-search response while schema-9 backfill is active.
     migration_search: Mutex<Option<crate::migration::CachedSearch>>,
     /// Cached schema-9 migration status report, refreshed on open, transitions, and polling.
+    migration_refresh: Mutex<()>,
     migration_report: RwLock<Option<crate::migration::CachedMigrationReport>>,
     /// Bounded concurrency slots for vendor-import previews.
     vendor_preview_slots: Arc<Semaphore>,
@@ -848,11 +849,8 @@ impl AppState {
             )
             .with_server_settings(security.clone()),
         );
-        let initial_migration_report = audiolib_db::migration9::status(provider.database_path())
-            .ok()
-            .map(|report| {
-                crate::migration::CachedMigrationReport::new(provider.database_path(), report)
-            });
+        let initial_migration_report =
+            crate::migration::CachedMigrationReport::load(provider.database_path()).ok();
         // Root directories are deliberately not touched here (a sleeping NAS disk would
         // delay startup); the root monitor checks them in the background.
         let state = Self {
@@ -866,6 +864,7 @@ impl AppState {
                 roots_edit: Mutex::new(()),
                 stats: StatsCache::load(provider_path),
                 migration_search: Mutex::new(None),
+                migration_refresh: Mutex::new(()),
                 migration_report: RwLock::new(initial_migration_report),
                 vendor_preview_slots: Arc::new(Semaphore::new(VENDOR_PREVIEW_SLOTS)),
                 stream_open_delay_ms: AtomicU64::new(0),
@@ -1042,43 +1041,55 @@ impl AppState {
         &self.inner.migration_search
     }
 
-    pub(crate) fn cached_migration_report(&self) -> Option<audiolib_db::migration9::Report> {
-        let guard = self
-            .inner
+    pub(crate) fn cached_migration_state(&self) -> Option<audiolib_db::migration9::State> {
+        self.inner
             .migration_report
             .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        guard
+            .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .filter(|cached| cached.is_fresh(self.inner.provider.database_path()))
-            .map(|cached| cached.report().clone())
-    }
-
-    pub(crate) fn set_migration_report(&self, report: audiolib_db::migration9::Report) {
-        let cached = crate::migration::CachedMigrationReport::new(
-            self.inner.provider.database_path(),
-            report,
-        );
-        *self
-            .inner
-            .migration_report
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(cached);
+            .map(|cached| cached.report().state)
     }
 
     pub(crate) fn refresh_migration_report(&self) -> Result<audiolib_db::migration9::Report> {
-        let report = audiolib_db::migration9::status(self.inner.provider.database_path())?;
-        self.set_migration_report(report.clone());
-        Ok(report)
+        self.read_migration_report(true)
     }
 
     pub(crate) fn cached_or_refresh_migration_report(
         &self,
     ) -> Result<audiolib_db::migration9::Report> {
-        if let Some(report) = self.cached_migration_report() {
-            return Ok(report);
+        self.read_migration_report(false)
+    }
+
+    // Blocking callers only. Serialize misses, but never hold the header reader's
+    // lock while waiting for filesystem metadata or SQLite.
+    fn read_migration_report(&self, force: bool) -> Result<audiolib_db::migration9::Report> {
+        let _refresh = self
+            .inner
+            .migration_refresh
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let db = self.inner.provider.database_path();
+        if !force {
+            let cached = self
+                .inner
+                .migration_report
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(cached) = cached
+                && cached.is_fresh(db)
+            {
+                return Ok(cached.report().clone());
+            }
         }
-        self.refresh_migration_report()
+        let cached = crate::migration::CachedMigrationReport::load(db)?;
+        let report = cached.report().clone();
+        *self
+            .inner
+            .migration_report
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(cached);
+        Ok(report)
     }
 
     pub(crate) fn vendor_preview_slots(&self) -> Arc<Semaphore> {
