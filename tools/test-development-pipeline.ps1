@@ -8,7 +8,7 @@ $taskRoot = Split-Path -Parent $PSScriptRoot
 $taskArtifacts = Join-Path $taskRoot ('.rust-validation/development-pipeline-tests/' + [guid]::NewGuid().ToString('N'))
 $taskTools = Join-Path $taskArtifacts 'tools'
 New-Item -ItemType Directory -Path $taskTools -Force | Out-Null
-foreach ($taskScript in @('check-local.ps1', 'build-release.ps1','build-server-release.ps1','build-cache.ps1')) {
+foreach ($taskScript in @('check-local.ps1', 'build-release.ps1','build-server-release.ps1','build-cache.ps1','server-release-flags.ps1')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $taskScript) -Destination $taskTools
 }
 @'

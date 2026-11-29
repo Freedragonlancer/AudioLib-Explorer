@@ -57,6 +57,7 @@ pwsh tools/release-pipeline.ps1 -PlanFile tools/release-plans/windows-local.json
 | `tools/release-plans/windows-local.json` | Windows 本地快速试用，不要求 Git 标签、不生成 ZIP，保留 portable 验收和固定安装 |
 | `tools/release-plans/server.json` | Windows x64 无播放服务端，显式构建验收 fixture 所需 benchmark |
 | `tools/release-plans/server-unix.json` | 对应本机 Linux/macOS 服务端，同次 release 构建私有验收 helper |
+| `tools/release-plans/macos-release.json` | Apple Silicon 正式发布，客户端原生验收后进入服务端，最后集中做 8 GiB 缓存维护 |
 | `tools/release-plans/macos-client.json` | Apple Silicon Mac 客户端，结构与原生验收合并运行；需要已登录桌面 |
 | `tools/release-plans/macos-client-beta.json` | Apple Silicon Mac 客户端 Beta 预编译，复用正式编译入口并保留中间缓存 |
 | `tools/release-plans/release-assets.json` | 只读获取已发布资产元数据，核对精确资产集合和本地归档 SHA256；使用已有 GitHub 凭据 |
@@ -107,7 +108,7 @@ pwsh tools/check-release-licenses.ps1 -Profile Server -Target aarch64-apple-darw
 pwsh tools/release-pipeline.ps1 -Action Run -Tag v0.9.0 -ChecksFile .rust-validation/checks.json
 pwsh tools/release-pipeline.ps1 -Action Run -Tag v0.9.0 -PlanFile tools/release-plans/server.json
 pwsh tools/release-pipeline.ps1 -Action Run -Tag v0.9.0 -PlanFile tools/release-plans/server-unix.json -VariablesFile .rust-validation/linux-arm64.json
-pwsh tools/release-pipeline.ps1 -Action Run -Tag v0.9.0 -PlanFile tools/release-plans/macos-client.json
+pwsh tools/release-pipeline.ps1 -Action Run -Tag v0.9.0 -PlanFile tools/release-plans/macos-release.json
 ```
 
 Mac 构建失败的原始证明保留为独立 attempt 文件；成功后才更新供打包使用的证明。Mac 正式归档不可覆盖：已成功归档后来失效时，选择新的运行目录重新交付，不删除旧验收证据。Windows 安装器先核对完整包白名单、版本和所有目标路径，再关闭应用和复制文件；安装过程有独占锁，拒绝重叠来源路径。它缓存已经确认过的目录祖先检查，跳过内容相同的文件，仍核对所有包文件 SHA256、CLI 版本和一次隔离启动。锁定文件或未排空的实例使安装失败，不强杀进程，不清空安装目录和工作数据。相同安装产物的有效管线收据可直接复用。
@@ -258,7 +259,7 @@ pwsh tools/verify-release-assets.ps1 -Tag v0.9.6 -ListExpectedAssets
 
 Windows 和 macOS 可各保留一个专用发布 checkout、一个已登记的 `CARGO_TARGET_DIR` 和一个正数缓存预算。Beta 候选和正式标签在同一个 checkout 路径使用自己的 Git 提交，正式产物仍由正式标签的管线生成。每个版本的 `RunDirectory` 单独保留。路径、工具链和 feature 选择固定后，Cargo 可以复用仍匹配的依赖和编译结果。
 
-同一 target 上依次运行客户端和服务端计划。中间计划传 `-CleanBuildArtifacts:$false`，该 target 的最后一个计划指定 `-BuildCacheLimitGiB 8` 即可按 8 GiB 的逻辑大小预算维护缓存。8 GiB 是两端的起始预算，可根据实际收据和可用磁盘空间调整。独立源码检查目录按开发检查的缓存规则管理。
+同一 target 上依次完成客户端和服务端交付。Mac 正式发布使用 `macos-release.json`，由计划在最后统一维护 8 GiB 缓存。Windows 分开运行客户端和服务端时，前一个计划传 `-CleanBuildArtifacts:$false`，该 target 的最后一个计划指定 `-BuildCacheLimitGiB 8`。8 GiB 是两端的起始预算，可根据实际收据和可用磁盘空间调整。独立源码检查目录按开发检查的缓存规则管理。
 
 多份计划共享同一受管缓存时，等它们的构建与交付全部结束，再集中维护一次；不要给每条并行计划都追加清理。只复用原有结果、未构建/测试 Rust 的文档或流程任务不触发维护扫描。
 
@@ -282,26 +283,46 @@ pwsh -NoProfile -File tools/release-pipeline.ps1 \
   '-CleanBuildArtifacts:$false' -Action Run
 ```
 
-候选计划只执行版本预检、本机客户依赖许可证预检和原生构建，收据在 `.rust-validation/release-pipeline/<tag>/macos-client-beta/build.json`。正式标签冻结后仍运行 `macos-client.json`，从该标签生成证据，在自己的运行目录完成签名打包和原生验收。Git tree、编译参数及环境一致时，Cargo 可复用预编译结果。正式计划仍按自身的实际输入和产物判断是否成功，最后一个使用共享 target 的计划执行预算维护。
+候选计划执行版本预检、本机客户端依赖许可证预检和原生构建，收据在 `.rust-validation/release-pipeline/<tag>/macos-client-beta/build.json`。
+
+### macOS 正式发布顺序
+
+在同一发布 checkout 切到正式标签后，以 `macos-release.json` 预览并开始正式交付。运行时需要已登录的 Mac 桌面。共享 target 先用于客户端，从正式标签执行构建、签名打包和原生验收。客户端验收通过后才进入服务端的许可证预检、构建、打包及验收。两份正式包均通过后，管线统一执行一次 8 GiB 缓存维护。
+
+```bash
+pwsh -NoProfile -File tools/release-pipeline.ps1 \
+  -PlanFile tools/release-plans/macos-release.json -Tag "$tag"
+pwsh -NoProfile -File tools/release-pipeline.ps1 \
+  -PlanFile tools/release-plans/macos-release.json -Tag "$tag" -Action Run
+```
+
+正式客户端构建在 Cargo 调用期间启用 `cargo::core::compiler::fingerprint=info`。`build.json` 的 `build_log` 字段指向当次私有日志，各次尝试的日志单独保留。Git tree、编译参数和环境一致时，Cargo 可复用已有的 Beta 编译产物。服务端失败时用原命令和运行目录续跑，仍有效的客户端验收可复用，缓存维护等两份包均通过后再执行。
 
 ### Linux AMD64 持久发布缓存
 
-AMD64 单独持有一个已登记的 `CARGO_TARGET_DIR`，供连续版本使用。若通过容器构建，沿用固定镜像、目标架构、Rust 工具链及现有容器用户，固定主机名（例如 `--hostname audiolib-release-linux-amd64`）、源码 checkout 容器路径（例如 `/work/source`）和缓存卷挂载点（例如 `/cache/audiolib-linux-amd64`）。初始化新专用卷时确保既有构建用户可写。Cargo registry、Rustup、ARM64 输出和应用数据使用各自目录。
+AMD64 单独持有一个已登记的 `CARGO_TARGET_DIR`，供连续版本使用。容器内将既有 Cargo registry 卷固定挂载到 `/cache/audiolib-cargo`，并沿用固定镜像 ID、容器用户、主机名（例如 `audiolib-release-linux-amd64`）、源码路径（例如 `/work/source`）、HOME 和 target 卷挂载点（例如 `/cache/audiolib-linux-amd64`）。初始化新专用卷时确保既有构建用户可写。Cargo registry、Rustup、ARM64 输出和应用数据使用各自目录。
 
 入口选用专用卷下的 `target-linux-amd64`，首次登记空目标后沿用同一卷。Plan 和 Run 都在固定发布 checkout 中探测 Rust 工具链，支持从其他目录用绝对路径调用入口。Run 以固定主机和 checkout 身份核对登记，并串行访问同一个持久卷。即使父进程中断，仍在运行的子阶段也会持有共享卷锁，另一标签须等该子阶段退出后才能进入。默认的 `-BuildCacheLimitGiB 8` 可按逻辑预算调整，作用于原有 `server-unix.json` 的成功后缓存维护；各标签使用独立的 `.rust-validation/release-pipeline/<tag>/linux-x64-server` 收据。运行 Docker 前继续消费该次原生服务端验收 JSON。
+
+Plan 和 Run 都在启动原生发布计划前，使用 `-BaselineReceipt` 对照上一轮通过验收的 `amd64-build-inputs.json`。检查包括镜像 ID、实际 Rust/Cargo 工具链、`CARGO_HOME`、构建器设置的 Rust 参数和目标 `CXXFLAGS`，含各自的 remap 顺序。AMD64 入口先拒绝环境变量和 Cargo 配置中的编译器与 wrapper 覆盖，配置检查由 Cargo 读取工作区、父目录、`CARGO_HOME` 和 include。随后探测 `rustup which rustc` 解析出的绝对路径，所有发布阶段子进程使用该路径，并显式关闭两个 wrapper。输入漂移会在编译前停止。
+
+Run 的私有构建日志逐项记录 `Fresh` 和 `Compiling`，验收通过后在当前标签的运行目录保存编译器路径、wrapper 状态及其他输入，供下一轮预检使用。旧收据可用来核对已记录的工具链版本和 remap。历史收据缺少镜像或工具版本字段时，记录历史可证实的工具链、参数和产物身份，再单独登记已核验的当前镜像和工具版本。保留这些私有收据及它们的来源。
 
 ```bash
 cache_root=/cache/audiolib-linux-amd64
 build_host=audiolib-release-linux-amd64
+previous_inputs=/work/previous-amd64-inputs.json
 pwsh -NoProfile -File tools/release-linux-amd64.ps1 -Action Register \
   -CacheRoot "$cache_root" -ExpectedHostName "$build_host"
 pwsh -NoProfile -File tools/release-linux-amd64.ps1 -Action Plan -Tag "$tag" \
-  -CacheRoot "$cache_root" -ExpectedHostName "$build_host" -BuildCacheLimitGiB 8
+  -CacheRoot "$cache_root" -ExpectedHostName "$build_host" -BuildCacheLimitGiB 8 \
+  -BaselineReceipt "$previous_inputs"
 pwsh -NoProfile -File tools/release-linux-amd64.ps1 -Action Run -Tag "$tag" \
-  -CacheRoot "$cache_root" -ExpectedHostName "$build_host" -BuildCacheLimitGiB 8
+  -CacheRoot "$cache_root" -ExpectedHostName "$build_host" -BuildCacheLimitGiB 8 \
+  -BaselineReceipt "$previous_inputs"
 ```
 
-AMD64 入口覆盖原生 x64 主机和 ARM64 主机上的 Linux AMD64 构建容器。后者的结果照常标记为仿真。Linux ARM64 继续使用单独的原生计划、build target 和运行目录。
+AMD64 容器可在 x64 Linux 主机上原生执行，也可在 ARM64 主机上仿真。验收收据记录实际运行环境。Linux ARM64 继续使用单独的原生计划、build target 和运行目录。
 
 ### Linux 发布容器的生命周期
 
@@ -309,26 +330,31 @@ Linux amd64 和 arm64 的发布构建、源码检查和诊断通过 Docker 执�
 
 ```powershell
 $mounts = @(
-    "type=bind,src=$source,dst=/work/source"
+    "type=volume,src=$workVolume,dst=/work"
     "type=volume,src=$cacheVolume,dst=/cache/audiolib-linux-amd64"
+    "type=volume,src=$registryVolume,dst=/cache/audiolib-cargo"
+    "type=bind,src=$baselineReceipt,dst=/work/previous-amd64-inputs.json,readonly"
 )
 $job = @('pwsh', '-NoProfile', '-File', 'tools/release-linux-amd64.ps1',
     '-Action', 'Run', '-Tag', $tag, '-CacheRoot', '/cache/audiolib-linux-amd64',
-    '-ExpectedHostName', 'audiolib-release-linux-amd64')
+    '-ExpectedHostName', 'audiolib-release-linux-amd64',
+    '-BaselineReceipt', '/work/previous-amd64-inputs.json')
 $containerArgs = @{
     Platform = 'linux/amd64'
     Image = $builderImage
+    ExpectedImageId = $expectedBuilderImageId
     WorkDirectory = '/work/source'
     Mount = $mounts
     Command = $job
     HostName = 'audiolib-release-linux-amd64'
     User = $builderUser
+    Environment = @('HOME=/work/home', 'CARGO_HOME=/cache/audiolib-cargo')
 }
 & ./tools/run-release-container.ps1 @containerArgs 2>&1 | Tee-Object -FilePath $buildLog
 if ($LASTEXITCODE) { throw "Linux AMD64 release job exited with code $LASTEXITCODE." }
 ```
 
-`$builderImage` 指向含固定 Rust 和 PowerShell 工具链的本地构建镜像。`$source` 是宿主机上发布 checkout 的绝对路径，`$cacheVolume` 挂载已经登记的专用 target，`$builderUser` 沿用有权读写 checkout 和缓存的构建用户，`$buildLog` 位于宿主机私有目录。PowerShell 位于挂载目录时，可在 `$job` 中指定其容器内绝对路径。ARM64 同样通过该入口执行自己的原生计划，挂载独立的 target 和输出目录。Docker 镜像的打包与验收继续使用已验收的原生包，见 [Linux 与 Docker 服务端交付](Rust_Linux_Docker_Release.md)。
+`$builderImage` 是本地构建镜像引用，`$expectedBuilderImageId` 是与收据一致的 `sha256:` 镜像 ID。容器入口核对平台和 ID 后按该 ID 启动，镜像标签更新不会静默改变构建输入。`$workVolume` 内含固定的 `/work/source` checkout，`$cacheVolume` 挂载已经登记的专用 target，`$registryVolume` 是 Cargo registry 卷。`$baselineReceipt` 和 `$buildLog` 使用宿主机私有路径。`$builderUser` 沿用有权读写这些目录的构建用户。若 PowerShell 位于挂载目录，可在 `$job` 中指定其容器内绝对路径。ARM64 同样通过容器入口执行自己的原生计划，挂载独立的 target 和输出目录。Docker 镜像的打包与验收继续使用已验收的原生包，见 [Linux 与 Docker 服务端交付](Rust_Linux_Docker_Release.md)。
 
 `pwsh -NoProfile -File tools/test-release-container.ps1` 模拟容器自动删除、命令失败、启动残留及 Docker 自动清理的并发情况。`tools/test-server-docker.ps1` 覆盖 Docker 发布归档边界和验收清理。
 
@@ -336,7 +362,7 @@ if ($LASTEXITCODE) { throw "Linux AMD64 release job exited with code $LASTEXITCO
 
 修改执行器时运行 `pwsh tools/test-release-pipeline.ps1`，只使用自有 Git/文件夹/伪命令验证续跑、输出边界、参数、环境与产物失效，不编译应用或访问真实库。安装器使用 `tools/test-local-release-install.ps1` 验证拒绝不完整包；提供 `-RuntimePayload <已验收包>` 时在自有临时 checkout 中验证安装、重复执行、启动与数据保留，不更新工作区的真实安装。计划路由变化还需预览对应 `Plan`；本机脚本语法通过不代表 Mac、Linux 或硬件验收通过。
 
-`test-release-pipeline.ps1 -Scope Profiles` 用伪工具验证 Windows 计划的 ASIO 选择以及同一 target 上独立的 Mac Beta 和正式标签收据，后者仍进入原生打包验收。`test-release-linux-amd64.ps1` 模拟 AMD64 卷登记、父进程中断后的同卷互斥、版本间 target 复用、预算转发和从其他目录调用时的工具链探测。`bash tools/test-release-create.sh` 离线测试独立文件对、失败补传和分段计时。`pwsh -NoProfile -File tools/test-release-stage-docker.ps1` 用模拟 GitHub 和上传进程验证 Docker 与原生包共用双路、第三路排队、断线后排空并回查原草稿、单路补缺、冲突暂停及重跑。
+`test-release-pipeline.ps1 -Scope Profiles` 用伪工具验证 Windows ASIO 选择、Mac Beta 和正式标签收据、正式客户端先验收、服务端失败后续跑以及最后一次 8 GiB 清理。`test-release-linux-amd64.ps1` 模拟卷登记、父进程中断后的同卷互斥、版本间 target 复用、预算转发及镜像、工具链和 remap 输入漂移。`bash tools/test-release-create.sh` 离线测试独立文件对、失败补传和分段计时。`pwsh -NoProfile -File tools/test-release-stage-docker.ps1` 用模拟 GitHub 和上传进程验证 Docker 与原生包共用双路、第三路排队、断线后排空并回查原草稿、单路补缺、冲突暂停及重跑。
 
 许可证前置入口用 `pwsh tools/test-release-license-preflight.ps1` 检查实际解析器在隔离元数据下的各产品/目标路由及缺件拒绝；配合 Profiles 回归检查每次续跑重新预检、失败阻断，以及材料恢复后成功构建/包/验收/安装收据的复用。这些合成测试不编译应用或访问真实库。
 

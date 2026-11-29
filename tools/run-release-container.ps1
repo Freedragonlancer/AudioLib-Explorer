@@ -8,6 +8,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^/')][string]$WorkDirectory,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string[]]$Mount,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string[]]$Command,
+    [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$ExpectedImageId,
     [string]$HostName,
     [string]$User,
     [ValidateRange('Positive')][double]$Cpus,
@@ -20,6 +21,20 @@ $PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version Latest
 
 $docker = (Get-Command -Name $DockerCommand -CommandType Application,ExternalScript | Select-Object -First 1).Source
+$imageIdentityVariable = 'AUDIOLIB_RELEASE_BUILDER_IMAGE_ID'
+if (@($Environment | Where-Object { ($_ -split '=', 2)[0] -ceq $imageIdentityVariable }).Count) {
+    throw 'The release builder image ID is reserved for the Docker host inspection.'
+}
+$imageToRun = $Image
+if ($ExpectedImageId) {
+    $proof = @(& $docker image inspect --platform $Platform --format '{{.Id}} {{.Os}}/{{.Architecture}}' $Image)
+    if ($LASTEXITCODE -ne 0 -or $proof.Count -ne 1 -or $proof[0] -cne "$ExpectedImageId $Platform") {
+        throw 'The local release builder image ID or platform differs from the pinned image.'
+    }
+    # Run the inspected immutable config ID so changing the named tag between
+    # inspection and launch cannot change the actual input to the pipeline.
+    $imageToRun = $ExpectedImageId
+}
 $runId = [guid]::NewGuid().ToString('N')
 $label = "io.audiolib.release.run=$runId"
 $arch = $Platform.Split('/')[1]
@@ -31,9 +46,12 @@ if ($User) { $arguments += @('--user', $User) }
 if ($PSBoundParameters.ContainsKey('Cpus')) {
     $arguments += @('--cpus', $Cpus.ToString([Globalization.CultureInfo]::InvariantCulture))
 }
+if ($ExpectedImageId) {
+    $arguments += @('--pull=never', '--env', "$imageIdentityVariable=$ExpectedImageId")
+}
 foreach ($mountSpec in $Mount) { $arguments += @('--mount', $mountSpec) }
 foreach ($entry in $Environment) { $arguments += @('--env', $entry) }
-$arguments += $Image
+$arguments += $imageToRun
 $arguments += @($Command | Select-Object -Skip 1)
 
 function Find-ReleaseContainer {
