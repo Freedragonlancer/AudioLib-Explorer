@@ -205,6 +205,53 @@ if(Test-Path -LiteralPath target/move-head){
     $null=Invoke-Pipeline 'Run' 1
     if((Read-State).status -ne 'failed'){throw 'Nonzero PowerShell script exit was accepted.'}
     Write-Host 'PASS: accepted dependencies cannot be mutated; failed acceptance stops installation; PowerShell exit codes propagate.'
+
+    $taskCompilerProbe=@'
+$selection=@{
+    rustc=[Environment]::GetEnvironmentVariable('RUSTC')
+    wrapper=[Environment]::GetEnvironmentVariable('RUSTC_WRAPPER')
+    workspace_wrapper=[Environment]::GetEnvironmentVariable('RUSTC_WORKSPACE_WRAPPER')
+}
+$selection | ConvertTo-Json -Compress | Set-Content -LiteralPath target/compiler-selection.json -Encoding utf8
+'@
+    [IO.File]::WriteAllText((Join-Path $taskRoot 'compiler-probe.ps1'),$taskCompilerProbe)
+    $taskPlan.environment_tools=@()
+    $taskPlan.stages=@(@{id='compiler';script='compiler-probe.ps1';outputs=@('target/compiler-selection.json')})
+    $taskPlan | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $taskPlanPath -Encoding utf8
+    Invoke-FixtureGit @('add','.'); Invoke-FixtureGit @('commit','-qm','compiler pin fixture')
+    $taskPinnedCompiler=Join-Path $taskRoot 'target/rustc fixture'
+    $taskOtherCompiler=Join-Path $taskRoot 'target/other rustc fixture'
+    [IO.File]::WriteAllText($taskPinnedCompiler,'fixture executable identity')
+    [IO.File]::WriteAllText($taskOtherCompiler,'another executable identity')
+    $taskCompilerVariables=@('RUSTC','RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER')
+    $taskSavedCompilerVariables=@{}
+    foreach($name in $taskCompilerVariables){
+        $taskSavedCompilerVariables[$name]=[Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name,'ambient compiler fixture')
+    }
+    try {
+        $null=Invoke-Pipeline 'Run' 0 @('-PinnedRustc',$taskPinnedCompiler)
+        $selection=Get-Content -LiteralPath (Join-Path $taskRoot 'target/compiler-selection.json') -Raw | ConvertFrom-Json
+        if($selection.rustc -cne $taskPinnedCompiler -or $selection.wrapper -cne '' -or $selection.workspace_wrapper -cne ''){
+            throw 'The stage did not receive the pinned compiler and explicitly disabled wrappers.'
+        }
+        $null=Invoke-Pipeline 'Run' 0 @('-PinnedRustc',$taskPinnedCompiler)
+        if((Read-State).stages.compiler.status -ne 'reused'){throw 'Identical compiler selection did not reuse stage evidence.'}
+        $null=Invoke-Pipeline 'Run' 0 @('-PinnedRustc',$taskOtherCompiler)
+        $selection=Get-Content -LiteralPath (Join-Path $taskRoot 'target/compiler-selection.json') -Raw | ConvertFrom-Json
+        if((Read-State).stages.compiler.status -ne 'passed' -or $selection.rustc -cne $taskOtherCompiler){
+            throw 'Changed compiler selection reused stale stage evidence.'
+        }
+        if(@($taskCompilerVariables | Where-Object { [Environment]::GetEnvironmentVariable($_) -cne 'ambient compiler fixture' }).Count){
+            throw 'Compiler pin modified the caller environment.'
+        }
+    } finally {
+        foreach($name in $taskCompilerVariables){
+            if($null -eq $taskSavedCompilerVariables[$name]){[Environment]::SetEnvironmentVariable($name,[NullString]::Value)}
+            else {[Environment]::SetEnvironmentVariable($name,$taskSavedCompilerVariables[$name])}
+        }
+    }
+    Write-Host 'PASS: pinned compiler and explicitly empty wrappers reach stage children; changing the pin invalidates reuse.'
     }
     New-Item -ItemType Directory -Path (Join-Path $taskRoot 'target') -Force | Out-Null
     $taskStub=@'

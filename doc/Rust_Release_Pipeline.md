@@ -304,7 +304,9 @@ AMD64 单独持有一个已登记的 `CARGO_TARGET_DIR`，供连续版本使用�
 
 入口选用专用卷下的 `target-linux-amd64`，首次登记空目标后沿用同一卷。Plan 和 Run 都在固定发布 checkout 中探测 Rust 工具链，支持从其他目录用绝对路径调用入口。Run 以固定主机和 checkout 身份核对登记，并串行访问同一个持久卷。即使父进程中断，仍在运行的子阶段也会持有共享卷锁，另一标签须等该子阶段退出后才能进入。默认的 `-BuildCacheLimitGiB 8` 可按逻辑预算调整，作用于原有 `server-unix.json` 的成功后缓存维护；各标签使用独立的 `.rust-validation/release-pipeline/<tag>/linux-x64-server` 收据。运行 Docker 前继续消费该次原生服务端验收 JSON。
 
-Plan 和 Run 都在启动原生发布计划前，使用 `-BaselineReceipt` 对照上一轮通过验收的 `amd64-build-inputs.json`。检查包括镜像 ID、实际 Rust/Cargo 工具链、`CARGO_HOME`、构建器设置的 Rust 参数和目标 `CXXFLAGS`，含各自的 remap 顺序。输入漂移会在编译前停止。Run 的私有构建日志逐项记录 `Fresh` 和 `Compiling`，验收通过后在当前标签的运行目录保存本次输入收据，供下一轮预检使用。历史收据缺少镜像或工具版本字段时，记录历史可证实的工具链、参数和产物身份，再单独登记已核验的当前镜像和工具版本。保留这些私有收据及它们的来源。
+Plan 和 Run 都在启动原生发布计划前，使用 `-BaselineReceipt` 对照上一轮通过验收的 `amd64-build-inputs.json`。检查包括镜像 ID、实际 Rust/Cargo 工具链、`CARGO_HOME`、构建器设置的 Rust 参数和目标 `CXXFLAGS`，含各自的 remap 顺序。AMD64 入口先拒绝环境变量和 Cargo 配置中的编译器与 wrapper 覆盖，配置检查由 Cargo 读取工作区、父目录、`CARGO_HOME` 和 include。随后探测 `rustup which rustc` 解析出的绝对路径，所有发布阶段子进程使用该路径，并显式关闭两个 wrapper。输入漂移会在编译前停止。
+
+Run 的私有构建日志逐项记录 `Fresh` 和 `Compiling`，验收通过后在当前标签的运行目录保存编译器路径、wrapper 状态及其他输入，供下一轮预检使用。旧收据可用来核对已记录的工具链版本和 remap。历史收据缺少镜像或工具版本字段时，记录历史可证实的工具链、参数和产物身份，再单独登记已核验的当前镜像和工具版本。保留这些私有收据及它们的来源。
 
 ```bash
 cache_root=/cache/audiolib-linux-amd64

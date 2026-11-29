@@ -32,9 +32,26 @@ function rustc {
     else { "host: $compilerHost" }
 }
 function cargo {
-    if ($args.Count -ne 1 -or $args[0] -cne '--version') { throw 'Unexpected Cargo invocation.' }
     $global:LASTEXITCODE = 0
-    "cargo 1.97.1 ($cargoCommit 2026-06-30)"
+    if ($args.Count -eq 1 -and $args[0] -ceq '--version') {
+        "cargo 1.97.1 ($cargoCommit 2026-06-30)"
+        return
+    }
+    if ($args -cnotcontains 'locate-project' -or $args -cnotcontains '--offline') {
+        throw 'Unexpected Cargo compiler configuration probe.'
+    }
+    $probeSuffix = if ($args -ccontains 'build.rustc=[true]') { '=[true]' } else { '.audiolib-probe=false' }
+    $keys = @('build.rustc','build.rustc-wrapper','build.rustc-workspace-wrapper') + @($compilerSelectors | ForEach-Object { "env.$_" })
+    foreach ($key in $keys) {
+        if ($args -cnotcontains ($key + $probeSuffix)) { throw "Missing Cargo compiler configuration probe: $key" }
+    }
+    if ((Get-Location).ProviderPath -cne $source) { throw 'Cargo compiler configuration probe did not use the release checkout.' }
+    Join-Path $source 'Cargo.toml'
+}
+function rustup {
+    if (($args -join ' ') -cne 'which rustc') { throw 'Unexpected rustup invocation.' }
+    $global:LASTEXITCODE = 0
+    $rustcPath
 }
 # Register against a fixture process table, independent of unrelated compilers
 # on the host. The cross-tag test below starts real owned child processes.
@@ -45,10 +62,12 @@ $fixture = Join-Path $tempParent ('AudioLibLinuxReleaseTest-' + [guid]::NewGuid(
 $null = New-Item -ItemType Directory -Path $fixture
 $savedEnvironment = @{}
 $nativeFlag = 'CXXFLAGS_x86_64-unknown-linux-gnu'
-foreach ($name in 'CARGO_HOME','AUDIOLIB_RELEASE_BUILDER_IMAGE_ID','CARGO_ENCODED_RUSTFLAGS','AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256','CARGO_TERM_VERBOSE',$nativeFlag) {
+$compilerSelectors = @('RUSTC','CARGO_BUILD_RUSTC','RUSTC_WRAPPER','CARGO_BUILD_RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER','CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER')
+foreach ($name in @('CARGO_HOME','AUDIOLIB_RELEASE_BUILDER_IMAGE_ID','CARGO_ENCODED_RUSTFLAGS','AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256','CARGO_TERM_VERBOSE',$nativeFlag) + $compilerSelectors) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 try {
+    foreach ($name in $compilerSelectors) { [Environment]::SetEnvironmentVariable($name, [NullString]::Value) }
     $env:CARGO_HOME = '/cache/audiolib-cargo'
     $env:AUDIOLIB_RELEASE_BUILDER_IMAGE_ID = 'sha256:' + ('b' * 64)
     $env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256 = 'parent-before-release'
@@ -58,8 +77,10 @@ try {
     $cache = Join-Path $fixture 'cache'
     $otherCache = Join-Path $fixture 'other-cache'
     $caller = Join-Path $fixture 'other-checkout'
+    $rustcPath = Join-Path $fixture 'synthetic-rustc.ps1'
+    Set-Content -LiteralPath $rustcPath -Value '& rustc @args'
     $null = New-Item -ItemType Directory -Path $tools,$cache,$otherCache,$caller
-    foreach ($fileName in 'release-linux-amd64.ps1','build-cache.ps1','clean-build-artifacts.ps1','server-release-flags.ps1') {
+    foreach ($fileName in 'release-linux-amd64.ps1','build-cache.ps1','clean-build-artifacts.ps1','server-release-flags.ps1','release-cargo-compiler.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $fileName) -Destination $tools
     }
     Set-Content -LiteralPath (Join-Path $source 'Cargo.toml') -Value '[workspace]', 'members = ["crates/audiolib-core"]'
@@ -71,9 +92,9 @@ try {
     & git -C $caller init --quiet
     if ($LASTEXITCODE -ne 0) { throw 'Could not initialize the synthetic caller checkout.' }
     Set-Content -LiteralPath (Join-Path $tools 'release-pipeline.ps1') -Value @(
-        'param($Action,$Tag,$Root,$PlanFile,$RunDirectory,$BuildCacheLimitGiB,$ChecksFile,$SharedStageLockPath)',
+        'param($Action,$Tag,$Root,$PlanFile,$RunDirectory,$BuildCacheLimitGiB,$ChecksFile,$SharedStageLockPath,$PinnedRustc)',
         'if ($Action -eq "Run") { & (Join-Path $PSScriptRoot "synthetic-accept.ps1") -Tag $Tag -ReportPath (Join-Path $Root "$RunDirectory/server-validation.json") }',
-        '@{action=$Action;tag=$Tag;root=$Root;plan=$PlanFile;run=$RunDirectory;budget=$BuildCacheLimitGiB;checks=$ChecksFile;target=$env:CARGO_TARGET_DIR;triple=$env:CARGO_BUILD_TARGET;input_hash=$env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256;verbose_cargo=$env:CARGO_TERM_VERBOSE}|ConvertTo-Json -Compress',
+        '@{action=$Action;tag=$Tag;root=$Root;plan=$PlanFile;run=$RunDirectory;budget=$BuildCacheLimitGiB;checks=$ChecksFile;target=$env:CARGO_TARGET_DIR;triple=$env:CARGO_BUILD_TARGET;input_hash=$env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256;verbose_cargo=$env:CARGO_TERM_VERBOSE;compiler=$PinnedRustc}|ConvertTo-Json -Compress',
         'exit 0'
     )
     Set-Content -LiteralPath (Join-Path $tools 'synthetic-accept.ps1') -Value @'
@@ -131,7 +152,8 @@ if ($Tag -ceq 'v1.2.8') { $commit = 'b' * 40 }
     if ($LASTEXITCODE -ne 0 -or $preview.action -cne 'Plan' -or $preview.plan -cne 'tools/release-plans/server-unix.json' -or
         $preview.run -cne '.rust-validation/release-pipeline/v1.2.3/linux-x64-server' -or $preview.root -cne $source -or
         $preview.target -cne (Join-Path $otherCache 'target-linux-amd64') -or $preview.triple -cne $compilerHost -or
-        $preview.budget -ne 6.5 -or $preview.checks -cne 'private-checks.json' -or @(Get-ChildItem -LiteralPath $otherCache -Force).Count) {
+        $preview.budget -ne 6.5 -or $preview.checks -cne 'private-checks.json' -or $preview.compiler -cne $rustcPath -or
+        @(Get-ChildItem -LiteralPath $otherCache -Force).Count) {
         throw 'Plan did not select the native isolated lane and remain read-only.'
     }
 
@@ -168,17 +190,34 @@ if ($Tag -ceq 'v1.2.8') { $commit = 'b' * 40 }
             $run.target -cne $target -or $run.budget -ne 8 -or $run.triple -cne $compilerHost -or
             $run.input_hash -cnotmatch '^[a-f0-9]{64}$' -or $env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256 -cne 'parent-before-release' -or
             $run.verbose_cargo -cne 'true' -or $env:CARGO_TERM_VERBOSE -cne 'false' -or
+            $run.compiler -cne $rustcPath -or $env:RUSTC -or
             $env:CARGO_TARGET_DIR -cne $priorTarget -or $env:CARGO_BUILD_TARGET -cne $priorTriple) {
             throw 'Run did not use the stable target, tag-specific receipts, and positive budget.'
         }
         $receipt = Get-Content -LiteralPath (Join-Path $source "$($run.run)/amd64-build-inputs.json") -Raw | ConvertFrom-Json
-        if ($receipt.status -cne 'passed' -or $receipt.tag -cne $tag -or $receipt.commit -cne $fixtureCommit -or
+        if ($receipt.schema_version -ne 2 -or $receipt.status -cne 'passed' -or $receipt.tag -cne $tag -or $receipt.commit -cne $fixtureCommit -or
+            $receipt.compiler_selection.rustc_path -cne $rustcPath -or $receipt.compiler_selection.rustc_wrapper -cne '' -or
+            $receipt.compiler_selection.rustc_workspace_wrapper -cne '' -or
             $receipt.archive_sha256 -cne ('d' * 64) -or $receipt.inputs.builder_image_id -cne $env:AUDIOLIB_RELEASE_BUILDER_IMAGE_ID) {
             throw 'Successful native acceptance did not produce a matching build input receipt.'
         }
         $baseline = Join-Path $source "$($run.run)/amd64-build-inputs.json"
     }
     $driftArgs = @{Action='Run'; Tag='v1.2.5'; CacheRoot=$cache; ExpectedHostName=$hostName; BaselineReceipt=$baseline}
+    foreach ($name in $compilerSelectors) {
+        [Environment]::SetEnvironmentVariable($name, '/alternate/compiler')
+        try {
+            Assert-ExpectedFailure { & $route @driftArgs } ([regex]::Escape($name))
+            if ([Environment]::GetEnvironmentVariable($name) -cne '/alternate/compiler') {
+                throw "Compiler policy changed the caller override: $name"
+            }
+        } finally { [Environment]::SetEnvironmentVariable($name, [NullString]::Value) }
+    }
+    $previousRustc = $rustcPath
+    $rustcPath = Join-Path $fixture 'alternate-rustc.ps1'
+    Copy-Item -LiteralPath $previousRustc -Destination $rustcPath
+    try { Assert-ExpectedFailure { & $route @driftArgs } 'input drift.*rustc_path' }
+    finally { $rustcPath = $previousRustc }
     $env:CARGO_HOME = '/cache/cargo'
     Assert-ExpectedFailure { & $route @driftArgs } 'CARGO_HOME must be'
     $env:CARGO_HOME = '/cache/audiolib-cargo'
@@ -207,6 +246,50 @@ if ($Tag -ceq 'v1.2.8') { $commit = 'b' * 40 }
     if (Test-Path -LiteralPath (Join-Path $source '.rust-validation/release-pipeline/v1.2.8/linux-x64-server/amd64-build-inputs.json')) {
         throw 'A native report from a different commit was stamped as a successful baseline.'
     }
+
+    # Exercise Cargo's config merge on an owned fixture. locate-project neither
+    # resolves dependencies nor runs rustc, even for the deliberately bad paths.
+    $actualCargo = (Get-Command -Name cargo -CommandType Application | Select-Object -First 1).Path
+    $configParent = Join-Path $fixture 'configured-workspace'
+    $configRoot = Join-Path $configParent 'source'
+    $configHome = Join-Path $fixture 'cargo-home'
+    $projectConfig = Join-Path $configRoot '.cargo/config.toml'
+    $parentConfig = Join-Path $configParent '.cargo/config'
+    $homeConfig = Join-Path $configHome 'config.toml'
+    $includeConfig = Join-Path $configRoot '.cargo/compiler.toml'
+    $null = New-Item -ItemType Directory -Path (Split-Path -Parent $projectConfig),(Split-Path -Parent $parentConfig),$configHome
+    Set-Content -LiteralPath (Join-Path $configRoot 'Cargo.toml') -Value '[workspace]', 'members = []'
+    $priorCargoHome = $env:CARGO_HOME
+    try {
+        $env:CARGO_HOME = $configHome
+        Push-Location -LiteralPath $configRoot
+        try {
+            & {
+                function cargo { & $actualCargo @args }
+                . (Join-Path $tools 'release-cargo-compiler.ps1')
+                Set-Content -LiteralPath $projectConfig -Value '[build]', 'jobs = 1'
+                Assert-AudioLibCargoCompilerPolicy
+                $configDrifts = @(
+                    @{Path=$projectConfig; Text=@('[build]', 'rustc = "/alternate/compiler"')}
+                    @{Path=$parentConfig; Text=@('build.rustc-wrapper = "/alternate/wrapper"')}
+                    @{Path=$homeConfig; Text=@('[build]', '"rustc-workspace-wrapper" = "/alternate/workspace-wrapper"')}
+                    @{Path=$projectConfig; Text=@('[env]', 'RUSTC = "/alternate/compiler"')}
+                    @{Path=$projectConfig; Text=@('[env]', 'RUSTC = { value = "/alternate/compiler", force = true }')}
+                )
+                foreach ($configDrift in $configDrifts) {
+                    Set-Content -LiteralPath $configDrift.Path -Value $configDrift.Text
+                    Assert-ExpectedFailure { Assert-AudioLibCargoCompilerPolicy } 'Cargo compiler configuration'
+                    Remove-Item -LiteralPath $configDrift.Path
+                }
+                Set-Content -LiteralPath $projectConfig -Value 'include = ["compiler.toml"]'
+                Set-Content -LiteralPath $includeConfig -Value '[build]', 'jobs = 1'
+                Assert-AudioLibCargoCompilerPolicy
+                Set-Content -LiteralPath $includeConfig -Value '[build]', 'rustc-wrapper = "/alternate/wrapper"'
+                Assert-ExpectedFailure { Assert-AudioLibCargoCompilerPolicy } 'Cargo compiler configuration'
+            }
+        } finally { Pop-Location }
+    } finally { $env:CARGO_HOME = $priorCargoHome }
+
     # Exercise the real supervisor and stage runner against the shared synthetic cache.
     foreach ($fileName in 'release-pipeline.ps1','release-stage.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $fileName) -Destination $tools -Force
@@ -221,6 +304,10 @@ $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
 $target = Join-Path (Split-Path -Parent $source) 'cache/target-linux-amd64'
 if ($env:CARGO_TARGET_DIR -cne $target) { throw 'The synthetic stage was routed to a different target.' }
+$compiler = Join-Path (Split-Path -Parent $source) 'synthetic-rustc.ps1'
+if ($env:RUSTC -cne $compiler -or $env:RUSTC_WRAPPER -cne '' -or $env:RUSTC_WORKSPACE_WRAPPER -cne '') {
+    throw 'The synthetic stage did not inherit the approved compiler and empty wrapper selections.'
+}
 $control = Join-Path $source '.rust-validation'
 $started = Join-Path $control "$Tag.started"
 [IO.File]::WriteAllText((Join-Path $target "$Tag.mock-stage"), "$PID")
@@ -258,7 +345,14 @@ function rustc {
 }
 function cargo {
     $global:LASTEXITCODE = 0
-    'cargo 1.97.1 (cccccccc 2026-06-30)'
+    if ($args.Count -eq 1 -and $args[0] -ceq '--version') { 'cargo 1.97.1 (cccccccc 2026-06-30)' }
+    elseif ($args -ccontains 'locate-project' -and $args -ccontains '--offline') { Join-Path $Source 'Cargo.toml' }
+    else { throw 'Unexpected Cargo invocation in supervisor.' }
+}
+function rustup {
+    $global:LASTEXITCODE = 0
+    if (($args -join ' ') -cne 'which rustc') { throw 'Unexpected rustup invocation in supervisor.' }
+    Join-Path (Split-Path -Parent $Source) 'synthetic-rustc.ps1'
 }
 & (Join-Path $Source 'tools/release-linux-amd64.ps1') -Action Run -Tag v1.2.6 -CacheRoot $Cache -ExpectedHostName ([Environment]::MachineName) -BaselineReceipt $Baseline
 exit $LASTEXITCODE
@@ -314,9 +408,13 @@ exit $LASTEXITCODE
         $supervisor.Dispose()
         if ($firstStage) { $null = $firstStage.WaitForExit(5000); $firstStage.Dispose() }
     }
-    'Linux AMD64 persistent release lane mock tests passed (input drift, accepted receipt rollover, cross-tag retry and checkout toolchain detection).'
+    'Linux AMD64 persistent release lane mock tests passed (compiler policy, input drift, accepted receipt rollover, cross-tag retry and checkout toolchain detection).'
 } finally {
-    foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
+    foreach ($name in $savedEnvironment.Keys) {
+        $value = $savedEnvironment[$name]
+        if ($null -eq $value) { $value = [NullString]::Value }
+        [Environment]::SetEnvironmentVariable($name, $value)
+    }
     $absolute = [IO.Path]::GetFullPath($fixture)
     if (!$absolute.StartsWith((Join-Path $tempParent 'AudioLibLinuxReleaseTest-'),[StringComparison]::Ordinal) -or
         (Get-Item -LiteralPath $absolute -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {

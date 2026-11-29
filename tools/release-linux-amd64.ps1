@@ -28,6 +28,7 @@ if (![double]::IsFinite($BuildCacheLimitGiB) -or $BuildCacheLimitGiB -gt 100000)
 
 . (Join-Path $PSScriptRoot 'build-cache.ps1')
 . (Join-Path $PSScriptRoot 'server-release-flags.ps1')
+. (Join-Path $PSScriptRoot 'release-cargo-compiler.ps1')
 $root = Get-AudioLibCanonicalPath (Split-Path -Parent $PSScriptRoot)
 if (![IO.Path]::IsPathFullyQualified($CacheRoot)) { throw 'CacheRoot must be an absolute mounted directory.' }
 $cache = Get-AudioLibCanonicalPath $CacheRoot
@@ -61,9 +62,19 @@ if ($LASTEXITCODE -ne 0 -or (Get-AudioLibCanonicalPath $checkout) -cne $root) {
 }
 $triple = 'x86_64-unknown-linux-gnu'
 if ($Action -ne 'Register') {
+    if ($env:CARGO_HOME -cne '/cache/audiolib-cargo') {
+        throw 'Linux AMD64 CARGO_HOME must be the persistent registry mount /cache/audiolib-cargo.'
+    }
     Push-Location -LiteralPath $root
     try {
-        $compiler = & rustc -vV
+        Assert-AudioLibCargoCompilerPolicy
+        $rustcPaths = @(& rustup which rustc)
+        if ($LASTEXITCODE -ne 0 -or $rustcPaths.Count -ne 1 -or
+            ![IO.Path]::IsPathFullyQualified($rustcPaths[0]) -or !(Test-Path -LiteralPath $rustcPaths[0] -PathType Leaf)) {
+            throw 'Could not resolve the pinned Rust compiler with rustup in the release checkout.'
+        }
+        $rustcPath = $rustcPaths[0]
+        $compiler = & $rustcPath -vV
         if ($LASTEXITCODE -ne 0 -or $compiler -cnotcontains "host: $triple") {
             throw "Select the pinned native $triple Rust toolchain before using this lane."
         }
@@ -124,9 +135,6 @@ try {
 
     $env:CARGO_TARGET_DIR = $target
     $env:CARGO_BUILD_TARGET = $triple
-    if ($env:CARGO_HOME -cne '/cache/audiolib-cargo') {
-        throw 'Linux AMD64 CARGO_HOME must be the persistent registry mount /cache/audiolib-cargo.'
-    }
     if ($env:AUDIOLIB_RELEASE_BUILDER_IMAGE_ID -cnotmatch '^sha256:[a-f0-9]{64}$') {
         throw 'Launch the AMD64 build with run-release-container.ps1 and its pinned -ExpectedImageId.'
     }
@@ -137,7 +145,7 @@ try {
     $baselineFile = Get-Item -LiteralPath $BaselineReceipt -Force
     if ($baselineFile.PSIsContainer -or $baselineFile.Length -gt 65536) { throw 'Invalid AMD64 baseline receipt file.' }
     $baseline = Get-Content -LiteralPath $BaselineReceipt -Raw | ConvertFrom-Json -AsHashtable
-    if ($baseline.schema_version -ne 1 -or $baseline.status -cne 'passed' -or
+    if ($baseline.schema_version -notin @(1, 2) -or $baseline.status -cne 'passed' -or
         $baseline.tag -cnotmatch '^v\d+\.\d+\.\d+(?:-(?:beta|rc)\.\d+)?$' -or $baseline.commit -cnotmatch '^[a-f0-9]{40}$' -or
         $baseline.archive_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $baseline.inputs -isnot [Collections.IDictionary]) {
         throw 'Invalid AMD64 baseline receipt identity.'
@@ -154,10 +162,22 @@ try {
     $differences = @(foreach ($name in $inputs.Keys) {
         if ((ConvertTo-Json -InputObject $inputs[$name] -Compress) -cne (ConvertTo-Json -InputObject $baseline.inputs[$name] -Compress)) { $name }
     })
+    $compilerSelection = [ordered]@{rustc_path=$rustcPath; rustc_wrapper=''; rustc_workspace_wrapper=''}
+    if ($baseline.schema_version -eq 2) {
+        if ($baseline.compiler_selection -isnot [Collections.IDictionary]) {
+            throw 'Invalid AMD64 baseline compiler selection.'
+        }
+        foreach ($name in $compilerSelection.Keys) {
+            if (!$baseline.compiler_selection.Contains($name) -or $baseline.compiler_selection[$name] -isnot [string] -or
+                $baseline.compiler_selection[$name] -cne $compilerSelection[$name]) { $differences += $name }
+        }
+    }
     if ($differences.Count) {
         throw "AMD64 build input drift against $($baseline.tag): $($differences -join ', '). Inspect the previous receipt before building."
     }
-    $inputBytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $inputs -Compress))
+    $inputBytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject ([ordered]@{
+        inputs=$inputs; compiler_selection=$compilerSelection
+    }) -Compress -Depth 5))
     $env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputBytes)).ToLowerInvariant()
     $env:CARGO_TERM_VERBOSE = 'true'
     if ($Action -eq 'Run') {
@@ -171,6 +191,7 @@ try {
         RunDirectory=$runDirectory
         BuildCacheLimitGiB=$BuildCacheLimitGiB
         SharedStageLockPath=$stageLockPath
+        PinnedRustc=$rustcPath
     }
     if ($ChecksFile) { $arguments.ChecksFile = $ChecksFile }
     & (Join-Path $PSScriptRoot 'release-pipeline.ps1') @arguments
@@ -188,9 +209,9 @@ try {
         Assert-AudioLibUnlinkedPath $receiptPath
         $temporaryReceipt = $receiptPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
         $receipt = [ordered]@{
-            schema_version=1; status='passed'; tag=$Tag; commit=$report.commit
+            schema_version=2; status='passed'; tag=$Tag; commit=$report.commit
             archive_sha256=$report.archive_sha256.ToLowerInvariant()
-            image_provenance='host-verified-for-this-build'; inputs=$inputs
+            image_provenance='host-verified-for-this-build'; inputs=$inputs; compiler_selection=$compilerSelection
         }
         [IO.File]::WriteAllText($temporaryReceipt, (ConvertTo-Json -InputObject $receipt -Depth 5))
         [IO.File]::Move($temporaryReceipt, $receiptPath, $true)
