@@ -1,8 +1,10 @@
 # AudioLib Explorer 版本规范
 
-当前正式版为 **[1.1.4](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.4)**，于 2026-11-27 16:53:45 UTC（北京时间 2026-11-28 00:53:45）发布。正式 main/tag 为 `1e8cb7d4d2bd38ce6234938d1dc1c7fd51095167`。API v1、本地写 schema 8、服务端写 schema 9、快照 3..=9。发布与安装验收见 [1.1.4 发布记录](Rust_Release_1.1.4.md)。
+当前正式版为 **[1.1.5](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.5)**，于 2026-11-29 08:31:27 UTC（北京时间 16:31:27）发布。正式 main/tag 为 `0e5f0c9e8016a1f985988d46ca20ac0a4714d212`。API v1、本地写 schema 8、服务端写 schema 9、快照 3..=9。发布与安装验收见 [1.1.5 发布记录](Rust_Release_1.1.5.md)。
 
-上一正式版为 **[1.1.3](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.3)**，于 2026-11-23 10:11:47 UTC（北京时间 2026-11-23 18:11:47）发布。正式 main/tag 为 `b3b18a6fcb4a47496348e69a572515d9378a78ee`。API v1、本地写 schema 8、服务端写 schema 9、快照 3..=9。发布与安装验收见 [1.1.3 发布记录](Rust_Release_1.1.3.md)。
+上一正式版为 **[1.1.4](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.4)**，于 2026-11-27 16:53:45 UTC（北京时间 2026-11-28 00:53:45）发布。正式 main/tag 为 `1e8cb7d4d2bd38ce6234938d1dc1c7fd51095167`。API v1、本地写 schema 8、服务端写 schema 9、快照 3..=9。发布与安装验收见 [1.1.4 发布记录](Rust_Release_1.1.4.md)。
+
+历史正式版为 **[1.1.3](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.3)**，于 2026-11-23 10:11:47 UTC（北京时间 2026-11-23 18:11:47）发布。正式 main/tag 为 `b3b18a6fcb4a47496348e69a572515d9378a78ee`。API v1、本地写 schema 8、服务端写 schema 9、快照 3..=9。发布与安装验收见 [1.1.3 发布记录](Rust_Release_1.1.3.md)。
 
 历史正式版为 **[1.1.2](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.2)**，于 2026-11-23 04:49:09 UTC（北京时间 2026-11-23 12:49:09） 发布。正式 main/tag 为 `63d5bd3b2bbc355f2413e2b0b852ae6a98685609`。API v1、本地写 schema 8、服务端写 schema 9、快照 3..=9。发布与安装验收见 [1.1.2 发布记录](Rust_Release_1.1.2.md)。
 
