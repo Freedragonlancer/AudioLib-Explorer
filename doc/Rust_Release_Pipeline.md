@@ -303,6 +303,35 @@ pwsh -NoProfile -File tools/release-linux-amd64.ps1 -Action Run -Tag "$tag" \
 
 AMD64 入口覆盖原生 x64 主机和 ARM64 主机上的 Linux AMD64 构建容器。后者的结果照常标记为仿真。Linux ARM64 继续使用单独的原生计划、build target 和运行目录。
 
+### Linux 发布容器的生命周期
+
+Linux amd64 和 arm64 的发布构建、源码检查和诊断通过 Docker 执行时，统一从 Docker 宿主机调用 `tools/run-release-container.ps1`，在容器内运行对应的原生计划或检查命令。容器退出时由 Docker 自动删除；启动或命令异常返回时，入口还会核验当次标签并清理残留。把工作 checkout、收据和产物写入挂载目录，Cargo 缓存使用既有的独立挂载。将命令输出写入宿主机日志，重跑时直接使用挂载目录中的阶段收据。
+
+```powershell
+$mounts = @(
+    "type=bind,src=$source,dst=/work/source"
+    "type=volume,src=$cacheVolume,dst=/cache/audiolib-linux-amd64"
+)
+$job = @('pwsh', '-NoProfile', '-File', 'tools/release-linux-amd64.ps1',
+    '-Action', 'Run', '-Tag', $tag, '-CacheRoot', '/cache/audiolib-linux-amd64',
+    '-ExpectedHostName', 'audiolib-release-linux-amd64')
+$containerArgs = @{
+    Platform = 'linux/amd64'
+    Image = $builderImage
+    WorkDirectory = '/work/source'
+    Mount = $mounts
+    Command = $job
+    HostName = 'audiolib-release-linux-amd64'
+    User = $builderUser
+}
+& ./tools/run-release-container.ps1 @containerArgs 2>&1 | Tee-Object -FilePath $buildLog
+if ($LASTEXITCODE) { throw "Linux AMD64 release job exited with code $LASTEXITCODE." }
+```
+
+`$builderImage` 指向含固定 Rust 和 PowerShell 工具链的本地构建镜像。`$source` 是宿主机上发布 checkout 的绝对路径，`$cacheVolume` 挂载已经登记的专用 target，`$builderUser` 沿用有权读写 checkout 和缓存的构建用户，`$buildLog` 位于宿主机私有目录。PowerShell 位于挂载目录时，可在 `$job` 中指定其容器内绝对路径。ARM64 同样通过该入口执行自己的原生计划，挂载独立的 target 和输出目录。Docker 镜像的打包与验收继续使用已验收的原生包，见 [Linux 与 Docker 服务端交付](Rust_Linux_Docker_Release.md)。
+
+`pwsh -NoProfile -File tools/test-release-container.ps1` 模拟容器自动删除、命令失败、启动残留及 Docker 自动清理的并发情况。`tools/test-server-docker.ps1` 覆盖 Docker 发布归档边界和验收清理。
+
 ### 发布流程模拟测试
 
 修改执行器时运行 `pwsh tools/test-release-pipeline.ps1`，只使用自有 Git/文件夹/伪命令验证续跑、输出边界、参数、环境与产物失效，不编译应用或访问真实库。安装器使用 `tools/test-local-release-install.ps1` 验证拒绝不完整包；提供 `-RuntimePayload <已验收包>` 时在自有临时 checkout 中验证安装、重复执行、启动与数据保留，不更新工作区的真实安装。计划路由变化还需预览对应 `Plan`；本机脚本语法通过不代表 Mac、Linux 或硬件验收通过。
