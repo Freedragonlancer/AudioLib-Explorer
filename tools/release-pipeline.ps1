@@ -137,6 +137,14 @@ $rustWorkPerformed = $false
 try {
     $plan = Get-Content -LiteralPath (Resolve-PathValue $PlanFile) -Raw | ConvertFrom-Json -AsHashtable
     if ($plan.schema_version -ne 1 -or $plan.name -notmatch '^[a-z0-9-]+$') { throw 'Unsupported release plan.' }
+    if ($plan.Contains('build_cache_limit_gib')) {
+        $planCacheLimit = $plan.build_cache_limit_gib
+        if (($planCacheLimit -isnot [long] -and $planCacheLimit -isnot [double]) -or
+            ![double]::IsFinite($planCacheLimit) -or $planCacheLimit -lt 0 -or $planCacheLimit -gt 100000) {
+            throw 'Plan build_cache_limit_gib must be a number from 0 to 100000.'
+        }
+        if (!$PSBoundParameters.ContainsKey('BuildCacheLimitGiB')) { $BuildCacheLimitGiB = $planCacheLimit }
+    }
     if (!$RunDirectory) {
         if (!$Tag) { throw 'Provide -Tag or an existing -RunDirectory.' }
         $RunDirectory = Join-Path $Root ('.rust-validation/release-pipeline/' + $Tag + '/' + $plan.name)
