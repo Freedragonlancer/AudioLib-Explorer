@@ -5487,21 +5487,59 @@ main-scroll := ScrollView {
         key-pressed(event) => { if event.text == Key.Tab || event.text == Key.Backtab { return reject; } accept }
         key-released(event) => { accept }
         Rectangle {
-        background: Theme.overlay;
-        TouchArea { }
-        Rectangle { width: 520px * Theme.ui-scale; height: min(500px * Theme.ui-scale, parent.height - 32px * Theme.ui-scale); x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; background: Theme.panel; border-radius: 12px * Theme.ui-scale; border-width: 1px; border-color: Theme.border;
-            VerticalLayout { padding: 28px * Theme.ui-scale; spacing: 18px * Theme.ui-scale;
-                Text { text: "AudioLib Explorer"; color: Theme.text(5, 0, Theme.ink); font-size: Theme.font(25); font-weight: 600; }
-                Label { text-module: 5; text: root.app-version + " · Rust desktop"; color: Theme.text(5, 6, Theme.accent); }
-                Text { text: root.chinese ? "为声音设计师打造的 WAV / FLAC / Ogg 素材库。\nSQLite FTS5 搜索、Metadata 整理与低延迟试听。" : "A WAV / FLAC / Ogg library for sound designers.\nSQLite FTS5 search, Metadata editing and low-latency audition."; color: Theme.text(5, 1, Theme.dim); wrap: word-wrap; }
-                Text { text: "Made with Slint\nhttps://slint.dev"; color: Theme.text(5, 0, Theme.ink); font-size: Theme.font(13); }
-                Label { text-module: 5; text: "Slint © SixtyFPS GmbH · Third-party notices ship with the application."; wrap: word-wrap; }
-                if root.update-supported: Action { text-module: 5; height: 34px * Theme.ui-scale; label: root.chinese ? "检查软件更新" : "Check for updates"; clicked => { root.about-visible = false; root.update-visible = true; root.update-check-requested(); } }
-                if !root.update-supported: Label { text-module: 5; text: root.chinese ? "请从 GitHub Releases 下载新版 Mac 客户端，关闭应用后替换。" : "Download new Mac clients from GitHub Releases. Close the app before replacing it."; wrap: word-wrap; }
-                about-first := Action { text-module: 5; height: 34px * Theme.ui-scale; primary: true; label: root.chinese ? "关闭" : "Close"; clicked => { root.about-visible = false; } }
+            background: Theme.overlay;
+            TouchArea { }
+            Rectangle {
+                width: min(max(560px * Theme.ui-scale, Theme.font(13) * 34), parent.width - 32px * Theme.ui-scale);
+                height: about-content.preferred-height;
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                background: Theme.panel; border-radius: 12px * Theme.ui-scale;
+                border-width: 1px; border-color: Theme.border;
+                about-content := VerticalLayout {
+                    padding: 24px * Theme.ui-scale; spacing: 20px * Theme.ui-scale;
+                    HorizontalLayout {
+                        spacing: 12px * Theme.ui-scale;
+                        Image {
+                            source: @image-url("../../../resources/icons/AudioLibExplorer.png");
+                            width: 52px * Theme.ui-scale; height: self.width; image-fit: contain;
+                            accessible-role: none;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1; alignment: center; spacing: 3px * Theme.ui-scale;
+                            Text { text: "AudioLib Explorer"; color: Theme.text(5, 0, Theme.ink); font-size: Theme.font(24); font-weight: 600; }
+                            Label { text-module: 5; text: root.chinese ? "合作开发者" : "Developers"; }
+                            Text {
+                                text: "@Cooper Zhu · @jaminlin-01";
+                                color: Theme.text(5, 6, Theme.accent); font-size: Theme.font(13); wrap: word-wrap;
+                            }
+                        }
+                        Label { text-module: 5; text: "v" + root.app-version; vertical-alignment: top; }
+                    }
+                    VerticalLayout {
+                        spacing: 8px * Theme.ui-scale;
+                        Text {
+                            text: root.chinese ? "面向声音设计师的开源音效库管理工具。" : "An open-source sound effects library manager for sound designers.";
+                            color: Theme.text(5, 0, Theme.ink); font-size: Theme.font(15); font-weight: 600; wrap: word-wrap;
+                        }
+                        Label {
+                            text-module: 5; font-size: Theme.font(13); wrap: word-wrap;
+                            text: root.chinese ? "浏览本地或共享音效库，按文件名或 Metadata 查找和试听素材。也可以描述想找的声音，获取当前库中有匹配结果的英文关键词。" : "Browse local or shared sound libraries, search by filename or Metadata, and audition sounds. Describe a sound to get English keywords that match files in your library.";
+                        }
+                    }
+                    if !root.update-supported: Label { text-module: 5; text: root.chinese ? "请从 GitHub Releases 下载新版 Mac 客户端，关闭应用后替换。" : "Download new Mac clients from GitHub Releases. Close the app before replacing it."; wrap: word-wrap; }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    HorizontalLayout {
+                        spacing: 8px * Theme.ui-scale;
+                        Label {
+                            text-module: 5; horizontal-stretch: 1; wrap: word-wrap;
+                            text: "Rust · Slint © SixtyFPS GmbH · SQLite\n" + (root.chinese ? "slint.dev · 第三方许可见 licenses/" : "slint.dev · Third-party notices in licenses/");
+                        }
+                        if root.update-supported: Action { text-module: 5; width: max(124px * Theme.ui-scale, Theme.font(12) * 9); height: 34px * Theme.ui-scale; label: root.chinese ? "检查软件更新" : "Check for updates"; clicked => { root.about-visible = false; root.update-visible = true; root.update-check-requested(); } }
+                        about-first := Action { text-module: 5; width: 76px * Theme.ui-scale; height: 34px * Theme.ui-scale; primary: true; label: root.chinese ? "关闭" : "Close"; clicked => { root.about-visible = false; } }
+                    }
+                }
             }
         }
-    }
         about-dialog-end := FocusScope { width: 0px; height: 0px; focus-on-click: false; focus-gained(reason) => { if !about-dialog.reverse-wrap { about-first.focus(); } } }
     }
     library-dialog := FocusScope {
