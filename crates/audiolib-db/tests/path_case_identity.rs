@@ -532,7 +532,19 @@ fn unrepresentable_filename_is_reported_without_overwriting_a_real_record() {
         OsString::from_vec(b"tone\xff.wav".to_vec())
     };
     let invalid = sounds.join(invalid);
-    wav(&invalid);
+    let invalid_on_disk = match fs::write(&invalid, fs::read(&valid).unwrap()) {
+        Ok(()) => true,
+        // APFS can reject invalid UTF-8 at creation. Still test the invalid
+        // path passed directly to the provider below.
+        #[cfg(target_os = "macos")]
+        Err(error) if error.raw_os_error() == Some(libc::EILSEQ) => false,
+        Err(error) => panic!("could not create invalid filename fixture: {error}"),
+    };
+    let expected = if invalid_on_disk {
+        (2, 1, 0)
+    } else {
+        (1, 0, 0)
+    };
     let db = Arc::new(SqliteProvider::open(&temp.path().join("scan.db")).unwrap());
     let scanner = ScanService::new(db.clone());
     for incremental in [false, true] {
@@ -547,10 +559,7 @@ fn unrepresentable_filename_is_reported_without_overwriting_a_real_record() {
                 |_| {},
             )
             .unwrap();
-        assert_eq!(
-            (report.discovered, report.errors, report.updated),
-            (2, 1, 0)
-        );
+        assert_eq!((report.discovered, report.errors, report.updated), expected);
         assert_eq!(db.stats().unwrap().audio_files, 1);
         let original = db.find_audio_by_path(&valid).unwrap().unwrap();
         assert!(db.find_audio_by_path(&invalid).is_err());
