@@ -649,11 +649,23 @@ async fn capabilities(
         Readiness::Ready(state) => Some(state),
         _ => None,
     };
-    let format = if let Some(state) = &ready {
+    let (format, jobs_available) = if let Some(state) = &ready {
+        // Both probes can wait on disk. Clients reconnect together after a stall,
+        // so keep the blocking work bounded even when an HTTP request times out.
+        static PROBE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        let permit = PROBE_SLOTS.acquire().await.expect("never closed");
         let state = state.clone();
-        blocking(move || state.snapshot_format()).await.ok()
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            (
+                state.snapshot_format().ok(),
+                state.list_waveforms().jobs_available(),
+            )
+        })
+        .await
+        .unwrap_or((None, false))
     } else {
-        None
+        (None, true)
     };
     if let Some(format) = &format {
         compatibility.database_write_formats = vec![format.id.clone()];
@@ -747,10 +759,7 @@ async fn capabilities(
         // Not advertised once the library is open without a usable waveforms.db (the job
         // endpoints answer 503 UNAVAILABLE then); while it opens they answer 503 too
         // (retry), as for the bundle.
-        list_waveform_jobs: match service.readiness() {
-            Readiness::Ready(state) if !state.list_waveforms().jobs_available() => None,
-            _ => Some(crate::wf_job::ListWaveformJobsCapability::default()),
-        },
+        list_waveform_jobs: jobs_available.then(crate::wf_job::ListWaveformJobsCapability::default),
     })
 }
 
