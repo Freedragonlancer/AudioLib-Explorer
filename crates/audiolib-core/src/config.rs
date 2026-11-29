@@ -1031,17 +1031,33 @@ impl AppConfig {
         };
         let data = serde_json::to_vec_pretty(&saved)
             .map_err(|error| Error::Validation(error.to_string()))?;
+        static TEMPORARY_SEQUENCE: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let sequence = TEMPORARY_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let temporary = self
             .paths
             .settings
-            .with_extension(format!("tmp-{}", std::process::id()));
-        let mut file = std::fs::File::create(&temporary)?;
-        use std::io::Write;
-        file.write_all(&data)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, &self.paths.settings)?;
-        Ok(())
+            .with_extension(format!("tmp-{}-{nonce}-{sequence}", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        let result = (|| -> Result<()> {
+            use std::io::Write;
+            file.write_all(&data)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temporary, &self.paths.settings)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
     }
 
     /// Startup guard: open an unusable server selection as local for this session (see

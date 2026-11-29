@@ -43,6 +43,12 @@ CREATE TABLE audio_dir_runs(
  PRIMARY KEY(dir_id, lo)
 ) WITHOUT ROWID;";
 
+// 1.1.4 validates the literal capture-trigger definitions. A covering index on hi
+// lets the same BETWEEN predicate seek past all old runs for newly appended IDs.
+const RUN_END_INDEX: &str = "idx_audio_dir_runs_hi";
+const CREATE_RUN_END_INDEX: &str =
+    "CREATE INDEX idx_audio_dir_runs_hi ON audio_dir_runs(hi,lo,dir_id)";
+
 const INSERT_SEGMENTS: &str = "
 INSERT INTO audio_dir_search(rowid,path_tokens,path_tokens_tokenized)
 SELECT id,
@@ -137,8 +143,44 @@ const DIRTY_TRIGGERS: &[(&str, &str, &str)] = &[
      INSERT INTO audiolib_dir_dirty SELECT new.folder_id,0,1 WHERE new.folder_id IS NOT NULL
       ON CONFLICT(dir_id) DO UPDATE SET files=1; END"),
 ];
+// Previous owned trigger SQL from the pre-release candidate, restored on writable open.
+const CANDIDATE_TRIGGERS: &[(&str, &str, &str)] = &[
+    ("audiolib_dir_audio_insert", "audio_files", "CREATE TRIGGER audiolib_dir_audio_insert AFTER INSERT ON audio_files BEGIN
+     INSERT INTO audiolib_dir_dirty SELECT dir_id,0,1 FROM (SELECT dir_id,hi FROM audio_dir_runs WHERE lo<=new.id ORDER BY lo DESC LIMIT 1) WHERE new.id<=hi
+      ON CONFLICT(dir_id) DO UPDATE SET files=1;
+     INSERT INTO audiolib_dir_dirty SELECT new.folder_id,0,1 WHERE new.folder_id IS NOT NULL
+      ON CONFLICT(dir_id) DO UPDATE SET files=1; END"),
+    ("audiolib_dir_audio_update", "audio_files", "CREATE TRIGGER audiolib_dir_audio_update AFTER UPDATE OF id,folder_id ON audio_files
+     WHEN old.id IS NOT new.id OR old.folder_id IS NOT new.folder_id BEGIN
+     INSERT INTO audiolib_dir_dirty SELECT dir_id,0,1 FROM (SELECT dir_id,hi FROM audio_dir_runs WHERE lo<=new.id ORDER BY lo DESC LIMIT 1) WHERE new.id<=hi
+      ON CONFLICT(dir_id) DO UPDATE SET files=1;
+     INSERT INTO audiolib_dir_dirty SELECT old.folder_id,0,1 WHERE old.folder_id IS NOT NULL
+      ON CONFLICT(dir_id) DO UPDATE SET files=1;
+     INSERT INTO audiolib_dir_dirty SELECT new.folder_id,0,1 WHERE new.folder_id IS NOT NULL
+      ON CONFLICT(dir_id) DO UPDATE SET files=1; END"),
+];
 const DIRTY_OBJECTS: &str = "'audiolib_dir_dirty','audiolib_dir_folder_insert','audiolib_dir_folder_delete',
  'audiolib_dir_folder_update','audiolib_dir_folder_stats','audiolib_dir_audio_insert','audiolib_dir_audio_delete','audiolib_dir_audio_update'";
+
+fn candidate_trigger_matches(
+    conn: &Connection,
+    name: &str,
+    kind: &str,
+    table: &str,
+) -> Result<bool> {
+    if kind != "trigger" {
+        return Ok(false);
+    }
+    for (legacy_name, legacy_table, legacy_sql) in CANDIDATE_TRIGGERS {
+        if *legacy_name == name
+            && *legacy_table == table
+            && crate::schema::definition::matches_sql(conn, name, kind, table, legacy_sql)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 fn tracking_present(conn: &Connection) -> Result<bool> {
     let present: bool = conn
@@ -165,7 +207,9 @@ fn tracking_present(conn: &Connection) -> Result<bool> {
             .iter()
             .map(|(name, table, sql)| (*name, "trigger", *table, *sql)),
     ) {
-        if !crate::schema::definition::matches_sql(conn, name, kind, table, sql)? {
+        if !crate::schema::definition::matches_sql(conn, name, kind, table, sql)?
+            && !candidate_trigger_matches(conn, name, kind, table)?
+        {
             return Ok(false);
         }
     }
@@ -194,12 +238,77 @@ pub(crate) fn install_tracking(conn: &Connection) -> Result<()> {
         if !exists {
             conn.execute_batch(sql).map_err(db_error)?;
         } else if !crate::schema::definition::matches_sql(conn, name, kind, table, sql)? {
-            return Err(Error::Validation(format!(
-                "Directory change tracker differs from its supported definition: {name}"
-            )));
+            if candidate_trigger_matches(conn, name, kind, table)? {
+                conn.execute_batch(&format!("DROP TRIGGER IF EXISTS {name}; {sql}"))
+                    .map_err(db_error)?;
+            } else {
+                return Err(Error::Validation(format!(
+                    "Directory change tracker differs from its supported definition: {name}"
+                )));
+            }
         }
     }
+    install_run_end_index(conn)?;
     Ok(())
+}
+
+fn install_run_end_index(conn: &Connection) -> Result<()> {
+    if !crate::schema::definition::matches_sql(
+        conn,
+        RUN_END_INDEX,
+        "index",
+        "audio_dir_runs",
+        CREATE_RUN_END_INDEX,
+    )? {
+        // An unrelated object with the reserved name causes the transaction to fail.
+        conn.execute_batch(CREATE_RUN_END_INDEX).map_err(db_error)?;
+    }
+    // The pre-release lo index can make SQLite scan all older runs on append.
+    // Drop it only if its full definition proves it is ours.
+    if crate::schema::definition::matches_sql(
+        conn,
+        "idx_audio_dir_runs_lo",
+        "index",
+        "audio_dir_runs",
+        "CREATE INDEX idx_audio_dir_runs_lo ON audio_dir_runs(lo,hi,dir_id)",
+    )? {
+        conn.execute_batch("DROP INDEX idx_audio_dir_runs_lo")
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+/// Upgrade an already published, owned tracker without rebuilding its directory
+/// data or consuming pending changes. Only writable providers call this.
+pub(crate) fn upgrade_published_tracking(conn: &Connection) -> Result<()> {
+    if !index_published(conn)? || !tracking_present(conn)? {
+        return Ok(());
+    }
+    if crate::schema::definition::matches_sql(
+        conn,
+        RUN_END_INDEX,
+        "index",
+        "audio_dir_runs",
+        CREATE_RUN_END_INDEX,
+    )? && !candidate_trigger_matches(
+        conn,
+        "audiolib_dir_audio_insert",
+        "trigger",
+        "audio_files",
+    )? && !candidate_trigger_matches(
+        conn,
+        "audiolib_dir_audio_update",
+        "trigger",
+        "audio_files",
+    )? {
+        return Ok(());
+    }
+    in_tx(conn, || {
+        if index_published(conn)? && tracking_present(conn)? {
+            install_tracking(conn)?;
+        }
+        Ok(())
+    })
 }
 
 /// Remove only the optional directory index's capture objects in the caller's transaction.
@@ -224,7 +333,10 @@ pub(crate) fn drop_tracking(conn: &Connection) -> Result<()> {
                 |row| row.get(0),
             )
             .map_err(db_error)?;
-        if exists && !crate::schema::definition::matches_sql(conn, name, kind, table, sql)? {
+        if exists
+            && !crate::schema::definition::matches_sql(conn, name, kind, table, sql)?
+            && !candidate_trigger_matches(conn, name, kind, table)?
+        {
             return Err(Error::Validation(format!(
                 "Directory change tracker ownership cannot be established: {name}"
             )));
@@ -570,28 +682,49 @@ pub(crate) fn maintain(
             [],
         )
         .map_err(db_error)?;
-        for id in files {
-            conn.execute("DELETE FROM audio_dir_runs WHERE dir_id=?1", [id])
+        if !files.is_empty() {
+            let mut delete_runs = conn
+                .prepare("DELETE FROM audio_dir_runs WHERE dir_id=?1")
                 .map_err(db_error)?;
-            conn.execute(
-                "INSERT INTO audio_dir_runs
-             SELECT folder_id, min(id), max(id), count(*)
-             FROM (
-              SELECT id, folder_id, sum(chg) OVER (ORDER BY id) AS g
-              FROM (
-               SELECT id, folder_id,
-                CASE WHEN folder_id IS lag(folder_id) OVER (ORDER BY id) THEN 0 ELSE 1 END AS chg
-               FROM audio_files
-               WHERE id BETWEEN
-                (SELECT coalesce(min(id), 0) FROM audio_files WHERE folder_id=?1)
-                AND (SELECT coalesce(max(id), -1) FROM audio_files WHERE folder_id=?1)
-              )
-             )
-             WHERE folder_id=?1
-             GROUP BY g",
-                [id],
-            )
-            .map_err(db_error)?;
+            let mut select_ids = conn
+                .prepare("SELECT id FROM audio_files WHERE folder_id=?1 ORDER BY id")
+                .map_err(db_error)?;
+            let mut has_intervening = conn
+                .prepare("SELECT EXISTS(SELECT 1 FROM audio_files WHERE id>?1 AND id<?2)")
+                .map_err(db_error)?;
+            let mut insert_run = conn
+                .prepare("INSERT INTO audio_dir_runs(dir_id,lo,hi,n) VALUES(?1,?2,?3,?4)")
+                .map_err(db_error)?;
+            for id in files {
+                delete_runs.execute([id]).map_err(db_error)?;
+                let mut rows = select_ids.query([id]).map_err(db_error)?;
+                let mut current: Option<(i64, i64, i64)> = None;
+                while let Some(row) = rows.next().map_err(db_error)? {
+                    let file_id: i64 = row.get(0).map_err(db_error)?;
+                    match current {
+                        None => current = Some((file_id, file_id, 1)),
+                        Some((lo, hi, count)) => {
+                            let split = file_id > hi.saturating_add(1)
+                                && has_intervening
+                                    .query_row(params![hi, file_id], |r| r.get::<_, bool>(0))
+                                    .map_err(db_error)?;
+                            if split {
+                                insert_run
+                                    .execute(params![id, lo, hi, count])
+                                    .map_err(db_error)?;
+                                current = Some((file_id, file_id, 1));
+                            } else {
+                                current = Some((lo, file_id, count + 1));
+                            }
+                        }
+                    }
+                }
+                if let Some((lo, hi, count)) = current {
+                    insert_run
+                        .execute(params![id, lo, hi, count])
+                        .map_err(db_error)?;
+                }
+            }
         }
         let generation = meta_i64(conn, "dir_index_gen")?
             .unwrap_or(0)
@@ -1792,6 +1925,109 @@ mod tests {
         // Schema-8 main indexing knows these existing functions, but not t3_norm.
         conn.remove_function("t3_norm", 1).unwrap();
         conn
+    }
+
+    #[test]
+    fn writable_reopen_upgrades_published_tracking_without_consuming_pending_changes() {
+        for candidate in [false, true] {
+            let (_dir, provider) = library();
+            let path = provider.database_path().to_owned();
+            {
+                let conn = provider.writer().unwrap();
+                conn.execute_batch(
+                    "DROP INDEX idx_audio_dir_runs_hi;
+                    INSERT INTO audiolib_dir_dirty VALUES(5,0,1)",
+                )
+                .unwrap();
+                if candidate {
+                    conn.execute_batch(
+                        "CREATE INDEX idx_audio_dir_runs_lo ON audio_dir_runs(lo,hi,dir_id)",
+                    )
+                    .unwrap();
+                    for (name, _, sql) in CANDIDATE_TRIGGERS {
+                        conn.execute_batch(&format!("DROP TRIGGER {name}; {sql}"))
+                            .unwrap();
+                    }
+                } else {
+                    // A third-party index with the pre-release name is not ours to remove.
+                    conn.execute_batch("CREATE INDEX idx_audio_dir_runs_lo ON audio_dir_runs(n)")
+                        .unwrap();
+                }
+            }
+            drop(provider);
+            drop(SqliteProvider::open_read_only(&path).unwrap());
+            let index_count = |conn: &Connection, name: &str| {
+                conn.query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name=?",
+                    [name],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+            };
+            let gen_before = {
+                let reader =
+                    Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                        .unwrap();
+                assert_eq!(index_count(&reader, RUN_END_INDEX), 0);
+                meta_i64(&reader, "dir_index_gen").unwrap()
+            };
+            let provider = SqliteProvider::open_existing(&path).unwrap();
+            let conn = provider.writer().unwrap();
+            assert_eq!(index_count(&conn, RUN_END_INDEX), 1);
+            assert_eq!(
+                index_count(&conn, "idx_audio_dir_runs_lo"),
+                i64::from(!candidate)
+            );
+            assert_eq!(meta_i64(&conn, "dir_index_gen").unwrap(), gen_before);
+            assert_eq!(
+                conn.query_row(
+                    "SELECT files FROM audiolib_dir_dirty WHERE dir_id=5",
+                    [],
+                    |row| row.get::<_, i32>(0)
+                )
+                .unwrap(),
+                1
+            );
+            for (name, table, sql) in DIRTY_TRIGGERS {
+                assert!(
+                    crate::schema::definition::matches_sql(&conn, name, "trigger", table, sql)
+                        .unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn append_lookup_skips_existing_runs() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(CREATE_RUNS).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<8192)
+            INSERT INTO audio_dir_runs SELECT i,i*2,i*2,1 FROM seq",
+        )
+        .unwrap();
+        let steps = || {
+            let mut stmt = conn
+                .prepare("SELECT dir_id FROM audio_dir_runs WHERE ?1 BETWEEN lo AND hi")
+                .unwrap();
+            assert!(stmt.query([16385]).unwrap().next().unwrap().is_none());
+            stmt.get_status(rusqlite::StatementStatus::VmStep)
+        };
+        let before = steps();
+        install_run_end_index(&conn).unwrap();
+        let after = steps();
+        assert!(after < 32 && before > 8192, "VM steps {before} -> {after}");
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT dir_id FROM audio_dir_runs WHERE ?1 BETWEEN lo AND hi",
+                [16385],
+                |row| row.get(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("COVERING INDEX idx_audio_dir_runs_hi"),
+            "{plan}"
+        );
     }
 
     #[test]

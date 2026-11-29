@@ -371,24 +371,26 @@ impl Controller {
     pub(super) fn bind_wave_selection(self: &Arc<Self>, ui: &AppWindow) {
         for preview in [true, false] {
             let c = self.clone();
-            std::thread::Builder::new()
-                .name(
-                    if preview {
-                        "audiolib-slice-preview"
-                    } else {
-                        "audiolib-slice-render"
-                    }
-                    .into(),
-                )
-                .spawn(move || {
-                    let queue = if preview {
-                        &c.slice_preview_jobs
-                    } else {
-                        &c.slice_render_jobs
-                    };
-                    queue.run(&c.shutdown);
-                })
-                .expect("spawn bounded Waveform worker");
+            self.register_worker(
+                std::thread::Builder::new()
+                    .name(
+                        if preview {
+                            "audiolib-slice-preview"
+                        } else {
+                            "audiolib-slice-render"
+                        }
+                        .into(),
+                    )
+                    .spawn(move || {
+                        let queue = if preview {
+                            &c.slice_preview_jobs
+                        } else {
+                            &c.slice_render_jobs
+                        };
+                        queue.run(&c.shutdown);
+                    })
+                    .expect("spawn bounded Waveform worker"),
+            );
         }
         let c = self.clone();
         ui.on_wave_selection_committed(move |start, end| {
@@ -523,15 +525,25 @@ impl Controller {
     }
 
     fn browse_slice_directory(self: &Arc<Self>) {
-        if !self.available() {
+        if !self.available() || self.slice_browse_busy.swap(true, Ordering::AcqRel) {
             return;
         }
+        struct SliceBrowseGuard(Arc<AtomicBool>);
+        impl Drop for SliceBrowseGuard {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let dialog = self.begin_native_dialog();
+        let browse_guard = SliceBrowseGuard(self.slice_browse_busy.clone());
         let owner = self
             .ui
             .upgrade()
             .map_or(0, |ui| crate::dialogs::owner_handle(ui.window()));
         let c = self.clone();
         std::thread::spawn(move || {
+            let _dialog = dialog;
+            let _browse_guard = browse_guard;
             match crate::dialogs::choose_folder(c.chinese.load(Ordering::Acquire), owner) {
                 Ok(Some(path)) => {
                     let c2 = c.clone();

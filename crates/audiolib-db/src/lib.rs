@@ -725,6 +725,7 @@ impl SqliteProvider {
         conn.pragma_update(None, "mmap_size", 0).map_err(db_error)?;
         let tokenizer = load_tokenizer();
         schema::register_tokenizer(&conn, tokenizer.clone())?;
+        dir_search::upgrade_published_tracking(&conn)?;
         let derived = schema::source_tags_ready(&conn)?;
         Ok(Self {
             album_namespace: RwLock::new(albums::namespace(&conn)?),
@@ -784,13 +785,19 @@ impl SqliteProvider {
     /// File backing this provider; older read-only inputs may use an owned upgraded copy.
     /// Cached identity of this local library; no database access on the event loop.
     pub fn album_namespace(&self) -> String {
-        self.album_namespace.read().unwrap().clone()
+        self.album_namespace
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Captured pre-entity local database identity for one-time preference migration.
     /// Only an explicit local-client upgrade records this; new-library imports clear it.
     pub fn legacy_album_scope(&self) -> Option<String> {
-        self.legacy_album_scope.read().unwrap().clone()
+        self.legacy_album_scope
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn admit_import_identity(&self, desired_namespace: Option<&str>) -> Result<()> {
@@ -1858,7 +1865,10 @@ impl SqliteProvider {
     }
 
     fn observe_search_revision(&self) -> Result<u64> {
-        let mut observer = self.revision_reader.lock().unwrap();
+        let mut observer = self
+            .revision_reader
+            .lock()
+            .map_err(|_| Error::Database("Search revision observer lock was poisoned".into()))?;
         if observer.is_none() {
             // Every observer access holds revision_reader; no connection or
             // statement escapes this mutex guard.
@@ -1871,9 +1881,10 @@ impl SqliteProvider {
                 .map_err(db_error)?;
             *observer = Some(conn);
         }
-        let mut statement = observer
+        let conn = observer
             .as_ref()
-            .unwrap()
+            .ok_or_else(|| Error::Database("Search revision observer is unavailable".into()))?;
+        let mut statement = conn
             .prepare_cached("PRAGMA data_version")
             .map_err(db_error)?;
         statement
@@ -1911,7 +1922,7 @@ impl SqliteProvider {
             .then(|| {
                 self.ranking_cache
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .get(&cache_revision, &query)
             })
             .flatten();
@@ -1951,7 +1962,7 @@ impl SqliteProvider {
             {
                 self.ranking_cache
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(cache_revision, query, ids.clone());
             }
             ids
@@ -2700,7 +2711,7 @@ impl SqliteProvider {
                 (
                     self.ranking_cache
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .get(&cache_revision, &query),
                     Some(cache_revision),
                 )
@@ -3060,7 +3071,10 @@ impl DataProvider for SqliteProvider {
     }
 
     fn search_revision(&self) -> Result<Option<u64>> {
-        let _gate = self.read_gate.read().unwrap();
+        let _gate = self
+            .read_gate
+            .read()
+            .map_err(|_| Error::Database("Library reader gate was poisoned".into()))?;
         // data_version is comparable only on the SAME connection. A dedicated observer
         // sees commits from our writer as well as other processes and snapshot overlays.
         self.observe_search_revision().map(Some)

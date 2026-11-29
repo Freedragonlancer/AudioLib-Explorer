@@ -183,7 +183,7 @@ enum Command {
     },
     /// Remove library records and references; source WAV files are never removed.
     Remove {
-        #[arg(value_delimiter = ',')]
+        #[arg(value_delimiter = ',', required = true)]
         ids: Vec<i64>,
         #[arg(long)]
         confirm: bool,

@@ -838,6 +838,7 @@ impl SqliteProvider {
                 .map_err(|_| Error::Database("Reader pool lock was poisoned".into()))?
                 .clear();
             self.reset_search_caches()?;
+            self.list_waveform_memory.clear();
             snapshot_to_file(&mut writer, &rollback_backup)?;
             let replacement =
                 Connection::open_with_flags(stage.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -904,6 +905,7 @@ impl SqliteProvider {
                 .map_err(|_| Error::Database("Reader pool lock was poisoned".into()))?
                 .clear();
             self.reset_search_caches()?;
+            self.list_waveform_memory.clear();
             snapshot_to_file(&mut writer, &rollback_backup)?;
             let operation = (|| -> Result<IntegrityReport> {
                 match action {
@@ -1005,13 +1007,17 @@ impl SqliteProvider {
         let mut removed = 0;
         let mut folders = Vec::new();
         for id in ids {
-            let folder: Option<i64> = tx
+            let Some(folder) = tx
                 .query_row(
                     "SELECT folder_id FROM audio_files WHERE id=?1",
                     [id],
-                    |row| row.get(0),
+                    |row| row.get::<_, Option<i64>>(0),
                 )
-                .map_err(db_error)?;
+                .optional()
+                .map_err(db_error)?
+            else {
+                continue;
+            };
             if let Some(folder) = folder {
                 folders.push(folder);
             }
@@ -1420,6 +1426,7 @@ impl SqliteProvider {
         tx.execute("UPDATE albums SET name=COALESCE((SELECT folder_name FROM folders WHERE id=albums.folder_id),name) WHERE kind='folder'",[]).map_err(db_error)?;
         check_cancel()?;
         tx.commit().map_err(db_error)?;
+        self.list_waveform_memory.clear();
         Ok(moved_files.len() as u64)
     }
 
@@ -1512,6 +1519,7 @@ impl SqliteProvider {
             )
             .map_err(db_error)?;
         tx.commit().map_err(db_error)?;
+        self.list_waveform_memory.clear();
         Ok(result)
     }
     #[cfg(not(feature = "scanner"))]
@@ -1603,7 +1611,9 @@ impl SqliteProvider {
                 .take_while(|byte| byte.is_ascii_whitespace())
                 .count();
             if whitespace < buffer.len() {
-                break Some(buffer[whitespace]);
+                let byte = buffer[whitespace];
+                input.consume(whitespace);
+                break Some(byte);
             }
             if buffer.is_empty() {
                 break None;
@@ -1736,6 +1746,10 @@ fn csv_read(input: &mut impl BufRead) -> Result<Option<Vec<String>>> {
             if byte == b'"' {
                 if input.fill_buf()?.first() == Some(&b'"') {
                     input.consume(1);
+                    bytes += 1;
+                    if bytes > 32 * 1024 * 1024 {
+                        return Err(validation("CSV record exceeds 32 MiB"));
+                    }
                     field.push(b'"');
                 } else {
                     quoted = false;

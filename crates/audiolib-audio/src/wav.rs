@@ -244,7 +244,9 @@ pub(crate) fn read_info_reader(
         let within_budget = !metadata_chunk
             || (include_metadata
                 && size <= chunk_limit
-                && metadata_bytes + size <= MAX_METADATA_BYTES);
+                && metadata_bytes
+                    .checked_add(size)
+                    .is_some_and(|total| total <= MAX_METADATA_BYTES));
         if metadata_chunk && within_budget {
             metadata_bytes += size;
         }
