@@ -54,5 +54,5 @@ pub use wav_metadata::{Artwork, WAV_METADATA_VERSION};
 pub use waveform::{
     CACHE_VERSION as WAVEFORM_CACHE_VERSION, WaveformData, WaveformPeak, WaveformRequest,
     cached_waveform, cached_waveform_with_cancel, summary_waveform_with_read_buffer, waveform,
-    waveform_with_cancel, waveform_with_read_buffer,
+    waveform_file_range, waveform_with_cancel, waveform_with_read_buffer,
 };

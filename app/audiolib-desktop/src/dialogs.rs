@@ -212,7 +212,7 @@ pub fn choose(
     chinese: bool,
     owner: usize,
 ) -> Result<Option<PathBuf>, String> {
-    use std::{ffi::c_void, mem::size_of};
+    use std::{ffi::c_void, mem::size_of, os::windows::ffi::OsStringExt};
     #[repr(C)]
     struct OpenFileName {
         size: u32,
@@ -371,7 +371,9 @@ pub fn choose(
         .iter()
         .position(|value| *value == 0)
         .unwrap_or(file.len());
-    Ok(Some(PathBuf::from(String::from_utf16_lossy(&file[..end]))))
+    Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(
+        &file[..end],
+    ))))
 }
 
 /// Select or name a file through the macOS system scripting helper on a worker.

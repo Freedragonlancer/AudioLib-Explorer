@@ -93,14 +93,14 @@ pub fn router(security: Arc<crate::Security>) -> Router<Service> {
 /// anti-framing headers to every admin response.
 async fn guard(
     State(security): State<Arc<crate::Security>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     if let Err(error) = check(&request, &security) {
         return with_admin_headers(error.into_response());
     }
     if !request.uri().path().starts_with("/admin/api/migration/")
-        && let Some(response) = crate::migration::switching_write(&request)
+        && let Some(response) = crate::migration::switching_write(&mut request).await
     {
         return with_admin_headers(response);
     }

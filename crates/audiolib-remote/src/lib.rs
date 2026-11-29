@@ -126,8 +126,8 @@ pub use route::{
     RouteOptions, choose_route, is_wav, pcm_output_rate, preview_rate, raw_bitrate,
 };
 pub use secrets::{
-    ProfileSecret, RemoteSecrets, load_profile_secrets, load_secrets, save_profile_secrets,
-    save_secrets, secrets_path,
+    ProfileSecret, RemoteSecrets, load_profile_secrets, load_secrets, same_api_endpoint,
+    save_profile_secrets, save_secrets, secrets_path,
 };
 pub use snapshot_transfer::{PendingSync, SyncControl, SyncOptions};
 pub use stream::{

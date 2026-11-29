@@ -242,6 +242,8 @@ pub struct Folder {
 
 /// Upper bound on `include_tags` plus `exclude_tags`, keeping each search statement bounded.
 pub const MAX_TAG_TERMS: usize = 64;
+/// Upper bound on extracted search terms in a query, keeping FTS5 and directory-search SQL bounded.
+pub const MAX_QUERY_TERMS: usize = 64;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SearchFilters {
@@ -398,6 +400,11 @@ impl SearchRequest {
             return Err(Error::Validation(
                 "Query exceeds 500 characters or contains a forbidden delimiter".into(),
             ));
+        }
+        if self.query.split_whitespace().count() > MAX_QUERY_TERMS {
+            return Err(Error::Validation(format!(
+                "Query may contain at most {MAX_QUERY_TERMS} search terms"
+            )));
         }
         if self.needs_more_search_text() {
             return Err(Error::Validation(
@@ -1236,6 +1243,14 @@ mod tests {
         request.filters.duration_min = Some(0.0);
         assert!(request.validate().is_ok());
         request.query = "x".repeat(501);
+        assert!(request.validate().is_err());
+        request.query = std::iter::repeat_n("ab", MAX_QUERY_TERMS)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(request.validate().is_ok());
+        request.query = std::iter::repeat_n("ab", MAX_QUERY_TERMS + 1)
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(request.validate().is_err());
         assert!(
             MetadataPatch {

@@ -182,7 +182,10 @@ pub(crate) fn copy_scope(root: &Path, old: &str, new: &str) -> Result<()> {
     };
     workspace.library_scope = new.into();
     workspace.validate()?;
-    let mut stage = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| invalid("Search workspace needs a parent directory"))?;
+    let mut stage = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(stage.as_file_mut(), &workspace)
         .map_err(|e| invalid(e.to_string()))?;
     stage.as_file().sync_all()?;

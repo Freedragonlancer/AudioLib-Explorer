@@ -725,6 +725,7 @@ impl SqliteProvider {
         conn.pragma_update(None, "mmap_size", 0).map_err(db_error)?;
         let tokenizer = load_tokenizer();
         schema::register_tokenizer(&conn, tokenizer.clone())?;
+        dir_search::upgrade_published_tracking(&conn)?;
         let derived = schema::source_tags_ready(&conn)?;
         Ok(Self {
             album_namespace: RwLock::new(albums::namespace(&conn)?),
@@ -784,13 +785,19 @@ impl SqliteProvider {
     /// File backing this provider; older read-only inputs may use an owned upgraded copy.
     /// Cached identity of this local library; no database access on the event loop.
     pub fn album_namespace(&self) -> String {
-        self.album_namespace.read().unwrap().clone()
+        self.album_namespace
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// Captured pre-entity local database identity for one-time preference migration.
     /// Only an explicit local-client upgrade records this; new-library imports clear it.
     pub fn legacy_album_scope(&self) -> Option<String> {
-        self.legacy_album_scope.read().unwrap().clone()
+        self.legacy_album_scope
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn admit_import_identity(&self, desired_namespace: Option<&str>) -> Result<()> {
@@ -1372,9 +1379,19 @@ impl SqliteProvider {
     /// its configured root instead of becoming a separate top-level folder.
     #[cfg(feature = "scanner")]
     pub fn ensure_scan_folder(&self, folder: &Path, root: &Path) -> Result<()> {
+        self.ensure_scan_folder_with(folder, root, &mut path_identity::folder_id)
+    }
+
+    #[cfg(feature = "scanner")]
+    fn ensure_scan_folder_with(
+        &self,
+        folder: &Path,
+        root: &Path,
+        lookup: &mut impl FnMut(&Connection, &str) -> Result<Option<i64>>,
+    ) -> Result<()> {
         let mut conn = self.writer()?;
         let tx = conn.transaction().map_err(db_error)?;
-        ensure_folder(&tx, folder, root)?;
+        ensure_folder_with(&tx, folder, root, lookup)?;
         tx.commit().map_err(db_error)
     }
 
@@ -1431,6 +1448,7 @@ impl SqliteProvider {
             }
             let file_size = i64::try_from(item.size)
                 .map_err(|_| Error::Validation("Audio file exceeds SQLite size range".into()))?;
+            path_identity::validate_source_path(&item.path)?;
             let text = display_path(&item.path);
             let key = path_key(&text);
             let candidates = find_existing
@@ -1847,7 +1865,10 @@ impl SqliteProvider {
     }
 
     fn observe_search_revision(&self) -> Result<u64> {
-        let mut observer = self.revision_reader.lock().unwrap();
+        let mut observer = self
+            .revision_reader
+            .lock()
+            .map_err(|_| Error::Database("Search revision observer lock was poisoned".into()))?;
         if observer.is_none() {
             // Every observer access holds revision_reader; no connection or
             // statement escapes this mutex guard.
@@ -1860,9 +1881,10 @@ impl SqliteProvider {
                 .map_err(db_error)?;
             *observer = Some(conn);
         }
-        let mut statement = observer
+        let conn = observer
             .as_ref()
-            .unwrap()
+            .ok_or_else(|| Error::Database("Search revision observer is unavailable".into()))?;
+        let mut statement = conn
             .prepare_cached("PRAGMA data_version")
             .map_err(db_error)?;
         statement
@@ -1900,7 +1922,7 @@ impl SqliteProvider {
             .then(|| {
                 self.ranking_cache
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .get(&cache_revision, &query)
             })
             .flatten();
@@ -1940,7 +1962,7 @@ impl SqliteProvider {
             {
                 self.ranking_cache
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(cache_revision, query, ids.clone());
             }
             ids
@@ -2689,7 +2711,7 @@ impl SqliteProvider {
                 (
                     self.ranking_cache
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .get(&cache_revision, &query),
                     Some(cache_revision),
                 )
@@ -3049,7 +3071,10 @@ impl DataProvider for SqliteProvider {
     }
 
     fn search_revision(&self) -> Result<Option<u64>> {
-        let _gate = self.read_gate.read().unwrap();
+        let _gate = self
+            .read_gate
+            .read()
+            .map_err(|_| Error::Database("Library reader gate was poisoned".into()))?;
         // data_version is comparable only on the SAME connection. A dedicated observer
         // sees commits from our writer as well as other processes and snapshot overlays.
         self.observe_search_revision().map(Some)
@@ -3223,6 +3248,7 @@ impl DataProvider for SqliteProvider {
         } else {
             path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
         };
+        path_identity::validate_source_path(&resolved)?;
         let reader = self.reader()?;
         // Pin candidate selection and row projection to one SQLite snapshot so
         // a concurrent scan cannot reuse the chosen numeric ID between reads.
@@ -3764,8 +3790,19 @@ fn indexed_ancestor_or_self<'a>(conn: &Connection, root: &'a Path) -> Result<&'a
 
 #[cfg(feature = "scanner")]
 fn ensure_folder(conn: &Connection, folder: &Path, root: &Path) -> Result<i64> {
+    ensure_folder_with(conn, folder, root, &mut path_identity::folder_id)
+}
+
+#[cfg(feature = "scanner")]
+fn ensure_folder_with(
+    conn: &Connection,
+    folder: &Path,
+    root: &Path,
+    lookup: &mut impl FnMut(&Connection, &str) -> Result<Option<i64>>,
+) -> Result<i64> {
+    path_identity::validate_source_path(folder)?;
     let display = folder_path_text(folder);
-    let existing = path_identity::folder_id(conn, &display)?
+    let existing = lookup(conn, &display)?
         .map(|id| {
             conn.query_row(
                 "SELECT id,parent_id FROM folders WHERE id=?1",
@@ -3781,7 +3818,7 @@ fn ensure_folder(conn: &Connection, folder: &Path, root: &Path) -> Result<i64> {
         folder
             .parent()
             .filter(|p| p.starts_with(root))
-            .map(|p| ensure_folder(conn, p, root))
+            .map(|p| ensure_folder_with(conn, p, root, lookup))
             .transpose()?
     };
     if let Some((id, old_parent)) = existing {

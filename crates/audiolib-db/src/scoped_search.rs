@@ -24,7 +24,14 @@ pub(crate) fn predicate(
         };
     }
     let mut conditions = Vec::new();
-    for term in search_text::query_terms(tokenizer, query) {
+    let terms = search_text::query_terms(tokenizer, query);
+    if terms.len() > audiolib_core::MAX_QUERY_TERMS {
+        return Err(Error::Validation(format!(
+            "Query may contain at most {} search terms",
+            audiolib_core::MAX_QUERY_TERMS
+        )));
+    }
+    for term in terms {
         let path = search_text::compile_query_columns(
             tokenizer,
             &dir_search::t3_norm(&term),

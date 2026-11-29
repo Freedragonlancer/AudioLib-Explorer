@@ -367,7 +367,10 @@ fn child_search_navigation() {
                 2 if expected(&[("sounds", "3"), ("gore", "3")])
                     && ui.get_rows().row_count() == 0 =>
                 {
-                    if !ui.get_selected_folder_path().ends_with("wind")
+                    let selected_id = ui.get_selected_folder_id().parse::<i64>().ok();
+                    if selected_id.is_none()
+                        || selected_id != c.request.lock().unwrap().folder_id
+                        || !ui.get_selected_folder_path().ends_with("wind")
                         || ui.get_selected_folder() != -1
                     {
                         *errors.borrow_mut() =

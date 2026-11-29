@@ -139,9 +139,11 @@ impl Controller {
         let owner = crate::dialogs::owner_handle(ui.window());
         let chinese = self.chinese.load(Ordering::Acquire);
         let generation = self.remote.lock().unwrap().manager.form_generation;
+        let dialog = self.begin_native_dialog();
         ui.set_ds_applying(true);
         let c = self.clone();
         std::thread::spawn(move || {
+            let _dialog = dialog;
             let result = if database {
                 crate::dialogs::choose(true, crate::dialogs::FileKind::NewLibrary, chinese, owner)
             } else if existing {
@@ -149,6 +151,7 @@ impl Controller {
             } else {
                 crate::dialogs::choose_folder(chinese, owner)
             };
+            drop(_dialog);
             let c2 = c.clone();
             post(c.ui.clone(), move |ui| {
                 ui.set_ds_applying(false);

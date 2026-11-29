@@ -40,6 +40,7 @@ fn synthetic_folders() -> ModelRc<FolderRow> {
         .iter()
         .enumerate()
         .map(|(depth, name)| FolderRow {
+            id: depth.to_string().into(),
             name: (*name).into(),
             count: "12".into(),
             path: format!("C:/Fixture/{name}").into(),
