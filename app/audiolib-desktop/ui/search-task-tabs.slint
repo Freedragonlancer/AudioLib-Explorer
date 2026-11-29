@@ -61,7 +61,9 @@ export component SearchTaskTab inherits Rectangle {
     forward-focus: task-focus;
     background: Theme.modern-style
         ? (root.active ? Theme.tab-surface : (task-hit.has-hover ? Theme.control-surface : Theme.trough))
-        : Theme.interactive-fill(root.active, task-hit.has-hover, task-hit.pressed, Theme.trough);
+        : (Theme.classic-v2 && root.active
+            ? Theme.classic-v2-header
+            : Theme.interactive-fill(root.active, task-hit.has-hover, task-hit.pressed, Theme.trough));
     border-top-left-radius: (Theme.modern-style ? 5px : 7px) * Theme.ui-scale;
     border-top-right-radius: (Theme.modern-style ? 5px : 7px) * Theme.ui-scale;
     border-width: task-focus.has-focus ? 1px : 0px;

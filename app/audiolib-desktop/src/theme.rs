@@ -5,8 +5,8 @@
 //! with the interface scale.
 use crate::AppWindow;
 use audiolib_core::config::{
-    BUILTIN_THEMES, DEFAULT_THEME, DEFAULT_V2_THEME, JADE_CLASSIC_THEME, PlayerStyle, THEME_IDS,
-    WorkbenchStyle, clamp_font_size, normalize_theme,
+    BUILTIN_THEMES, DEFAULT_2_THEME, DEFAULT_THEME, DEFAULT_V2_THEME, JADE_CLASSIC_THEME,
+    PlayerStyle, THEME_IDS, WorkbenchStyle, clamp_font_size, normalize_theme,
 };
 use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
@@ -255,8 +255,41 @@ const AMBER_PALETTE: Palette = Palette {
     overlay: 0xa800_0000,
 };
 
+/// Refined Classic theme (Default 2): deeper graphite layering, warm amber accent
+/// controls, and softer amber-tinted selection while preserving the original Default theme.
+pub(crate) const DEFAULT_2_PALETTE: Palette = Palette {
+    bg: 0xff15_1618,
+    panel: 0xff1e_2022,
+    raised: 0xff28_2a2d,
+    hover: 0xff34_363a,
+    border: 0xff34_373b,
+    strong_border: 0xff84_8580,
+    ink: 0xfff3_f1ec,
+    dim: 0xffc5_c2ba,
+    muted: 0xffa8_a69f,
+    accent: 0xfff0_b959,
+    accent_hover: 0xffff_d384,
+    mint: 0xff98_d4ae,
+    apricot: 0xffe8_c88e,
+    coral: 0xffee_a094,
+    on_accent: 0xff20_170a,
+    selected: 0xff36_2d1e,
+    checked: 0xff31_3336,
+    alternate: 0xff23_2528,
+    warning: 0xffff_cf86,
+    trough: 0xff12_1315,
+    segment: 0xff3d_4044,
+    danger: 0xfff4_a69e,
+    danger_surface: 0xff3e_2624,
+    player: 0xff1a_1c1e,
+    player_border: 0xff41_4448,
+    tooltip: 0xff12_1315,
+    overlay: 0xb400_0000,
+};
+
 fn palette_for(id: &str) -> &'static Palette {
     match id {
+        DEFAULT_2_THEME => &DEFAULT_2_PALETTE,
         DEFAULT_V2_THEME => &DEFAULT_V2_PALETTE,
         JADE_CLASSIC_THEME => &JADE_CLASSIC_PALETTE,
         "studio" => &STUDIO_PALETTE,
@@ -310,6 +343,13 @@ fn recommended_themes() -> ModelRc<crate::ThemePreview> {
             "青碧经典",
             "v1.0.3 original palette",
             "v1.0.3 原版配色",
+        ),
+        (
+            DEFAULT_2_THEME,
+            "Default 2",
+            "默认 2",
+            "Refined classic graphite and amber",
+            "经典改版：石墨层次与暖琥珀强调",
         ),
     ]
     .into_iter()
@@ -386,7 +426,9 @@ pub(crate) fn apply_theme(ui: &AppWindow, id: &str) {
     }
     theme.set_modern_style(modern_style);
     theme.set_modern_player(modern_player);
-    theme.set_classic_accent_controls(entry.id == JADE_CLASSIC_THEME);
+    theme.set_classic_v2(entry.id == DEFAULT_2_THEME);
+    theme
+        .set_classic_accent_controls(entry.id == JADE_CLASSIC_THEME || entry.id == DEFAULT_2_THEME);
     theme.set_tinted_surfaces(tinted_surfaces);
     theme.set_pure_black_workspace(entry.id == "obsidian");
     let color = Color::from_argb_encoded;

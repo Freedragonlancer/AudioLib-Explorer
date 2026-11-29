@@ -33,6 +33,9 @@ export global Theme {
     in-out property <bool> pure-black-workspace: false;
     in-out property <bool> tinted-surfaces: false;
     in-out property <bool> classic-accent-controls: false;
+    // Refined Classic theme (Default 2): enables upgraded Classic surfaces,
+    // controls and settings presentation while preserving all existing themes.
+    in-out property <bool> classic-v2: false;
     out property <float> workbench-backdrop-opacity: Theme.tinted-surfaces ? 0 : Theme.modern-player ? 1.0 : 0.22;
     // GUI scale factor selected by the interface Appearance setting.
     // Literal lengths are written as `Npx * Theme.ui-scale`. 0px and 1px hairlines
@@ -129,6 +132,11 @@ export global Theme {
     out property <brush> table-toolbar-surface: Theme.modern-player ? @linear-gradient(180deg, #26282a 0%, #202224 100%) : Theme.panel;
     out property <brush> table-footer-surface: Theme.modern-player ? @linear-gradient(180deg, #202224 0%, #202224 100%) : Theme.panel;
     out property <brush> tab-surface: Theme.modern-player ? @linear-gradient(180deg, #343537 0%, #272a2c 100%) : Theme.panel;
+    // Micro-material surfaces for Default 2 (classic-v2); untouched for all other themes.
+    out property <brush> classic-v2-card: @linear-gradient(180deg, Theme.raised.mix(Theme.panel, 0.32) 0%, Theme.panel 100%);
+    out property <brush> classic-v2-header: @linear-gradient(180deg, Theme.raised 0%, Theme.panel 100%);
+    out property <color> classic-v2-highlight: #ffffff0f;
+    out property <color> classic-v2-accent-soft: Theme.accent.with-alpha(0.14);
     // Not themeable. Matches the pixel renderer. Frequency hues and noise-to-black are audio data.
     out property <color> spectral-canvas: #849094;
     out property <color> normal-canvas: Theme.modern-player ? transparent : (Theme.tinted-surfaces || !Theme.modern-style ? Theme.trough : #1d2328);
