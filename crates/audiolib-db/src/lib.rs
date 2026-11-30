@@ -300,6 +300,7 @@ pub struct SqliteProvider {
     /// Session state of local list Waveforms (computed file versions, decode failures).
     list_waveform_memory: list_waveforms::ListWaveformMemory,
     dir_index: dir_search::DirIndexCache,
+    scoped_folders: Mutex<Option<Arc<scoped_search::FolderIndex>>>,
     // Declared last so every SQLite connection closes before the owned directory is removed.
     _owned_snapshot_directory: Option<tempfile::TempDir>,
 }
@@ -748,6 +749,7 @@ impl SqliteProvider {
             derived_tags: AtomicBool::new(derived),
             list_waveform_memory: Default::default(),
             dir_index: Default::default(),
+            scoped_folders: Default::default(),
             _owned_snapshot_directory: None,
         })
     }
@@ -1084,6 +1086,7 @@ impl SqliteProvider {
             derived_tags: AtomicBool::new(derived),
             list_waveform_memory: Default::default(),
             dir_index: Default::default(),
+            scoped_folders: Default::default(),
             _owned_snapshot_directory: owned_directory,
         })
     }
@@ -2077,26 +2080,7 @@ impl SqliteProvider {
             total_count += 1;
         }
         check_cancel()?;
-        let json = serde_json::to_string(&page_ids).map_err(|e| Error::Database(e.to_string()))?;
-        let projection = audio_projection(tx)?;
-        let mut statement = tx.prepare(&format!("SELECT {projection} FROM audio_files af WHERE af.id IN (SELECT value FROM json_each(?1))"))
-            .map_err(db_error)?;
-        let mut files = statement
-            .query_map([json], audio_from_row)
-            .map_err(db_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(db_error)?
-            .into_iter()
-            .map(|file| (file.id, file))
-            .collect::<std::collections::HashMap<_, _>>();
-        let results = page_ids
-            .into_iter()
-            .map(|id| {
-                files.remove(&id).ok_or_else(|| {
-                    Error::Database("Ranking and Metadata snapshots disagree".into())
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let results = hydrate_ranked_ids(tx, &page_ids)?;
         Ok(Some(SearchPage {
             total_count_exact: true,
             returned_count: results.len(),
@@ -2395,42 +2379,32 @@ impl SqliteProvider {
         let position = cursor
             .as_ref()
             .map_or(request.offset as u64, |(_, position)| *position);
-        let page = dir_search::search(&dir_search::DirSearch {
-            conn: &tx,
-            cache: &self.dir_index,
-            jieba: &self.tokenizer,
-            query: &request.query,
-            scope: request.scope,
-            visibility: request.filters.visibility,
-            cursor: cursor.as_ref().map(|(inner, _)| inner.as_str()),
-            offset: request.offset,
-            limit: request.limit,
-        })?;
+        let page = dir_search::search_with_ranking(
+            &dir_search::DirSearch {
+                conn: &tx,
+                cache: &self.dir_index,
+                jieba: &self.tokenizer,
+                query: &request.query,
+                scope: request.scope,
+                visibility: request.filters.visibility,
+                cursor: cursor.as_ref().map(|(inner, _)| inner.as_str()),
+                offset: request.offset,
+                limit: request.limit,
+            },
+            |query, mut ids| {
+                if self.observe_search_revision()? == revision {
+                    let key = self.cache_revision(&tx, revision)?;
+                    ids.shrink_to_fit();
+                    self.ranking_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(key, query, Arc::new(ids));
+                }
+                Ok(())
+            },
+        )?;
         let ids = page.hits.iter().map(|hit| hit.id).collect::<Vec<_>>();
-        let json =
-            serde_json::to_string(&ids).map_err(|error| Error::Database(error.to_string()))?;
-        let projection = audio_projection(&tx)?;
-        let mut statement = tx
-            .prepare(&format!(
-                "SELECT {projection} FROM audio_files af WHERE af.id IN (SELECT value FROM json_each(?1))"
-            ))
-            .map_err(db_error)?;
-        let mut files = statement
-            .query_map(params![json], audio_from_row)
-            .map_err(db_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(db_error)?
-            .into_iter()
-            .map(|file| (file.id, file))
-            .collect::<std::collections::HashMap<_, _>>();
-        let results = ids
-            .into_iter()
-            .map(|id| {
-                files.remove(&id).ok_or_else(|| {
-                    Error::Database("Path search and Metadata snapshots disagree".into())
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let results = hydrate_ranked_ids(&tx, &ids)?;
         let next_position = position.saturating_add(results.len() as u64);
         let next_cursor = page
             .has_more
@@ -3669,6 +3643,30 @@ fn snapshot_modified_at(file: &AudioFile) -> Result<&str> {
             file.id
         ))
     })
+}
+
+/// Hydrate only the requested page, preserving its previously resolved search order.
+fn hydrate_ranked_ids(tx: &Connection, page_ids: &[i64]) -> Result<Vec<AudioFile>> {
+    let json = serde_json::to_string(page_ids).map_err(|e| Error::Database(e.to_string()))?;
+    let projection = audio_projection(tx)?;
+    let mut statement = tx.prepare(&format!("SELECT {projection} FROM audio_files af WHERE af.id IN (SELECT value FROM json_each(?1))"))
+            .map_err(db_error)?;
+    let mut files = statement
+        .query_map([json], audio_from_row)
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_error)?
+        .into_iter()
+        .map(|file| (file.id, file))
+        .collect::<std::collections::HashMap<_, _>>();
+    page_ids
+        .iter()
+        .map(|id| {
+            files
+                .remove(id)
+                .ok_or_else(|| Error::Database("Ranking and Metadata snapshots disagree".into()))
+        })
+        .collect()
 }
 
 fn audio_from_row(row: &Row<'_>) -> rusqlite::Result<AudioFile> {

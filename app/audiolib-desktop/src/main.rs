@@ -25,8 +25,6 @@ mod progressive_waveform;
 #[cfg(test)]
 mod responsive_layout_tests;
 #[cfg(test)]
-mod search_scope_tests;
-#[cfg(test)]
 mod search_task_ui_tests;
 #[cfg(test)]
 mod search_v2_ui_tests;

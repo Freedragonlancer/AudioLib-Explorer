@@ -6,7 +6,7 @@ use crate::{AppWindow, AudioRow, FolderRow};
 use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-fn init_software_backend() {
+pub(super) fn init_software_backend() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: true,
         threading: false,
@@ -150,7 +150,7 @@ fn table_column_widths_scale_proportionally_with_ui_scale() {
     }
 }
 
-fn save_snapshot(ui: &AppWindow, file: &str) {
+pub(super) fn save_snapshot(ui: &AppWindow, file: &str) {
     let pixels = ui.window().take_snapshot().unwrap();
     if let Some(directory) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
         let directory = std::path::Path::new(&directory);

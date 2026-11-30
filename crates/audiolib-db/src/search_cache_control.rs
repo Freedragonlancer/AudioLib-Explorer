@@ -93,6 +93,10 @@ impl SqliteProvider {
     /// replacement: its existing PRAGMA identity must also invalidate cursors.
     pub(super) fn reset_search_caches(&self) -> Result<()> {
         self.clear_first_pages()?;
+        self.scoped_folders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let mut observation = self
             .search_cache_observation
             .lock()
