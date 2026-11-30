@@ -96,6 +96,12 @@ fn appearance_editor_renders_both_languages_and_reaches_preset_controls() {
                     "青碧经典",
                     0xff18_1b20,
                 ),
+                (
+                    audiolib_core::config::DEFAULT_2_THEME,
+                    "Default 2",
+                    "默认 2",
+                    crate::theme::DEFAULT_2_PALETTE.bg,
+                ),
             ] {
                 let label = if chinese { chinese_name } else { english };
                 reveal_settings_control(&ui, label);
@@ -362,7 +368,7 @@ fn recommended_theme_previews_match_distinct_readable_workbench_palettes() {
             .unwrap();
         }
     }
-    assert_eq!(surfaces.len(), 6);
+    assert_eq!(surfaces.len(), 7);
     ui.hide().unwrap();
 }
 

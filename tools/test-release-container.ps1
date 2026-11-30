@@ -17,10 +17,19 @@ $s = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
 $dockerArgs = @($args)
 $code = 0
 switch ($dockerArgs[0]) {
+    'image' {
+        if (($dockerArgs -join ' ') -cne 'image inspect --platform linux/amd64 --format {{.Id}} {{.Os}}/{{.Architecture}} builder:fixed') {
+            throw 'Unexpected builder image inspection scope.'
+        }
+        $s.inspected = $true
+        $digest = if ($s.scenario -eq 'image-drift') { 'b' * 64 } else { 'c' * 64 }
+        $platform = if ($s.scenario -eq 'image-platform-drift') { 'linux/arm64' } else { 'linux/amd64' }
+        if ($s.scenario -eq 'image-missing') { $code = 1 } else { "sha256:$digest $platform" }
+    }
     'run' {
         $s.run = $dockerArgs
         $s.label = $dockerArgs[[Array]::IndexOf($dockerArgs, '--label') + 1]
-        $s.present = $s.scenario -notin @('auto', 'auto-failure')
+        $s.present = $s.scenario -notin @('auto', 'auto-failure', 'image-verified')
         if ($s.scenario -in @('auto-failure', 'start-failure', 'stuck-failure')) { $code = 23 }
         'release output'
     }
@@ -88,6 +97,37 @@ exit $code
             if ($failure -or $actualExit -ne $expectedExit -or $output -cne 'release output' -or
                 $state.present -ne $stuck -or ($warnings.Count -gt 0) -ne $stuck) {
                 throw "Unexpected release job result ($scenario)."
+            }
+        }
+        Write-Host "PASS Docker release container $scenario"
+    }
+
+    $pinned = @{
+        DockerCommand=$fakeDocker; Platform='linux/amd64'; Image='builder:fixed'
+        ExpectedImageId='sha256:' + ('c' * 64); WorkDirectory='/work/source'
+        Mount=@('type=volume,src=release-cache,dst=/cache/audiolib-linux-amd64')
+        Command=@('pwsh', '-File', 'tools/release-linux-amd64.ps1')
+    }
+    foreach ($scenario in 'image-verified', 'image-drift', 'image-platform-drift', 'image-missing', 'image-untrusted-env') {
+        @{ scenario=$scenario; queries=0; remove=@() } | ConvertTo-Json | Set-Content -LiteralPath $statePath
+        $failure = $null
+        $arguments = $pinned.Clone()
+        if ($scenario -eq 'image-untrusted-env') { $arguments.Environment = @('AUDIOLIB_RELEASE_BUILDER_IMAGE_ID') }
+        try { $output = & $runner @arguments }
+        catch { $failure = $_.Exception.Message }
+        $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
+        if ($scenario -eq 'image-verified') {
+            if ($failure -or $LASTEXITCODE -ne 0 -or $output -cne 'release output' -or !$state.inspected -or
+                $state.run -cnotcontains '--pull=never' -or $state.run -ccontains 'builder:fixed' -or
+                $state.run -cnotcontains $pinned.ExpectedImageId -or $state.run -cnotcontains "AUDIOLIB_RELEASE_BUILDER_IMAGE_ID=$($pinned.ExpectedImageId)") {
+                throw 'Pinned job did not run the inspected immutable image ID.'
+            }
+        } else {
+            if ($state.Contains('run') -or $failure -notmatch '(?:differs from the pinned image|reserved for the Docker host)') {
+                throw "Image identity drift reached container startup ($scenario)."
+            }
+            if ($state.Contains('inspected') -eq ($scenario -eq 'image-untrusted-env')) {
+                throw "Unexpected image inspection for $scenario."
             }
         }
         Write-Host "PASS Docker release container $scenario"

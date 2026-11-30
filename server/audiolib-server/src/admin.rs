@@ -411,6 +411,18 @@ struct RuntimeStatus {
 }
 
 async fn runtime(State(service): State<Service>) -> Result<Json<RuntimeStatus>, ApiError> {
+    // The counters are in memory, but their owners also hold locks during SQLite
+    // writes and cache flushes. Keep a timed-out poll from queuing another worker.
+    static RUNTIME_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = RUNTIME_SLOT.acquire().await.expect("never closed");
+    run_blocking(move || {
+        let _permit = permit;
+        runtime_status(&service)
+    })
+    .await
+}
+
+fn runtime_status(service: &Service) -> Result<Json<RuntimeStatus>, ApiError> {
     let update = service.updates().status();
     let skip_reason = match update.state.as_str() {
         "disabled" => Some("disabled"),
@@ -901,6 +913,75 @@ async fn cancel_scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn status_probes_yield_the_http_worker_while_database_locks_are_held() {
+        use crate::{AppState, ServerConfig, router_with_request_timeout, wfdb};
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.db");
+        drop(audiolib_db::SqliteProvider::open(&db).unwrap());
+        let config =
+            ServerConfig::from_toml_str("library_db='library.db'\nauth_mode='off'", dir.path())
+                .unwrap();
+        let state = AppState::open(&config, None).unwrap();
+        let app = router_with_request_timeout(state.clone(), Duration::from_millis(250));
+        let (locked, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let holder = tokio::task::spawn_blocking(move || {
+            let cache = state.list_waveforms().wfdb().unwrap();
+            cache.queue(wfdb::Row {
+                file_id: 1,
+                etag: "test".into(),
+                src_mtime: 0,
+                src_size: 0,
+                n: 0,
+                blob: vec![0; wfdb::BLOB_BYTES],
+            });
+            state
+                .tracker()
+                .record_own_write_if(
+                    || {
+                        // retain invokes the predicate while holding the waveform connection.
+                        let locked = std::cell::Cell::new(Some(locked));
+                        cache.retain(|_| {
+                            locked.take().unwrap().send(()).unwrap();
+                            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                            true
+                        });
+                        Ok(())
+                    },
+                    |_| false,
+                    || Ok(0),
+                )
+                .unwrap();
+        });
+        ready.await.unwrap();
+        let get = |path: &'static str| {
+            app.clone().oneshot(
+                Request::get(path)
+                    .header(header::HOST, "localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let (runtime, capabilities) =
+            tokio::join!(get("/admin/api/runtime"), get("/api/v1/capabilities"));
+        release.send(()).unwrap();
+        holder.await.unwrap();
+        assert_eq!(runtime.unwrap().status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(capabilities.unwrap().status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(
+            get("/admin/api/runtime").await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            get("/api/v1/capabilities").await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
 
     #[tokio::test]
     async fn hung_file_system_calls_cannot_pile_up_threads() {
