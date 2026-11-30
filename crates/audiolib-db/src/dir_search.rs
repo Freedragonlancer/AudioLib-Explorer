@@ -849,7 +849,15 @@ pub(crate) struct DirSearch<'a> {
 }
 
 /// One page of directory-aware hits.
-pub(crate) fn search(request: &DirSearch<'_>) -> Result<DirPage> {
+#[cfg(test)]
+fn search(request: &DirSearch<'_>) -> Result<DirPage> {
+    search_with_ranking(request, |_, _| Ok(()))
+}
+
+pub(crate) fn search_with_ranking(
+    request: &DirSearch<'_>,
+    retain: impl FnOnce(String, Vec<i64>) -> Result<()>,
+) -> Result<DirPage> {
     let DirSearch {
         conn,
         cache,
@@ -916,7 +924,21 @@ pub(crate) fn search(request: &DirSearch<'_>) -> Result<DirPage> {
         let after = cursor
             .filter(|item| item.tier == 0)
             .map(|item| (item.score, item.id));
-        produced.extend(tier0(conn, &full_match, after, want, visibility)?);
+        if cursor.is_none() && offset == 0 {
+            let (hits, ranked) = first_main_hits(
+                conn,
+                &full_match,
+                want,
+                visibility,
+                crate::search_cache::MAX_RANKED_IDS,
+            )?;
+            produced.extend(hits);
+            if let Some(ranked) = ranked {
+                retain(full_match.clone(), ranked)?;
+            }
+        } else {
+            produced.extend(tier0(conn, &full_match, after, want, visibility)?);
+        }
     }
     if produced.len() < want {
         let term_match = terms
@@ -965,6 +987,59 @@ pub(crate) fn search(request: &DirSearch<'_>) -> Result<DirPage> {
         has_more,
         observed_count,
     })
+}
+
+/// The first main-tier search already scores all postings. Keep the complete
+/// query-only order for the folder worker, while visibility limits the page only.
+fn first_main_hits(
+    conn: &Connection,
+    query: &str,
+    want: usize,
+    visibility: FileVisibility,
+    rank_limit: usize,
+) -> Result<(Vec<DirHit>, Option<Vec<i64>>)> {
+    let mut stmt = conn
+        .prepare_cached(&format!(
+            "SELECT audio_search.rowid,bm25(audio_search),
+           EXISTS (SELECT 1 FROM audio_files af WHERE af.id=audio_search.rowid AND {})
+         FROM audio_search WHERE audio_search MATCH ?1 ORDER BY 2,1 LIMIT ?2",
+            visibility_sql(visibility)
+        ))
+        .map_err(db_error)?;
+    let mut rows = stmt
+        .query(params![query, rank_limit as i64 + 1])
+        .map_err(db_error)?;
+    let mut hits = Vec::new();
+    let mut ranked = Vec::new();
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let id = row.get(0).map_err(db_error)?;
+        if hits.len() < want && row.get::<_, bool>(2).map_err(db_error)? {
+            hits.push(DirHit {
+                tier: 0,
+                score: row.get(1).map_err(db_error)?,
+                id,
+            });
+        }
+        if ranked.len() == rank_limit {
+            // The extra posting proves the ranking is incomplete. Release the
+            // sorter before fetching any visible hits beyond this exact anchor.
+            let anchor = (row.get(1).map_err(db_error)?, id);
+            drop(rows);
+            drop(ranked);
+            if hits.len() < want {
+                hits.extend(tier0(
+                    conn,
+                    query,
+                    Some(anchor),
+                    want - hits.len(),
+                    visibility,
+                )?);
+            }
+            return Ok((hits, None));
+        }
+        ranked.push(id);
+    }
+    Ok((hits, Some(ranked)))
 }
 
 fn tier0(
@@ -1640,6 +1715,32 @@ mod tests {
     use audiolib_core::SearchRequest;
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[test]
+    fn capped_first_ranking_preserves_visible_hits_past_the_cutoff() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE audio_search USING fts5(filename);
+             CREATE TABLE audio_files(id INTEGER PRIMARY KEY, missing INTEGER);
+             INSERT INTO audio_search(rowid,filename) VALUES
+                (1,'impact'), (2,'impact'), (3,'impact'), (4,'impact'), (5,'impact');
+             INSERT INTO audio_files VALUES (1,1),(2,1),(3,0),(4,0),(5,0);",
+        )
+        .unwrap();
+        // Equal scores force ID to break ties. The visible rows begin after
+        // the sentinel, at the sentinel, or inside the retained prefix.
+        for cap in [1, 2, 3, 5] {
+            for want in [1, 3, 5] {
+                let (hits, ranking) =
+                    first_main_hits(&conn, "impact", want, FileVisibility::Present, cap).unwrap();
+                assert_eq!(
+                    hits.iter().map(|hit| hit.id).collect::<Vec<_>>(),
+                    [3, 4, 5][..want.min(3)]
+                );
+                assert_eq!(ranking, (cap == 5).then(|| vec![1, 2, 3, 4, 5]));
+            }
+        }
+    }
 
     #[test]
     fn normalization_folds_fullwidth_and_keeps_halfwidth() {

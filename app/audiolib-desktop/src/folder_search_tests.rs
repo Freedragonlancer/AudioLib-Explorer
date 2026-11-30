@@ -224,6 +224,8 @@ fn child_search_navigation() {
     let engine = audiolib_audio::AudioEngine::new(PlaybackConfig::default()).unwrap();
     let ui = AppWindow::new().unwrap();
     let mut config = AppConfig::load_in(root.join("preferences")).unwrap();
+    provider.rebuild_directory_search().unwrap();
+    config.search_scope = "all".into();
     // The navigation checks below assert English status messages.
     config.language = "en".into();
     let controller = Controller::new(
@@ -534,13 +536,14 @@ fn directory_cache_key_tracks_filters_and_refresh_but_not_navigation() {
         query: "metal".into(),
         ..Default::default()
     };
-    let cache = FolderFacets {
+    let mut cache = FolderFacets {
         provider: Arc::downgrade(&provider),
         revision: 7,
         database_revision: Some(10),
         query: request.query.clone(),
         scope: request.scope,
         filters: request.filters.clone(),
+        sort: (request.order_by, request.descending),
         folders: Arc::new(Vec::new()),
     };
     assert!(!cache.matches(&request, 7, None, &provider));
@@ -557,7 +560,10 @@ fn directory_cache_key_tracks_filters_and_refresh_but_not_navigation() {
     request.filters.favorites_only = false;
     request.scope = SearchScope::Path;
     assert!(!cache.matches(&request, 7, Some(10), &provider));
-    request.scope = cache.scope;
+    cache.scope = request.scope;
+    assert!(!cache.matches(&request, 7, Some(10), &provider));
+    request.order_by = cache.sort.0;
+    assert!(cache.matches(&request, 7, Some(10), &provider));
     request.query = "wind".into();
     assert!(!cache.matches(&request, 7, Some(10), &provider));
     drop(provider);

@@ -847,6 +847,7 @@ impl crate::SqliteProvider {
             derived_tags: AtomicBool::new(true),
             list_waveform_memory: Default::default(),
             dir_index: Default::default(),
+            scoped_folders: Default::default(),
             _owned_snapshot_directory: None,
         })
     }

@@ -1355,6 +1355,7 @@ export component AppWindow inherits Window {
     // Menu choices put filename before path and disable unavailable path.
     in-out property <int> search-scope-index: 0;
     in property <bool> path-search-available: false;
+    in property <bool> path-index-ready: false;
     callback search-scope-changed();
     in property <bool> search-history-can-back: false;
     in property <bool> search-history-can-forward: false;
@@ -3147,10 +3148,25 @@ export component AppWindow inherits Window {
         Menu { title: root.chinese ? "音效库" : "Library"; enabled: root.menu-ready;
             MenuItem { title: root.chinese ? "音效库管理…" : "Manage sound library…"; enabled: root.menu-ready; shortcut: @keys(Control + D); activated => { root.open-library(0); } }
             Menu { title: root.chinese ? "搜索字段范围" : "Search fields"; enabled: root.menu-ready && !root.task-restoring;
-                MenuItem { title: root.chinese ? "全部" : "All"; enabled: root.menu-ready && !root.task-restoring; checkable: true; checked: root.search-scope-index == 0; activated => { if root.search-scope-index != 0 { root.search-scope-index = 0; root.search-scope-changed(); } } }
-                MenuItem { title: root.chinese ? "主字段" : "Main fields"; enabled: root.menu-ready && !root.task-restoring; checkable: true; checked: root.search-scope-index == 1; activated => { if root.search-scope-index != 1 { root.search-scope-index = 1; root.search-scope-changed(); } } }
-                MenuItem { title: root.chinese ? "仅文件名" : "Filename"; enabled: root.menu-ready && !root.task-restoring; checkable: true; checked: root.search-scope-index == 3; activated => { if root.search-scope-index != 3 { root.search-scope-index = 3; root.search-scope-changed(); } } }
-                MenuItem { title: root.chinese ? "仅路径" : "Path"; enabled: root.menu-ready && !root.task-restoring && root.path-search-available; checkable: true; checked: root.search-scope-index == 2; activated => { if root.search-scope-index != 2 { root.search-scope-index = 2; root.search-scope-changed(); } } }
+                // Slint toggles checkable items before activation. Derive each radio
+                // marker from the active task's scope so native and fallback menus agree.
+                for choice in [
+                    { scope: 0, label: root.path-index-ready
+                        ? (root.chinese ? "全部（主字段和目录路径）" : "All (main fields and folder path)")
+                        : (root.chinese ? "全部（当前仅主字段）" : "All (currently main fields only)") },
+                    { scope: 1, label: root.chinese ? "主字段（文件名、标签、备注、描述、场景、镜次）" : "Main fields (filename, tags, notes, description, scene, take)" },
+                    { scope: 3, label: root.chinese ? "仅文件名" : "Filename only" },
+                    { scope: 2, label: root.chinese ? "仅目录路径" : "Folder path only" },
+                ]: MenuItem {
+                    title: (root.search-scope-index == choice.scope ? "●  " : "○  ") + choice.label;
+                    enabled: root.menu-ready && !root.task-restoring && (choice.scope != 2 || root.path-search-available);
+                    activated => {
+                        if root.search-scope-index != choice.scope {
+                            root.search-scope-index = choice.scope;
+                            root.search-scope-changed();
+                        }
+                    }
+                }
             }
             MenuItem { title: root.chinese ? "导入厂商资料…" : "Import vendor metadata…"; enabled: root.menu-ready && root.vendor-import-available; activated => { root.vendor-import-requested(); } }
             MenuItem { title: root.chinese ? "查看缺失文件 / 修复引用" : "Missing files / repair references"; enabled: root.menu-ready; activated => { root.show-missing-files(); } }
