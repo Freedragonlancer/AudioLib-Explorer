@@ -522,6 +522,19 @@ fn sparse_ids_null_fields_and_missing_rows_keep_fast_all_generic_and_facets_cons
         });
     for selection in [&fast, &generic, &sorted] {
         let folders = provider.search_folders(selection).unwrap();
+        let revision = provider.search_revision().unwrap().unwrap();
+        assert_eq!(
+            provider.completed_search_total(selection, revision),
+            Some(expected.len() as u64),
+            "the global total includes unassigned matches"
+        );
+        let mut scoped = selection.clone();
+        scoped.folder_id = Some(3);
+        assert_eq!(provider.completed_search_total(&scoped, revision), None);
+        assert_eq!(
+            provider.completed_search_total(selection, revision.wrapping_add(1)),
+            None
+        );
         for (id, count) in &expected_folders {
             assert_eq!(
                 folders.iter().find(|f| f.id == *id).unwrap().file_count,
@@ -636,4 +649,24 @@ fn generic_scoped_duration_pages_keep_null_order_ties_and_cursor_position_in_bot
             assert!(exhausted.next_cursor.is_none());
         }
     }
+}
+
+#[test]
+fn global_main_cursor_uses_completed_folder_order_through_mixed_tail() {
+    let (_temp, provider) = fixture();
+    let mut query = request(SearchScope::All, "corridor shutter");
+    let expected = ids(&provider, &query);
+    query.limit = 1;
+    let mut page = provider.search(&query).unwrap();
+    let mut actual = vec![page.results[0].id];
+    provider.search_folders(&query).unwrap();
+    while let Some(cursor) = page.next_cursor {
+        query.cursor = Some(cursor);
+        // A cursor owns the next position even with an unrelated offset.
+        query.offset = 999;
+        page = provider.search(&query).unwrap();
+        assert!(page.cache_hit);
+        actual.extend(page.results.iter().map(|file| file.id));
+    }
+    assert_eq!(actual, expected);
 }

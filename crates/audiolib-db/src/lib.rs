@@ -300,6 +300,7 @@ pub struct SqliteProvider {
     /// Session state of local list Waveforms (computed file versions, decode failures).
     list_waveform_memory: list_waveforms::ListWaveformMemory,
     dir_index: dir_search::DirIndexCache,
+    pending_main: Mutex<Option<scoped_search::PendingMain>>,
     scoped_folders: Mutex<Option<Arc<scoped_search::FolderIndex>>>,
     // Declared last so every SQLite connection closes before the owned directory is removed.
     _owned_snapshot_directory: Option<tempfile::TempDir>,
@@ -749,6 +750,7 @@ impl SqliteProvider {
             derived_tags: AtomicBool::new(derived),
             list_waveform_memory: Default::default(),
             dir_index: Default::default(),
+            pending_main: Default::default(),
             scoped_folders: Default::default(),
             _owned_snapshot_directory: None,
         })
@@ -1086,6 +1088,7 @@ impl SqliteProvider {
             derived_tags: AtomicBool::new(derived),
             list_waveform_memory: Default::default(),
             dir_index: Default::default(),
+            pending_main: Default::default(),
             scoped_folders: Default::default(),
             _owned_snapshot_directory: owned_directory,
         })
@@ -2363,7 +2366,7 @@ impl SqliteProvider {
         }
         let start = Instant::now();
         let before = self.observe_search_revision()?;
-        let mut conn = self.search_reader(cancel)?;
+        let mut conn = self.search_reader(cancel.clone())?;
         let tx = conn.transaction().map_err(db_error)?;
         tx.query_row("SELECT COUNT(*) FROM library_meta", [], |row| {
             row.get::<_, i64>(0)
@@ -2376,6 +2379,13 @@ impl SqliteProvider {
             ));
         }
         let cursor = scoped_search::native_cursor(self, request, revision)?;
+        if let Some(anchor) = &cursor
+            && let Some(page) = scoped_search::indexed_native_continuation(
+                self, &tx, request, revision, anchor, start,
+            )?
+        {
+            return Ok(page);
+        }
         let position = cursor
             .as_ref()
             .map_or(request.offset as u64, |(_, position)| *position);
@@ -2391,14 +2401,29 @@ impl SqliteProvider {
                 offset: request.offset,
                 limit: request.limit,
             },
-            |query, mut ids| {
+            |query| {
+                search_rank_parallel::collect(
+                    self,
+                    &tx,
+                    query.to_owned(),
+                    search_rank_parallel::Snapshot {
+                        revision,
+                        cache_eligible: true,
+                        cancel: cancel.as_ref(),
+                    },
+                )
+            },
+            |query, scores| {
                 if self.observe_search_revision()? == revision {
-                    let key = self.cache_revision(&tx, revision)?;
-                    ids.shrink_to_fit();
-                    self.ranking_cache
+                    *self
+                        .pending_main
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(key, query, Arc::new(ids));
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(scoped_search::PendingMain {
+                            revision,
+                            query,
+                            scores,
+                        });
                 }
                 Ok(())
             },
@@ -3067,6 +3092,9 @@ impl DataProvider for SqliteProvider {
             return Err(Error::Cancelled);
         }
         result
+    }
+    fn completed_search_total(&self, request: &SearchRequest, revision: u64) -> Option<u64> {
+        scoped_search::completed_total(self, request, revision)
     }
     fn search_folders(&self, request: &SearchRequest) -> Result<Vec<Folder>> {
         self.search_folders_impl(request, None)

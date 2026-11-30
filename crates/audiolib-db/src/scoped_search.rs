@@ -1,7 +1,7 @@
 // crates/audiolib-db/src/scoped_search.rs
 //! Filtered directory search and facets share one parameterized membership recipe.
 mod folder_index;
-pub(super) use folder_index::FolderIndex;
+pub(super) use folder_index::{FolderIndex, PendingMain, completed_total};
 
 use crate::*;
 use rusqlite::types::Value;
@@ -35,25 +35,8 @@ pub(crate) fn predicate(
         )));
     }
     for term in terms {
-        let path = search_text::compile_query_columns(
-            tokenizer,
-            &dir_search::t3_norm(&term),
-            "{path_tokens}",
-            "{path_tokens_tokenized}",
-        )?;
-        values.push(Value::Text(path));
-        let parameter = values.len();
-        let directories = format!(
-            "af.folder_id IN (
-               WITH matched(dir_id) AS MATERIALIZED (
-                 SELECT DISTINCT descendant_id FROM folder_closure
-                 WHERE ancestor_id IN (SELECT rowid FROM audio_dir_search WHERE audio_dir_search MATCH ?{parameter})
-               )
-               SELECT dir_id FROM matched WHERE
-                 (SELECT COALESCE(SUM(n),0) FROM audio_dir_runs WHERE dir_id IN matched)*2
-                 <= (SELECT COUNT(*) FROM audio_files)
-             )"
-        );
+        let dirs = term_directories(tokenizer, &term, values)?;
+        let directories = format!("af.folder_id IN ({dirs})");
         if scope == SearchScope::Path {
             conditions.push(directories);
         } else {
@@ -68,6 +51,26 @@ pub(crate) fn predicate(
         return Err(Error::Validation("Search requires a word or number".into()));
     }
     Ok(format!("({})", conditions.join(" AND ")))
+}
+
+/// Effective descendants of one directory term, including the half-library guard.
+fn term_directories(tokenizer: &Jieba, term: &str, values: &mut Vec<Value>) -> Result<String> {
+    values.push(Value::Text(search_text::compile_query_columns(
+        tokenizer,
+        &dir_search::t3_norm(term),
+        "{path_tokens}",
+        "{path_tokens_tokenized}",
+    )?));
+    let parameter = values.len();
+    Ok(format!(
+        "WITH matched(dir_id) AS MATERIALIZED (
+            SELECT DISTINCT descendant_id FROM folder_closure
+            WHERE ancestor_id IN (SELECT rowid FROM audio_dir_search WHERE audio_dir_search MATCH ?{parameter})
+         )
+         SELECT dir_id FROM matched WHERE
+           (SELECT COALESCE(SUM(n),0) FROM audio_dir_runs WHERE dir_id IN matched)*2
+           <= (SELECT COUNT(*) FROM audio_files)"
+    ))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -230,6 +233,69 @@ fn main_scores(
     }
 }
 
+/// Reuse the main tier directly. Every additional match must belong to at
+/// least one term's directory set, even when different terms match different fields.
+fn ranked_folder_matches(
+    provider: &SqliteProvider,
+    tx: &Connection,
+    request: &SearchRequest,
+    ranked: Option<&[i64]>,
+) -> Result<(String, Vec<Value>)> {
+    let mut filter = request.clone();
+    filter.query.clear();
+    let SearchSql {
+        conditions,
+        mut values,
+        ..
+    } = search_sql(
+        tx,
+        &provider.tokenizer,
+        &filter,
+        false,
+        provider.derived_tags.load(Ordering::Acquire),
+    )?;
+    let conditions = number_conditions(conditions, values.len())?.join(" AND ");
+    let main = main_scores(&mut values, provider, request, ranked)?;
+    let terms = search_text::query_terms(&provider.tokenizer, &request.query);
+    let mut ctes = vec![format!("full AS MATERIALIZED ({main})")];
+    let mut candidates = Vec::new();
+    let mut path = Vec::new();
+    let mut matched = Vec::new();
+    for (i, term) in terms.iter().enumerate() {
+        let dirs = term_directories(&provider.tokenizer, term, &mut values)?;
+        ctes.push(format!("d{i}(id) AS MATERIALIZED ({dirs})"));
+        candidates.push(format!("SELECT id FROM d{i}"));
+        if terms.len() > 1 {
+            let directory = format!("af.folder_id IN d{i}");
+            values.push(Value::Text(compile_query(&provider.tokenizer, term)?));
+            matched.push(format!("({directory} OR af.id IN (SELECT rowid FROM audio_search WHERE audio_search MATCH ?{}))", values.len()));
+            path.push(directory);
+        }
+    }
+    let (tier, extra) = if path.is_empty() {
+        ("2".to_owned(), String::new())
+    } else {
+        (
+            format!("CASE WHEN {} THEN 2 ELSE 1 END", path.join(" AND ")),
+            format!(" AND {}", matched.join(" AND ")),
+        )
+    };
+    Ok((
+        format!(
+            "WITH {}, matching AS (
+           SELECT af.id,af.folder_id,0 AS tier,full.score AS sort_value
+           FROM full CROSS JOIN audio_files af ON af.id=full.id WHERE {conditions}
+           UNION ALL
+           SELECT af.id,af.folder_id,{tier},0.0 FROM audio_files af
+           WHERE af.folder_id IN ({}) AND af.id NOT IN (SELECT id FROM full) AND {conditions}{extra}
+         )",
+            ctes.join(","),
+            candidates.join(" UNION ")
+        ),
+        values,
+    ))
+}
+
 fn matching_sql(
     provider: &SqliteProvider,
     tx: &Connection,
@@ -237,48 +303,12 @@ fn matching_sql(
     include_folder: bool,
     ranked: Option<&[i64]>,
 ) -> Result<(String, Vec<Value>)> {
-    // A single term cannot have mixed matches. Score the main postings once
-    // and append only disjoint directory hits, before applying ordinary filters.
-    if ranked.is_some()
+    if !include_folder
         && request.scope == SearchScope::All
         && request.order_by == SortOrder::Relevance
-        && search_text::query_terms(&provider.tokenizer, &request.query).len() == 1
+        && dir_search::ready(tx)?
     {
-        let mut filter = request.clone();
-        filter.query.clear();
-        let SearchSql {
-            conditions,
-            mut values,
-            ..
-        } = search_sql(
-            tx,
-            &provider.tokenizer,
-            &filter,
-            include_folder,
-            provider.derived_tags.load(Ordering::Acquire),
-        )?;
-        let conditions = number_conditions(conditions, values.len())?.join(" AND ");
-        let main = main_scores(&mut values, provider, request, ranked)?;
-        let path = predicate(
-            tx,
-            &provider.tokenizer,
-            &request.query,
-            SearchScope::Path,
-            &mut values,
-        )?;
-        return Ok((
-            format!(
-                "WITH full AS MATERIALIZED ({main}),
-             matching AS (
-               SELECT af.id,af.folder_id,0 AS tier,full.score AS sort_value
-               FROM full CROSS JOIN audio_files af ON af.id=full.id WHERE {conditions}
-               UNION ALL
-               SELECT af.id,af.folder_id,2,0.0 FROM audio_files af
-               WHERE {path} AND af.id NOT IN (SELECT id FROM full) AND {conditions}
-             )"
-            ),
-            values,
-        ));
+        return ranked_folder_matches(provider, tx, request, ranked);
     }
     let SearchSql {
         from,
@@ -348,6 +378,79 @@ fn sort_key(request: &SearchRequest) -> (&'static str, &'static str) {
     (key, direction)
 }
 
+struct IndexedRows<'a> {
+    ids: &'a [i64],
+    count: usize,
+    has_more: bool,
+}
+
+/// An indexed global slice keeps rows in canonical order, including matches
+/// without a folder. The next v2 cursor also works if the index is evicted.
+fn indexed_page(
+    provider: &SqliteProvider,
+    tx: &Connection,
+    request: &SearchRequest,
+    revision: u64,
+    rows: IndexedRows<'_>,
+    start: Instant,
+) -> Result<SearchPage> {
+    let results = hydrate_ranked_ids(tx, rows.ids)?;
+    Ok(SearchPage {
+        next_cursor: encode_committed_first_page_cursor(
+            provider,
+            request,
+            revision,
+            rows.ids.last().copied(),
+            rows.has_more,
+        )?,
+        total_count_exact: true,
+        total_count: rows.count as u64,
+        returned_count: results.len(),
+        results,
+        query: request.query.clone(),
+        execution_time_ms: start.elapsed().as_secs_f64() * 1000.0,
+        cache_hit: true,
+    })
+}
+
+/// Cross from a native main/mixed/path cursor into the completed index without
+/// re-scoring FTS. A native cursor reports only its observed suffix on this call.
+pub(super) fn indexed_native_continuation(
+    provider: &SqliteProvider,
+    tx: &Connection,
+    request: &SearchRequest,
+    revision: u64,
+    cursor: &(String, u64),
+    start: Instant,
+) -> Result<Option<SearchPage>> {
+    let Some(index) = folder_index::membership(provider, request, revision) else {
+        return Ok(None);
+    };
+    let id = dir_search::continuation_id(&cursor.0)?;
+    let Ok(offset) = usize::try_from(cursor.1) else {
+        return Ok(None);
+    };
+    if offset == 0 || index.ids.get(offset - 1) != Some(&id) {
+        return Ok(None);
+    }
+    let end = offset.saturating_add(request.limit).min(index.ids.len());
+    let more = end < index.ids.len();
+    let mut page = indexed_page(
+        provider,
+        tx,
+        request,
+        revision,
+        IndexedRows {
+            ids: &index.ids[offset..end],
+            count: end - offset + usize::from(more),
+            has_more: more,
+        },
+        start,
+    )?;
+    page.total_count_exact = !more;
+    Ok(Some(page))
+}
+
 pub(crate) fn page(
     provider: &SqliteProvider,
     request: &SearchRequest,
@@ -367,36 +470,49 @@ pub(crate) fn page(
             "CURSOR_STALE: library changed while opening search".into(),
         ));
     }
-    if let Some(folder_id) = request.folder_id
-        && let Some(index) = folder_index::lookup(provider, request, revision)
-    {
+    if let Some(index) = folder_index::membership(provider, request, revision) {
         let identity = fingerprint(provider, request)?;
-        let cursor = filter_cursor(request, revision, &identity)?;
-        let (ids, total, more) = index.page_ids(
-            &tx,
-            folder_id,
-            request,
-            cursor.map(|c| c.id),
-            cancel.as_deref(),
-        )?;
-        let results = hydrate_ranked_ids(&tx, &ids)?;
-        let next_cursor = encode_committed_first_page_cursor(
+        let cursor = filter_cursor(request, revision, &identity)?.map(|c| c.id);
+        if let Some(folder_id) = request.folder_id {
+            let (ids, total, more) =
+                index.page_ids(&tx, folder_id, request, cursor, cancel.as_deref())?;
+            return indexed_page(
+                provider,
+                &tx,
+                request,
+                revision,
+                IndexedRows {
+                    ids: &ids,
+                    count: total,
+                    has_more: more,
+                },
+                start,
+            );
+        }
+        let total = index.ids.len();
+        let mut offset = request.offset.min(total);
+        if let Some(id) = cursor
+            && (offset == 0 || index.ids[offset - 1] != id)
+        {
+            offset = index
+                .ids
+                .iter()
+                .position(|&item| item == id)
+                .map_or(total, |pos| pos + 1);
+        }
+        let end = offset.saturating_add(request.limit).min(total);
+        return indexed_page(
             provider,
+            &tx,
             request,
             revision,
-            ids.last().copied(),
-            more,
-        )?;
-        return Ok(SearchPage {
-            total_count_exact: true,
-            returned_count: results.len(),
-            results,
-            total_count: total as u64,
-            query: request.query.clone(),
-            execution_time_ms: start.elapsed().as_secs_f64() * 1000.0,
-            cache_hit: true,
-            next_cursor,
-        });
+            IndexedRows {
+                ids: &index.ids[offset..end],
+                count: total,
+                has_more: end < total,
+            },
+            start,
+        );
     }
     page_in_snapshot(provider, &tx, request, revision, start)
 }

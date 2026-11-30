@@ -6,11 +6,22 @@ use std::{
     collections::{BinaryHeap, HashMap},
 };
 
+/// One bounded handoff from a foreground main tier to the folder worker.
+pub(crate) struct PendingMain {
+    pub revision: u64,
+    pub query: String,
+    pub scores: dir_search::MainScores,
+}
+
 pub(crate) struct FolderIndex {
     revision: u64,
     request: SearchRequest,
+    total: u64,
+    // Over-budget matches retain the count but fall back to SQL for pages.
+    complete_membership: bool,
     // Each direct folder's hits are already in canonical global order.
-    by_folder: HashMap<i64, Vec<(usize, i64)>>,
+    by_folder: HashMap<i64, Vec<usize>>,
+    pub(super) ids: Vec<i64>,
 }
 
 pub(super) fn lookup(
@@ -32,6 +43,25 @@ pub(super) fn lookup(
                 && index.request.descending == request.descending
         })
         .cloned()
+}
+
+pub(crate) fn completed_total(
+    provider: &SqliteProvider,
+    request: &SearchRequest,
+    revision: u64,
+) -> Option<u64> {
+    if request.folder_id.is_some() {
+        return None;
+    }
+    lookup(provider, request, revision).map(|index| index.total)
+}
+
+pub(super) fn membership(
+    provider: &SqliteProvider,
+    request: &SearchRequest,
+    revision: u64,
+) -> Option<Arc<FolderIndex>> {
+    lookup(provider, request, revision).filter(|index| index.complete_membership)
 }
 
 fn check_cancel(cancel: Option<&AtomicBool>) -> Result<()> {
@@ -82,7 +112,7 @@ impl FolderIndex {
         let mut heads: BinaryHeap<_> = lists
             .iter()
             .enumerate()
-            .map(|(i, list)| Reverse((list[0].0, i)))
+            .map(|(i, list)| Reverse((list[0], i)))
             .collect();
         let mut visited = 0usize;
         while let Some(Reverse((_, i))) = heads.pop() {
@@ -90,21 +120,22 @@ impl FolderIndex {
                 check_cancel(cancel)?;
             }
             visited += 1;
-            let ((_, id), rest) = lists[i].split_first().expect("queued nonempty folder");
+            let (&rank, rest) = lists[i].split_first().expect("queued nonempty folder");
+            let id = self.ids[rank];
             if let Some(anchor) = after {
-                if *id == anchor {
+                if id == anchor {
                     after = None;
                 }
             } else if skip > 0 {
                 skip -= 1;
             } else {
-                page.push(*id);
+                page.push(id);
                 if page.len() == request.limit {
                     return Ok((page, total, visited < total));
                 }
             }
             lists[i] = rest;
-            if let Some((rank, _)) = rest.first() {
+            if let Some(rank) = rest.first() {
                 heads.push(Reverse((*rank, i)));
             }
         }
@@ -127,7 +158,7 @@ pub(super) fn folders(
     let revision = provider.observe_search_revision()?;
     let stable = before == revision;
     let cached = stable
-        .then(|| lookup(provider, request, revision))
+        .then(|| membership(provider, request, revision))
         .flatten();
     let mut counts = FolderCounter::default();
     let mut candidate = None;
@@ -144,11 +175,32 @@ pub(super) fn folders(
         {
             let query = compile_query(&provider.tokenizer, &request.query)?;
             let key = provider.cache_revision(&tx, revision)?;
-            provider
+            let pending = provider
+                .pending_main
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take_if(|p| p.revision == revision && p.query == query);
+            let cached = provider
                 .ranking_cache
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .peek(key, &query)
+                .peek(&key, &query);
+            if let Some(cached) = cached {
+                Some(cached)
+            } else if let Some(p) = pending {
+                let ids = Arc::new(p.scores.ranked_ids());
+                check_cancel(cancel.as_deref())?;
+                if provider.observe_search_revision()? == revision {
+                    provider
+                        .ranking_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(key, query, ids.clone());
+                }
+                Some(ids)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -162,35 +214,40 @@ pub(super) fn folders(
         let (key, direction) = sort_key(request);
         let mut stmt = tx
             .prepare(&format!(
-                "{common} SELECT r.id,r.folder_id FROM matching r WHERE r.folder_id IS NOT NULL
+                "{common} SELECT r.id,r.folder_id FROM matching r
              ORDER BY r.tier,{key} {direction},r.id"
             ))
             .map_err(db_error)?;
         let mut rows = stmt.query(params_from_iter(&values)).map_err(db_error)?;
         let mut by_folder = stable.then(HashMap::<i64, Vec<_>>::new);
+        let mut ids = Vec::new();
         let mut rank = 0usize;
         while let Some(row) = rows.next().map_err(db_error)? {
             if rank.is_multiple_of(1024) {
                 check_cancel(cancel.as_deref())?;
             }
-            let folder = row.get(1).map_err(db_error)?;
-            counts.push(Some(folder));
+            let folder: Option<i64> = row.get(1).map_err(db_error)?;
+            counts.push(folder);
             if rank == search_cache::MAX_RANKED_IDS {
                 by_folder = None;
+                ids = Vec::new();
             }
             if let Some(lists) = &mut by_folder {
-                lists
-                    .entry(folder)
-                    .or_default()
-                    .push((rank, row.get(0).map_err(db_error)?));
+                ids.push(row.get(0).map_err(db_error)?);
+                if let Some(folder) = folder {
+                    lists.entry(folder).or_default().push(rank);
+                }
             }
             rank += 1;
         }
-        candidate = by_folder.map(|by_folder| {
+        candidate = stable.then(|| {
             Arc::new(FolderIndex {
                 revision,
                 request: request.clone(),
-                by_folder,
+                total: rank as u64,
+                ids,
+                complete_membership: by_folder.is_some(),
+                by_folder: by_folder.unwrap_or_default(),
             })
         });
         counts.into_counts()
