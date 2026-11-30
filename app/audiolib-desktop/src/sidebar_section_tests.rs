@@ -252,6 +252,87 @@ fn selected_library_row_stays_clear_of_the_hovered_scrollbar() {
 }
 
 #[test]
+fn selected_folder_row_stays_clear_of_the_hovered_scrollbar() {
+    use audiolib_core::config::{DEFAULT_2_THEME, STUDIO_THEME};
+
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    for (theme, list_id) in [
+        (DEFAULT_2_THEME, "AppWindow::folder-list"),
+        (STUDIO_THEME, "AppWindow::studio-folder-list"),
+    ] {
+        for scale in [1.0, 2.0] {
+            let ui = window(true, 1080.0 * scale, 700.0 * scale, scale);
+            crate::theme::apply_theme(&ui, theme);
+            ui.set_libraries_section_expanded(false);
+            ui.set_folders(ModelRc::new(VecModel::from(
+                (0..48)
+                    .map(|index| {
+                        let name = if index == 1 {
+                            "1_Pro Sound Effect".to_owned()
+                        } else {
+                            format!("Fixture folder {index}")
+                        };
+                        FolderRow {
+                            path: format!("C:/Fixture/{name}").into(),
+                            name: name.into(),
+                            count: if index == 1 { "2513" } else { "120" }.into(),
+                            has_children: index == 1,
+                            ..Default::default()
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            )));
+            let weak = ui.as_weak();
+            ui.on_folder_requested(move |index| weak.unwrap().set_selected_folder(index));
+            // The Studio layout restores its scroll position across two timer turns.
+            for _ in 0..3 {
+                i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+            }
+
+            click(&ui, &labelled(&ui, "2513"));
+            assert_eq!(ui.get_selected_folder(), 1);
+            let selected = labelled(&ui, "文件夹：1_Pro Sound Effect");
+            let list = ElementHandle::find_by_element_id(&ui, list_id)
+                .next()
+                .expect("folder list");
+            let track = list
+                .query_descendants()
+                .match_id("ScrollView::vertical-bar")
+                .find_first()
+                .expect("overflowing folder list scrollbar");
+            let position = slint::LogicalPosition::new(midpoint(&track).x, midpoint(&selected).y);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+
+            near(selected.absolute_position().x, list.absolute_position().x);
+            assert!(
+                selected.absolute_position().x + selected.size().width
+                    < track.absolute_position().x,
+                "{theme} at {scale}×: selected folder overlaps the hovered scrollbar"
+            );
+            save_sidebar_snapshot(&ui, &format!("folder-scrollbar-{theme}-x{scale}.png"));
+
+            let before = ui.get_task_folder_scroll_y();
+            pointer(&ui, position, true);
+            move_vertical(&ui, position, 20.0 * scale);
+            pointer(&ui, offset(position, 20.0 * scale), false);
+            assert!(
+                ui.get_task_folder_scroll_y() < before,
+                "{theme} at {scale}×: scrollbar drag must scroll the folder list"
+            );
+            assert_eq!(ui.get_selected_folder(), 1);
+            ui.hide().unwrap();
+        }
+    }
+}
+
+#[test]
 fn software_rendered_chevrons_follow_each_section_disclosure_state() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: true,

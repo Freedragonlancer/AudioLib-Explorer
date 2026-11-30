@@ -2671,6 +2671,7 @@ export component AppWindow inherits Window {
     in-out property <length> sidebar-preferred-width: round(198 * Theme.ui-scale) * 1px;
     // Fluent overlays a 14 logical-pixel scrollbar on the viewport, including its hover target.
     private property <length> vertical-scrollbar-inset: 14px + 4px * Theme.ui-scale;
+    private property <length> folder-row-right-padding: 4px * Theme.ui-scale;
     in-out property <length> inspector-preferred-width: round(320 * Theme.ui-scale) * 1px;
     // The saved ratio survives collapsing a section and temporary window constraints.
     in-out property <bool> folders-section-expanded: true;
@@ -3525,14 +3526,15 @@ main-scroll := ScrollView {
                                 reject
                             }
                         folder-list := ListView { viewport-width: self.visible-width; accessible-role: list; accessible-label: root.chinese ? "音效文件夹" : "Sound folders";
-                            for folder[index] in root.folders: Rectangle { height: 34px * Theme.ui-scale; border-radius: 4px * Theme.ui-scale; accessible-role: list-item; accessible-label: (root.chinese ? "文件夹：" : "Folder: ") + folder.name;
+                            for folder[index] in root.folders: Rectangle {
+                                x: 0px; width: max(0px, folder-list.visible-width - root.vertical-scrollbar-inset);
+                                height: 34px * Theme.ui-scale; border-radius: 4px * Theme.ui-scale; accessible-role: list-item; accessible-label: (root.chinese ? "文件夹：" : "Folder: ") + folder.name;
                                 border-width: folder-focus.has-focus && root.selected-folder == index ? 1px : 0px; border-color: Theme.accent;
-                                // Fluent overlays a fixed 14px scrollbar (not affected by Theme.ui-scale); the 18px * ui-scale padding reserves its track plus a gap and never shrinks below that at scale >= 1.0.
                                 background: Theme.interactive-fill(root.selected-folder == index, folder-hit.has-hover || disclosure-hit.has-hover, folder-hit.pressed || disclosure-hit.pressed, transparent);
                                 if Theme.classic-v2 && root.selected-folder == index: Rectangle { x: 0px; y: 4px * Theme.ui-scale; width: 3px * Theme.ui-scale; height: parent.height - 8px * Theme.ui-scale; border-radius: 1.5px * Theme.ui-scale; background: Theme.accent; accessible-role: none; }
-                                HorizontalLayout { spacing: 4px * Theme.ui-scale; padding-right: 18px * Theme.ui-scale;
+                                HorizontalLayout { spacing: 4px * Theme.ui-scale; padding-right: root.folder-row-right-padding;
                                     // Keep a readable name and count even in a narrow, deep folder tree.
-                                    folder-indent := Rectangle { width: clamp(folder.depth * 10px * Theme.ui-scale, 0px, max(0px, parent.width - max(28px * Theme.ui-scale, folder-count.preferred-width) - 18px * Theme.ui-scale - 17px * Theme.ui-scale - 12px * Theme.ui-scale - 40px * Theme.ui-scale)); }
+                                    folder-indent := Rectangle { width: clamp(folder.depth * 10px * Theme.ui-scale, 0px, max(0px, parent.width - max(28px * Theme.ui-scale, folder-count.preferred-width) - root.folder-row-right-padding - 17px * Theme.ui-scale - 12px * Theme.ui-scale - 40px * Theme.ui-scale)); }
                                     Rectangle { width: 17px * Theme.ui-scale;
                                         Image { width: 15px * Theme.ui-scale; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                             source: folder.has-children ? (folder.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg")) : @image-url("icons/folder.svg");
@@ -3543,7 +3545,7 @@ main-scroll := ScrollView {
                                     Text { horizontal-stretch: 1; min-width: 0px; text: folder.name; color: Theme.text(1, root.selected-folder == index ? 5 : folder-hit.has-hover ? 4 : 0, Theme.text(1, 0, Theme.ink)); overflow: elide; vertical-alignment: center; font-size: Theme.font(11); }
                                     folder-count := Label { text-module: 1; min-width: 28px * Theme.ui-scale; horizontal-stretch: 0; text: folder.count; horizontal-alignment: right; }
                                 }
-                                folder-hit := TouchArea { x: folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - 18px * Theme.ui-scale - self.x); mouse-cursor: pointer;
+                                folder-hit := TouchArea { x: folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - root.folder-row-right-padding - self.x); mouse-cursor: pointer;
                                     clicked => { folder-focus.focus(); root.folder-requested(index); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
                                 }
@@ -4388,15 +4390,16 @@ main-scroll := ScrollView {
                                 reject
                             }
                         studio-folder-list := ListView { viewport-width: self.visible-width; accessible-role: list; accessible-label: root.chinese ? "音效文件夹" : "Sound folders";
-                            for folder[index] in root.folders: Rectangle { height: 34px * Theme.ui-scale; border-radius: 4px * Theme.ui-scale; accessible-role: list-item; accessible-label: (root.chinese ? "文件夹：" : "Folder: ") + folder.name;
+                            for folder[index] in root.folders: Rectangle {
+                                x: 0px; width: max(0px, studio-folder-list.visible-width - root.vertical-scrollbar-inset);
+                                height: 34px * Theme.ui-scale; border-radius: 4px * Theme.ui-scale; accessible-role: list-item; accessible-label: (root.chinese ? "文件夹：" : "Folder: ") + folder.name;
                                 border-width: studio-folder-focus.has-focus && root.selected-folder == index ? 1px : 0px; border-color: Theme.accent;
-                                // Fluent overlays a fixed 14px scrollbar (not affected by Theme.ui-scale); the 18px * ui-scale padding reserves its track plus a gap and never shrinks below that at scale >= 1.0.
                                 background: root.selected-folder == index ? Theme.selected : (studio-folder-hit.has-hover ? Theme.raised : transparent);
                                 if root.selected-folder == index: Rectangle { x: 0px; width: 2px * Theme.ui-scale; background: Theme.accent; }
                                 Tooltip { text: @markdown("\{folder.path}"); }
-                                HorizontalLayout { spacing: 4px * Theme.ui-scale; padding-right: 18px * Theme.ui-scale;
+                                HorizontalLayout { spacing: 4px * Theme.ui-scale; padding-right: root.folder-row-right-padding;
                                     // Keep a readable name and count even in a narrow, deep folder tree.
-                                    studio-folder-indent := Rectangle { width: clamp(folder.depth * 10px * Theme.ui-scale, 0px, max(0px, parent.width - max(28px * Theme.ui-scale, studio-folder-count.preferred-width) - 18px * Theme.ui-scale - 17px * Theme.ui-scale - 30px * Theme.ui-scale - 40px * Theme.ui-scale)); }
+                                    studio-folder-indent := Rectangle { width: clamp(folder.depth * 10px * Theme.ui-scale, 0px, max(0px, parent.width - max(28px * Theme.ui-scale, studio-folder-count.preferred-width) - root.folder-row-right-padding - 17px * Theme.ui-scale - 30px * Theme.ui-scale - 40px * Theme.ui-scale)); }
                                     Rectangle { width: 17px * Theme.ui-scale;
                                         Image { visible: folder.has-children; source: folder.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg"); colorize: Theme.dim; x: 5px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 7px * Theme.ui-scale; height: 7px * Theme.ui-scale; image-fit: contain; accessible-role: none; }
                                         TouchArea { mouse-cursor: pointer; clicked => { studio-folder-focus.focus(); root.folder-toggle-requested(index); } }
@@ -4405,7 +4408,7 @@ main-scroll := ScrollView {
                                     Text { horizontal-stretch: 1; min-width: 0px; text: folder.name; color: Theme.text(1, root.selected-folder == index ? 5 : studio-folder-hit.has-hover ? 4 : 0, Theme.text(1, 0, Theme.ink)); overflow: elide; vertical-alignment: center; font-size: Theme.font(11); }
                                     studio-folder-count := Label { text-module: 1; min-width: 28px * Theme.ui-scale; horizontal-stretch: 0; text: folder.count; horizontal-alignment: right; }
                                 }
-                                studio-folder-hit := TouchArea { x: studio-folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - 18px * Theme.ui-scale - self.x); mouse-cursor: pointer;
+                                studio-folder-hit := TouchArea { x: studio-folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - root.folder-row-right-padding - self.x); mouse-cursor: pointer;
                                     clicked => { studio-folder-focus.focus(); root.folder-requested(index); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
                                 }
