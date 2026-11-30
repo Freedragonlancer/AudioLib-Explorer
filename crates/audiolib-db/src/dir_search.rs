@@ -949,9 +949,8 @@ pub(crate) fn search_with_ranking(
                 set.clear();
             }
         }
-        // A term with no directory hit can still be satisfied by the main index. One
-        // posting is enough to prove that. Zero postings means every tier is empty,
-        // so the full main AND and the nopath scan never start.
+        // A term absent from both indexes makes every tier empty. A single
+        // main posting is enough to decide whether directory expansion can help.
         for (index_term, term) in terms.iter().enumerate() {
             if !sets[index_term].is_empty() {
                 continue;
