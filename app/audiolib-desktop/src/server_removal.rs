@@ -272,6 +272,10 @@ impl Controller {
         self.remote_read_only() && !self.remote.lock().unwrap().hidden.folders.is_empty()
     }
 
+    pub(in crate::controller) fn has_hidden_records(&self) -> bool {
+        self.remote_read_only() && !self.remote.lock().unwrap().hidden.is_empty()
+    }
+
     /// Records removed on the server but still counted by the open snapshot.
     pub(crate) fn hidden_record_count(&self) -> u64 {
         if !self.remote_read_only() {

@@ -617,6 +617,7 @@ fn pending_publication(controller: &Controller, ui: &AppWindow) -> u64 {
         pending_folders: None,
         expected_folders: None,
         model_published: false,
+        provisional_page_ms: None,
         retained_status: None,
         result_window: false,
         viewport_anchor: None,
@@ -634,6 +635,15 @@ fn child_facet_publication() {
     assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
     std::fs::create_dir_all(&root).unwrap();
     let provider = Arc::new(SqliteProvider::open(&root.join("library.db")).unwrap());
+    // More than one page, all unassigned: summing directory counts would
+    // incorrectly report zero once the background worker is finished.
+    {
+        let conn = rusqlite::Connection::open(root.join("library.db")).unwrap();
+        audiolib_db::register_library_functions(&conn).unwrap();
+        conn.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<205)
+            INSERT INTO audio_files(id,file_path,filename) SELECT i,'/tiered/'||i||'.wav','tieredneedle.wav' FROM n").unwrap();
+    }
+    provider.rebuild_directory_search().unwrap();
     let engine = audiolib_audio::AudioEngine::new(PlaybackConfig::default()).unwrap();
     let ui = AppWindow::new().unwrap();
     let mut config = AppConfig::load_in(root.join("preferences")).unwrap();
@@ -814,8 +824,19 @@ fn child_facet_publication() {
                             range_folders.borrow().as_ref().unwrap(),
                         ));
                     }
-                    ui.set_status("Preserve subsequent error".into());
+                    ui.set_query("tieredneedle".into());
+                    c.request_search(&ui, true, true);
                     next.set(5);
+                }
+                5 if !ui.get_searching()
+                    && !ui.get_folder_counts_pending()
+                    && ui.get_result_summary().starts_with("1–200 of 205 sounds") =>
+                {
+                    assert_eq!(ui.get_rows().row_count(), 200);
+                    assert!(ui.get_can_next());
+                    assert_eq!(ui.get_page_label(), "1/2");
+                    ui.set_status("Preserve subsequent error".into());
+                    next.set(6);
                     slint::quit_event_loop().unwrap();
                 }
                 _ => {}
@@ -838,7 +859,7 @@ fn child_facet_publication() {
     controller.shutdown();
     ui.hide().unwrap();
     assert!(failure.borrow().is_none(), "{:?}", failure.borrow());
-    assert_eq!(stage.get(), 5);
+    assert_eq!(stage.get(), 6);
 }
 
 /// Fresh process/provider per sample; measures publication on Slint's testing backend,
