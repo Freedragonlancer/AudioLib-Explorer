@@ -1,5 +1,11 @@
 # Rust 验证报告
 
+## 1.1.6 发布与安装验收（2026-11-30）
+
+Windows x64 MSVC/ASIO 的外观、侧栏和核心设置共 15 项定向测试通过，隔离界面确认 Default 和 Default 2。冻结的 macOS Beta 服务端通过健康及配置根实读。Windows Beta 远端冒烟通过 10/10，配置根内音频读取 20/20，隔离同步 909,342 条。Linux ARM64 原生 headless 配置的格式、严格 Clippy、状态查询、TLS、诊断及 CLI 定向检查通过。
+
+七份正式归档均通过对应平台验收。Mac 固定 checkout 和 Release target 的正式客户端构建耗时 4.4 秒，Cargo 无重编，两份未签名二进制与 Beta SHA256 一致。Linux AMD64 检查固定编译器输入后记录 248 条 `Fresh` 和 7 条 `Compiling`。线上 14 项资产和七份下载校验文件通过核对。发布后复核 Windows 正式 ZIP 的 906 个文件和固定安装的 908 个文件，CLI 版本和隔离启动均通过。 [1.1.6 发布记录](Rust_Release_1.1.6.md)
+
 ## Windows 服务端 TLS 证书读取阻塞时停机（2026-11-29）
 
 Windows x64、Rust 1.97.1 MSVC、`audiolib-server --no-default-features` 开发配置。两个独立进程分别使用临时资料库、独立控制台、回环监听地址和本机命名管道。首次加载时让证书管道保持打开且不返回数据。定时重载用例先提供有效 PEM 并启动 HTTPS 监听，再阻塞实际 60 秒周期的第二次读取。通过管道客户端 PID 确认是对应服务进程在读取。
