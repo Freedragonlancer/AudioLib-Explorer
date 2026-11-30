@@ -1106,17 +1106,17 @@ fn list_font_size_changes_only_list_rows_and_row_height() {
 fn default_theme_applied_from_rust_is_pixel_identical() {
     use crate::theme::{apply_font_sizes, apply_theme, theme_id, theme_index};
     init_software_backend();
-    assert_eq!(theme_index("default"), 0);
+    assert_eq!(theme_index("default-2"), 0);
     assert_eq!(theme_index("unknown"), 0);
-    assert_eq!(theme_id(0), "default");
-    assert_eq!(theme_id(7), "default");
+    assert_eq!(theme_id(0), "default-2");
+    assert_eq!(theme_id(-1), "default-2");
     let shot = |apply: bool| {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(slint::LogicalSize::new(1080.0, 700.0));
         ui.set_rows(synthetic_rows());
         ui.set_folders(synthetic_folders());
         if apply {
-            apply_theme(&ui, "default");
+            apply_theme(&ui, "default-2");
             apply_font_sizes(&ui, 13, 13);
             assert_eq!(ui.get_theme_index(), 0);
         }
