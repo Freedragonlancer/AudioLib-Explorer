@@ -1081,6 +1081,54 @@ component SourceStatusTip inherits Rectangle {
     }
 }
 
+component RemoteSyncStage inherits VerticalLayout {
+    in property <string> message;
+    in property <string> elapsed;
+    in property <float> fraction;
+    in property <float> motion;
+    private property <float> progress: clamp(root.fraction, 0, 1);
+
+    spacing: 3px * Theme.ui-scale;
+    HorizontalLayout { spacing: 12px * Theme.ui-scale;
+        Label { text-module: 1; text: root.message; color: Theme.text(1, 6, Theme.accent); overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+        if root.elapsed != "": Label { text-module: 1; text: root.elapsed; color: Theme.text(1, 2, Theme.muted); accessible-role: text; accessible-label: root.elapsed; }
+    }
+    Rectangle {
+        height: 4px * Theme.ui-scale; border-radius: 2px * Theme.ui-scale; background: Theme.border;
+        accessible-role: progress-indicator;
+        accessible-label: root.message;
+        accessible-value: root.fraction < 0 ? "" : Math.round(root.progress * 100) + "%";
+        Rectangle {
+            x: root.fraction < 0 ? (parent.width - self.width) * root.motion : 0px;
+            width: parent.width * (root.fraction < 0 ? 0.3 : root.progress);
+            height: parent.height; border-radius: 2px * Theme.ui-scale; background: Theme.accent;
+        }
+    }
+}
+
+component RemoteSyncBanner inherits Rectangle {
+    in property <length> available-width;
+    in property <length> scroll-offset;
+    in property <string> message;
+    in property <string> elapsed;
+    in property <float> fraction;
+    in property <float> motion;
+    in property <string> decompression-message;
+    in property <float> decompression-fraction;
+    in property <float> decompression-motion;
+
+    height: progress-content.preferred-height;
+    background: Theme.panel; border-radius: 6px * Theme.ui-scale; border-width: 1px; border-color: Theme.accent;
+    progress-content := VerticalLayout {
+        // The workbench can be wider than the window at large interface scales.
+        width: min(root.width, root.available-width);
+        x: clamp(root.scroll-offset, 0px, root.width - self.width);
+        padding-left: 10px * Theme.ui-scale; padding-right: 10px * Theme.ui-scale; padding-top: 6px * Theme.ui-scale; padding-bottom: 6px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
+        RemoteSyncStage { message: root.message; elapsed: root.elapsed; fraction: root.fraction; motion: root.motion; }
+        if root.decompression-message != "": RemoteSyncStage { message: root.decompression-message; fraction: root.decompression-fraction; motion: root.decompression-motion; }
+    }
+}
+
 component ExportButton inherits Rectangle {
     in property <string> label;
     in property <string> action-label;
@@ -3290,7 +3338,12 @@ main-scroll := ScrollView {
             }
         }
 
-        if root.remote-mode && root.remote-notice != "": Rectangle { height: 34px * Theme.ui-scale; background: Theme.panel; border-radius: 6px * Theme.ui-scale; border-width: 1px; border-color: root.remote-notice-kind == 1 ? Theme.accent : Theme.warning;
+        if root.remote-mode && root.ds-syncing: RemoteSyncBanner {
+            available-width: main-scroll.visible-width - 32px * Theme.ui-scale; scroll-offset: -main-scroll.viewport-x;
+            message: root.ds-sync-info; elapsed: root.ds-elapsed; fraction: root.ds-progress; motion: root.ds-motion;
+            decompression-message: root.ds-decompression-info; decompression-fraction: root.ds-decompression-progress; decompression-motion: root.ds-decompression-motion;
+        }
+        if root.remote-mode && !root.ds-syncing && root.remote-notice != "": Rectangle { height: 34px * Theme.ui-scale; background: Theme.panel; border-radius: 6px * Theme.ui-scale; border-width: 1px; border-color: root.remote-notice-kind == 1 ? Theme.accent : Theme.warning;
             HorizontalLayout { padding-left: 10px * Theme.ui-scale; padding-right: 2px * Theme.ui-scale; padding-top: 2px * Theme.ui-scale; padding-bottom: 2px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
                 Rectangle { horizontal-stretch: 1; min-width: 0px;
                     Text { text: root.remote-notice; color: root.remote-notice-kind == 1 ? Theme.text(1, 6, Theme.accent) : Theme.text(1, 8, Theme.warning); font-size: Theme.font(11); vertical-alignment: center; overflow: elide; }
@@ -4204,7 +4257,12 @@ main-scroll := ScrollView {
         // A top lane keeps the floating AI restore control clear of Metadata tools.
         if root.ai-visible: Rectangle { height: 48px * Theme.ui-scale; }
 
-        if root.remote-mode && root.remote-notice != "": Rectangle { height: 34px * Theme.ui-scale; background: Theme.panel; border-radius: 6px * Theme.ui-scale; border-width: 1px; border-color: root.remote-notice-kind == 1 ? Theme.accent : Theme.warning;
+        if root.remote-mode && root.ds-syncing: RemoteSyncBanner {
+            available-width: studio-main-scroll.visible-width - 8px * Theme.ui-scale; scroll-offset: -studio-main-scroll.viewport-x;
+            message: root.ds-sync-info; elapsed: root.ds-elapsed; fraction: root.ds-progress; motion: root.ds-motion;
+            decompression-message: root.ds-decompression-info; decompression-fraction: root.ds-decompression-progress; decompression-motion: root.ds-decompression-motion;
+        }
+        if root.remote-mode && !root.ds-syncing && root.remote-notice != "": Rectangle { height: 34px * Theme.ui-scale; background: Theme.panel; border-radius: 6px * Theme.ui-scale; border-width: 1px; border-color: root.remote-notice-kind == 1 ? Theme.accent : Theme.warning;
             HorizontalLayout { padding-left: 10px * Theme.ui-scale; padding-right: 2px * Theme.ui-scale; padding-top: 2px * Theme.ui-scale; padding-bottom: 2px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
                 Rectangle { horizontal-stretch: 1; min-width: 0px;
                     Text { text: root.remote-notice; color: root.remote-notice-kind == 1 ? Theme.text(1, 6, Theme.accent) : Theme.text(1, 8, Theme.warning); font-size: Theme.font(11); vertical-alignment: center; overflow: elide; }
