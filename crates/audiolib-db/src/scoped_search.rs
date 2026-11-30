@@ -35,25 +35,8 @@ pub(crate) fn predicate(
         )));
     }
     for term in terms {
-        let path = search_text::compile_query_columns(
-            tokenizer,
-            &dir_search::t3_norm(&term),
-            "{path_tokens}",
-            "{path_tokens_tokenized}",
-        )?;
-        values.push(Value::Text(path));
-        let parameter = values.len();
-        let directories = format!(
-            "af.folder_id IN (
-               WITH matched(dir_id) AS MATERIALIZED (
-                 SELECT DISTINCT descendant_id FROM folder_closure
-                 WHERE ancestor_id IN (SELECT rowid FROM audio_dir_search WHERE audio_dir_search MATCH ?{parameter})
-               )
-               SELECT dir_id FROM matched WHERE
-                 (SELECT COALESCE(SUM(n),0) FROM audio_dir_runs WHERE dir_id IN matched)*2
-                 <= (SELECT COUNT(*) FROM audio_files)
-             )"
-        );
+        let dirs = term_directories(tokenizer, &term, values)?;
+        let directories = format!("af.folder_id IN ({dirs})");
         if scope == SearchScope::Path {
             conditions.push(directories);
         } else {
@@ -68,6 +51,26 @@ pub(crate) fn predicate(
         return Err(Error::Validation("Search requires a word or number".into()));
     }
     Ok(format!("({})", conditions.join(" AND ")))
+}
+
+/// Effective descendants of one directory term, including the half-library guard.
+fn term_directories(tokenizer: &Jieba, term: &str, values: &mut Vec<Value>) -> Result<String> {
+    values.push(Value::Text(search_text::compile_query_columns(
+        tokenizer,
+        &dir_search::t3_norm(term),
+        "{path_tokens}",
+        "{path_tokens_tokenized}",
+    )?));
+    let parameter = values.len();
+    Ok(format!(
+        "WITH matched(dir_id) AS MATERIALIZED (
+            SELECT DISTINCT descendant_id FROM folder_closure
+            WHERE ancestor_id IN (SELECT rowid FROM audio_dir_search WHERE audio_dir_search MATCH ?{parameter})
+         )
+         SELECT dir_id FROM matched WHERE
+           (SELECT COALESCE(SUM(n),0) FROM audio_dir_runs WHERE dir_id IN matched)*2
+           <= (SELECT COUNT(*) FROM audio_files)"
+    ))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -230,6 +233,69 @@ fn main_scores(
     }
 }
 
+/// Reuse the main tier directly. Every additional match must belong to at
+/// least one term's directory set, even when different terms match different fields.
+fn ranked_folder_matches(
+    provider: &SqliteProvider,
+    tx: &Connection,
+    request: &SearchRequest,
+    ranked: Option<&[i64]>,
+) -> Result<(String, Vec<Value>)> {
+    let mut filter = request.clone();
+    filter.query.clear();
+    let SearchSql {
+        conditions,
+        mut values,
+        ..
+    } = search_sql(
+        tx,
+        &provider.tokenizer,
+        &filter,
+        false,
+        provider.derived_tags.load(Ordering::Acquire),
+    )?;
+    let conditions = number_conditions(conditions, values.len())?.join(" AND ");
+    let main = main_scores(&mut values, provider, request, ranked)?;
+    let terms = search_text::query_terms(&provider.tokenizer, &request.query);
+    let mut ctes = vec![format!("full AS MATERIALIZED ({main})")];
+    let mut candidates = Vec::new();
+    let mut path = Vec::new();
+    let mut matched = Vec::new();
+    for (i, term) in terms.iter().enumerate() {
+        let dirs = term_directories(&provider.tokenizer, term, &mut values)?;
+        ctes.push(format!("d{i}(id) AS MATERIALIZED ({dirs})"));
+        candidates.push(format!("SELECT id FROM d{i}"));
+        if terms.len() > 1 {
+            let directory = format!("af.folder_id IN d{i}");
+            values.push(Value::Text(compile_query(&provider.tokenizer, term)?));
+            matched.push(format!("({directory} OR af.id IN (SELECT rowid FROM audio_search WHERE audio_search MATCH ?{}))", values.len()));
+            path.push(directory);
+        }
+    }
+    let (tier, extra) = if path.is_empty() {
+        ("2".to_owned(), String::new())
+    } else {
+        (
+            format!("CASE WHEN {} THEN 2 ELSE 1 END", path.join(" AND ")),
+            format!(" AND {}", matched.join(" AND ")),
+        )
+    };
+    Ok((
+        format!(
+            "WITH {}, matching AS (
+           SELECT af.id,af.folder_id,0 AS tier,full.score AS sort_value
+           FROM full CROSS JOIN audio_files af ON af.id=full.id WHERE {conditions}
+           UNION ALL
+           SELECT af.id,af.folder_id,{tier},0.0 FROM audio_files af
+           WHERE af.folder_id IN ({}) AND af.id NOT IN (SELECT id FROM full) AND {conditions}{extra}
+         )",
+            ctes.join(","),
+            candidates.join(" UNION ")
+        ),
+        values,
+    ))
+}
+
 fn matching_sql(
     provider: &SqliteProvider,
     tx: &Connection,
@@ -237,48 +303,12 @@ fn matching_sql(
     include_folder: bool,
     ranked: Option<&[i64]>,
 ) -> Result<(String, Vec<Value>)> {
-    // A single term cannot have mixed matches. Score the main postings once
-    // and append only disjoint directory hits, before applying ordinary filters.
-    if ranked.is_some()
+    if !include_folder
         && request.scope == SearchScope::All
         && request.order_by == SortOrder::Relevance
-        && search_text::query_terms(&provider.tokenizer, &request.query).len() == 1
+        && dir_search::ready(tx)?
     {
-        let mut filter = request.clone();
-        filter.query.clear();
-        let SearchSql {
-            conditions,
-            mut values,
-            ..
-        } = search_sql(
-            tx,
-            &provider.tokenizer,
-            &filter,
-            include_folder,
-            provider.derived_tags.load(Ordering::Acquire),
-        )?;
-        let conditions = number_conditions(conditions, values.len())?.join(" AND ");
-        let main = main_scores(&mut values, provider, request, ranked)?;
-        let path = predicate(
-            tx,
-            &provider.tokenizer,
-            &request.query,
-            SearchScope::Path,
-            &mut values,
-        )?;
-        return Ok((
-            format!(
-                "WITH full AS MATERIALIZED ({main}),
-             matching AS (
-               SELECT af.id,af.folder_id,0 AS tier,full.score AS sort_value
-               FROM full CROSS JOIN audio_files af ON af.id=full.id WHERE {conditions}
-               UNION ALL
-               SELECT af.id,af.folder_id,2,0.0 FROM audio_files af
-               WHERE {path} AND af.id NOT IN (SELECT id FROM full) AND {conditions}
-             )"
-            ),
-            values,
-        ));
+        return ranked_folder_matches(provider, tx, request, ranked);
     }
     let SearchSql {
         from,
