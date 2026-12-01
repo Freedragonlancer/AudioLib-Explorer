@@ -1294,12 +1294,24 @@ fn view_menu_file_status_and_sort_show_a_footer_reset() {
             .next()
             .is_none()
     );
-    // Modification time has no column, so the Search menu sorts by it.
-    click_submenu_item(&ui, "Search", "Sort: Default", "Modified (newest first)");
-    assert_eq!((ui.get_sort_index(), ui.get_sort_descending()), (6, true));
+    // Reselecting the active direction leaves it marked when the menu opens again.
+    for (submenu, label, descending) in [
+        ("Sort: Default", "○  Modified (newest first)", true),
+        ("Sort: Modified ↓", "●  Modified (newest first)", true),
+        ("Sort: Modified ↓", "○  Modified (oldest first)", false),
+        ("Sort: Modified ↑", "●  Modified (oldest first)", false),
+    ] {
+        click_submenu_item(&ui, "Search", submenu, label);
+        assert_eq!(
+            (ui.get_sort_index(), ui.get_sort_descending()),
+            (6, descending)
+        );
+    }
     click_label(&ui, "Restore default order");
     assert_eq!((ui.get_sort_index(), ui.get_sort_descending()), (0, false));
-    assert_eq!(*searches.borrow(), 4);
+    click_submenu_item(&ui, "Search", "Sort: Default", "○  Modified (oldest first)");
+    assert_eq!((ui.get_sort_index(), ui.get_sort_descending()), (6, false));
+    assert_eq!(*searches.borrow(), 8);
     ui.hide().unwrap();
 }
 
