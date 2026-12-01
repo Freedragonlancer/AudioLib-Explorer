@@ -626,9 +626,9 @@ fn studio_workbench_view_menu_reaches_library_and_inspector_without_the_rail() {
                 &ui,
                 view,
                 if chinese {
-                    "显示素材目录"
+                    "音效库目录"
                 } else {
-                    "Show library sidebar"
+                    "Library sidebar"
                 },
             );
             assert!(ui.get_sidebar_visible());
@@ -636,7 +636,7 @@ fn studio_workbench_view_menu_reaches_library_and_inspector_without_the_rail() {
                 &ui,
                 view,
                 if chinese {
-                    "显示筛选"
+                    "切换到筛选"
                 } else {
                     "Show filters"
                 },
@@ -646,7 +646,7 @@ fn studio_workbench_view_menu_reaches_library_and_inspector_without_the_rail() {
                 &ui,
                 view,
                 if chinese {
-                    "显示声音详情"
+                    "切换到声音详情"
                 } else {
                     "Show sound details"
                 },
@@ -656,9 +656,9 @@ fn studio_workbench_view_menu_reaches_library_and_inspector_without_the_rail() {
                 &ui,
                 view,
                 if chinese {
-                    "显示侧栏（筛选 / 详情）"
+                    "右侧面板（筛选 / 详情）"
                 } else {
-                    "Show side panel (filters / details)"
+                    "Side panel (filters / details)"
                 },
             );
             assert!(!ui.get_inspector_visible());
@@ -1145,19 +1145,19 @@ fn menu_hover_switches_only_during_an_open_session_in_all_themes() {
             ui.show().unwrap();
             let (file, view, help, create, theme_label, shortcuts) = if chinese {
                 (
-                    "文件",
-                    "视图",
+                    "音效库",
+                    "设置",
                     "帮助",
-                    "新建本地音效库…",
+                    "音效库管理…",
                     "主题",
                     "快捷键与基本操作…",
                 )
             } else {
                 (
-                    "File",
-                    "View",
+                    "Library",
+                    "Settings",
                     "Help",
-                    "New local library…",
+                    "Manage sound library…",
                     "Theme",
                     "Shortcuts and basics…",
                 )
@@ -1237,14 +1237,14 @@ fn view_language_menu_dispatches_quick_switches_in_every_theme() {
             });
             ui.show().unwrap();
             for chinese in [!initial_chinese, initial_chinese] {
-                let (view, language) = if ui.get_chinese() {
-                    ("视图", "语言")
+                let (settings, language) = if ui.get_chinese() {
+                    ("设置", "语言")
                 } else {
-                    ("View", "Language")
+                    ("Settings", "Language")
                 };
                 click_submenu_item(
                     &ui,
-                    view,
+                    settings,
                     language,
                     if chinese { "简体中文" } else { "English" },
                 );
@@ -1261,12 +1261,12 @@ fn view_language_menu_dispatches_quick_switches_in_every_theme() {
             let mode = Rc::new(RefCell::new(-1));
             let observed = mode.clone();
             ui.on_language_mode_requested(move |index| *observed.borrow_mut() = index);
-            let (view, language, follow) = if ui.get_chinese() {
-                ("视图", "语言", "跟随系统")
+            let (settings, language, follow) = if ui.get_chinese() {
+                ("设置", "语言", "跟随系统")
             } else {
-                ("View", "Language", "Follow system")
+                ("Settings", "Language", "Follow system")
             };
-            click_submenu_item(&ui, view, language, follow);
+            click_submenu_item(&ui, settings, language, follow);
             assert_eq!(*mode.borrow(), 0);
             ui.hide().unwrap();
         }
@@ -1282,7 +1282,7 @@ fn view_menu_file_status_and_sort_show_a_footer_reset() {
     let observed = searches.clone();
     ui.on_filter_requested(move || *observed.borrow_mut() += 1);
     ui.show().unwrap();
-    click_submenu_item(&ui, "View", "Show files: Present files", "Missing files");
+    click_submenu_item(&ui, "Search", "Show files: Present files", "Missing files");
     assert_eq!(ui.get_visibility_index(), 1);
     assert_eq!(*searches.borrow(), 1);
     // The footer keeps the menu-only scope visible and restores it in one click.
@@ -1294,12 +1294,24 @@ fn view_menu_file_status_and_sort_show_a_footer_reset() {
             .next()
             .is_none()
     );
-    // Modification time has no column, so the View menu sorts by it.
-    click_submenu_item(&ui, "View", "Sort: Default", "Modified (newest first)");
-    assert_eq!((ui.get_sort_index(), ui.get_sort_descending()), (6, true));
+    // Reselecting the active direction leaves it marked when the menu opens again.
+    for (submenu, label, descending) in [
+        ("Sort: Default", "○  Modified (newest first)", true),
+        ("Sort: Modified ↓", "●  Modified (newest first)", true),
+        ("Sort: Modified ↓", "○  Modified (oldest first)", false),
+        ("Sort: Modified ↑", "●  Modified (oldest first)", false),
+    ] {
+        click_submenu_item(&ui, "Search", submenu, label);
+        assert_eq!(
+            (ui.get_sort_index(), ui.get_sort_descending()),
+            (6, descending)
+        );
+    }
     click_label(&ui, "Restore default order");
     assert_eq!((ui.get_sort_index(), ui.get_sort_descending()), (0, false));
-    assert_eq!(*searches.borrow(), 4);
+    click_submenu_item(&ui, "Search", "Sort: Default", "○  Modified (oldest first)");
+    assert_eq!((ui.get_sort_index(), ui.get_sort_descending()), (6, false));
+    assert_eq!(*searches.borrow(), 8);
     ui.hide().unwrap();
 }
 
@@ -1350,10 +1362,10 @@ fn menu_bar_library_workflows_hide_technical_actions_in_both_languages() {
         crate::theme::apply_theme(&ui, theme);
         ui.set_chinese(chinese);
         let titles = if chinese {
-            ["文件", "编辑", "音效库", "视图", "播放", "设置", "帮助"]
+            ["音效库", "编辑", "检索", "试听", "视图", "设置", "帮助"]
         } else {
             [
-                "File", "Edit", "Library", "View", "Playback", "Settings", "Help",
+                "Library", "Edit", "Search", "Audition", "View", "Settings", "Help",
             ]
         };
         for title in titles {
@@ -1365,9 +1377,8 @@ fn menu_bar_library_workflows_hide_technical_actions_in_both_languages() {
             open_menu(&ui, title);
             close_menu(&ui);
         }
-        let file = titles[0];
-        let library = titles[2];
-        let hidden_file_actions = if chinese {
+        let library = titles[0];
+        let hidden_library_actions = if chinese {
             [
                 "新建数据库…",
                 "打开数据库…",
@@ -1377,6 +1388,11 @@ fn menu_bar_library_workflows_hide_technical_actions_in_both_languages() {
                 "添加声音文件夹…",
                 "数据源与音效库…",
                 "数据源设置…",
+                "备份当前数据库…",
+                "从备份恢复…",
+                "校验数据库 / FTS5",
+                "优化数据库",
+                "重建 FTS5 搜索索引",
             ]
         } else {
             [
@@ -1388,36 +1404,15 @@ fn menu_bar_library_workflows_hide_technical_actions_in_both_languages() {
                 "Import annotations…",
                 "JSONL…",
                 "CSV…",
-            ]
-        };
-        open_menu(&ui, file);
-        for label in hidden_file_actions {
-            assert!(
-                ElementHandle::find_by_accessible_label(&ui, label)
-                    .next()
-                    .is_none(),
-                "Technical File action must be hidden: {label}"
-            );
-        }
-        close_menu(&ui);
-        open_menu(&ui, library);
-        for label in if chinese {
-            [
-                "备份当前数据库…",
-                "从备份恢复…",
-                "校验数据库 / FTS5",
-                "优化数据库",
-                "重建 FTS5 搜索索引",
-            ]
-        } else {
-            [
                 "Backup current database…",
                 "Restore from backup…",
                 "Check database / FTS5",
                 "Optimize database",
                 "Rebuild FTS5 search index",
             ]
-        } {
+        };
+        open_menu(&ui, library);
+        for label in hidden_library_actions {
             assert!(
                 ElementHandle::find_by_accessible_label(&ui, label)
                     .next()
@@ -1440,15 +1435,15 @@ fn menu_bar_library_workflows_hide_technical_actions_in_both_languages() {
         assert!(ui.get_library_visible());
         ui.set_library_visible(false);
         for (label, kind) in if chinese {
-            [("扫描历史…", 0), ("最近播放…", 1)]
+            [("扫描历史…", 0), ("最近试听…", 1)]
         } else {
-            [("Scan history…", 0), ("Recent playback…", 1)]
+            [("Scan history…", 0), ("Recent auditions…", 1)]
         } {
             actions.borrow_mut().clear();
             if kind == 0 {
                 click_scan_item(&ui, label);
             } else {
-                click_menu_item(&ui, if chinese { "播放" } else { "Playback" }, label);
+                click_menu_item(&ui, if chinese { "试听" } else { "Audition" }, label);
             }
             assert_eq!(&*actions.borrow(), &[0]);
             assert_eq!(ui.get_history_kind(), kind);
@@ -2256,36 +2251,56 @@ fn menu_bar_record_actions_use_displayed_id_and_current_folder_path() {
         ("Add to favorites", 5),
         ("Reveal in Explorer", 2),
         ("Repair selected file reference…", 20),
-        ("Remove current sound (keep source files)…", 21),
     ] {
         click_menu_item(&ui, "Edit", label);
         assert_eq!(files.borrow().last(), Some(&("42".to_owned(), action)));
     }
-    click_menu_item(&ui, "Library", "Remove current folder (keep source files)…");
+    click_submenu_item(
+        &ui,
+        "Edit",
+        "Remove from library",
+        "Remove selected sound (keep source files)…",
+    );
+    assert_eq!(files.borrow().last(), Some(&("42".to_owned(), 21)));
+    click_submenu_item(
+        &ui,
+        "Edit",
+        "Remove from library",
+        "Remove current folder (keep source files)…",
+    );
     assert_eq!(&*folders.borrow(), &[("D:\\Sounds\\Aircraft".into(), 1)]);
     ui.set_checked_count(2);
-    click_menu_item(&ui, "Edit", "Edit checked records (2)…");
+    ui.set_remote_writes_blocked(true);
+    click_menu_item(&ui, "Edit", "Batch edit checked (2)…");
+    assert!(!ui.get_batch_visible());
+    close_menu(&ui);
+    ui.set_remote_writes_blocked(false);
+    click_menu_item(&ui, "Edit", "Batch edit checked (2)…");
     assert!(ui.get_batch_visible());
     ui.set_batch_visible(false);
-    click_menu_item(&ui, "Edit", "Remove 2 checked records (keep source files)…");
+    click_submenu_item(
+        &ui,
+        "Edit",
+        "Remove from library",
+        "Remove checked (2) (keep source files)…",
+    );
     assert_eq!(&*library.borrow(), &[11]);
 
     ui.set_has_selection(false);
     ui.set_checked_count(0);
     ui.set_selected_folder_path("".into());
-    click_menu_item(&ui, "Edit", "Edit checked records (0)…");
+    click_menu_item(&ui, "Edit", "Batch edit checked…");
     assert!(!ui.get_batch_visible());
     close_menu(&ui);
     let file_count = files.borrow().len();
     for label in [
-        "Remove current sound (keep source files)…",
-        "Remove 0 checked records (keep source files)…",
+        "Remove selected sound (keep source files)…",
+        "Remove checked (keep source files)…",
+        "Remove current folder (keep source files)…",
     ] {
-        click_menu_item(&ui, "Edit", label);
+        click_submenu_item(&ui, "Edit", "Remove from library", label);
         close_menu(&ui);
     }
-    click_menu_item(&ui, "Library", "Remove current folder (keep source files)…");
-    close_menu(&ui);
     assert_eq!(files.borrow().len(), file_count);
     assert_eq!(folders.borrow().len(), 1);
     assert_eq!(&*library.borrow(), &[11]);
@@ -2386,46 +2401,46 @@ fn menu_bar_playback_view_and_help_preserve_selection_and_modal_guards() {
         observed.borrow_mut().push((id.to_string(), action));
     });
     ui.show().unwrap();
-    click_menu_item(&ui, "Playback", "Audition selected file");
+    click_menu_item(&ui, "Audition", "Audition selected sound");
     close_menu(&ui);
     assert!(files.borrow().is_empty());
     ui.set_has_selection(true);
     ui.set_selected_missing(true);
-    for label in ["Audition selected file", "Play"] {
-        click_menu_item(&ui, "Playback", label);
+    for label in ["Audition selected sound", "Play"] {
+        click_menu_item(&ui, "Audition", label);
         close_menu(&ui);
     }
     assert!(files.borrow().is_empty());
     assert!(transport.borrow().is_empty());
-    click_menu_item(&ui, "Playback", "Pause");
-    click_menu_item(&ui, "Playback", "Stop");
+    click_menu_item(&ui, "Audition", "Pause");
+    click_menu_item(&ui, "Audition", "Stop");
     assert_eq!(&*transport.borrow(), &["pause", "stop"]);
 
     ui.set_playing(false);
     ui.set_play_duration(0.0);
     for label in ["Pause", "Stop"] {
-        click_menu_item(&ui, "Playback", label);
+        click_menu_item(&ui, "Audition", label);
         close_menu(&ui);
     }
     assert_eq!(&*transport.borrow(), &["pause", "stop"]);
     ui.set_selected_missing(false);
-    click_menu_item(&ui, "Playback", "Audition selected file");
+    click_menu_item(&ui, "Audition", "Audition selected sound");
     assert_eq!(&*files.borrow(), &[("42".into(), 0)]);
     ui.set_audio_ready(true);
-    click_menu_item(&ui, "Playback", "Play");
+    click_menu_item(&ui, "Audition", "Play");
     assert_eq!(&*transport.borrow(), &["pause", "stop", "play"]);
 
     let inspector = ui.get_inspector_visible();
-    click_menu_item(&ui, "View", "Show side panel (filters / details)");
+    click_menu_item(&ui, "View", "Side panel (filters / details)");
     assert_eq!(ui.get_inspector_visible(), !inspector);
-    click_menu_item(&ui, "View", "Show side panel (filters / details)");
+    click_menu_item(&ui, "View", "Side panel (filters / details)");
     assert_eq!(ui.get_inspector_visible(), inspector);
     // The page items open the sidebar on their page; the side panel item keeps the page.
     ui.set_inspector_visible(false);
     click_menu_item(&ui, "View", "Show filters");
     assert!(ui.get_inspector_visible() && ui.get_filters_visible());
-    click_menu_item(&ui, "View", "Show side panel (filters / details)");
-    click_menu_item(&ui, "View", "Show side panel (filters / details)");
+    click_menu_item(&ui, "View", "Side panel (filters / details)");
+    click_menu_item(&ui, "View", "Side panel (filters / details)");
     assert!(ui.get_inspector_visible() && ui.get_filters_visible());
     click_menu_item(&ui, "View", "Show sound details");
     assert!(ui.get_inspector_visible() && !ui.get_filters_visible());
@@ -5716,12 +5731,12 @@ fn settings_menu_opens_one_global_dialog_with_the_requested_page() {
     ui.show().unwrap();
     for chinese in [false, true] {
         ui.set_chinese(chinese);
-        let (view, settings, global, general, audio, sync) = if chinese {
+        let (view, settings, global, search, audio, sync) = if chinese {
             (
                 "视图",
                 "设置",
                 "全局设置…",
-                "通用与界面…",
+                "搜索与任务…",
                 "播放与音频…",
                 "服务器与同步…",
             )
@@ -5730,20 +5745,20 @@ fn settings_menu_opens_one_global_dialog_with_the_requested_page() {
                 "View",
                 "Settings",
                 "Global settings…",
-                "General and interface…",
+                "Search and tasks…",
                 "Audio and playback…",
                 "Server and sync…",
             )
         };
         open_menu(&ui, view);
         assert!(
-            ElementHandle::find_by_accessible_label(&ui, general)
+            ElementHandle::find_by_accessible_label(&ui, global)
                 .next()
                 .is_none(),
             "application preferences are reached through Settings"
         );
         close_menu(&ui);
-        for (label, page) in [(global, 1), (general, 1), (audio, 0), (sync, 3)] {
+        for (label, page) in [(global, 1), (search, 2), (audio, 0), (sync, 3)] {
             click_menu_item(&ui, settings, label);
             assert!(ui.get_settings_visible());
             assert_eq!(ui.get_settings_page(), page);

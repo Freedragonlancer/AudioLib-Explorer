@@ -601,10 +601,12 @@ pub fn normalize_ui_scale_percent(percent: u32) -> u32 {
     }
 }
 
-/// Identifier of the built-in default theme.
-pub const DEFAULT_THEME: &str = "default";
-/// Identifier of the refined Classic theme (Default 2), preserving the original default theme.
+/// Stable identifier of the refined Classic theme, originally named Default 2.
 pub const DEFAULT_2_THEME: &str = "default-2";
+/// Theme selected on first launch and when a stored theme is missing or invalid.
+pub const DEFAULT_THEME: &str = DEFAULT_2_THEME;
+/// Stable identifier of the original graphite Classic theme, now displayed as Old.
+pub const OLD_THEME: &str = "default";
 /// Identifier of the opt-in Studio theme, with the redesigned audition controls.
 pub const STUDIO_THEME: &str = "studio";
 /// Identifier of the Studio workbench with the original default audition controls.
@@ -654,9 +656,9 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 8] = [
         player_style: PlayerStyle::Classic,
     },
     BuiltinTheme {
-        id: DEFAULT_2_THEME,
-        name: "Default 2",
-        name_cn: "默认 2",
+        id: OLD_THEME,
+        name: "Old",
+        name_cn: "旧版",
         workbench_style: WorkbenchStyle::Classic,
         player_style: PlayerStyle::Classic,
     },

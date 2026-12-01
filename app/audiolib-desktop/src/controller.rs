@@ -89,6 +89,9 @@ use result_rows::publish_audio_rows;
 use result_rows::update_result_row;
 #[path = "result_window.rs"]
 mod result_window;
+#[cfg(test)]
+#[path = "search_scope_tests.rs"]
+mod search_scope_tests;
 #[path = "search_tasks.rs"]
 mod search_tasks;
 #[path = "search_v2_ux.rs"]
@@ -423,6 +426,19 @@ struct SearchJob {
     backward_before: Option<usize>,
 }
 
+impl SearchJob {
+    /// Publish the main tier before the folder worker consumes its scores.
+    fn prepares_folder_ranking(&self) -> bool {
+        self.window.is_none()
+            && self.backward_before.is_none()
+            && self.request.scope == SearchScope::All
+            && !self.request.query.trim().is_empty()
+            && self.request.cursor.is_none()
+            && self.request.offset == 0
+            && audiolib_db::path_scope_is_unfiltered(&self.request)
+    }
+}
+
 /// Multiple provider pages must belong to one revision before their rows can be joined.
 struct SearchRevisionGuard {
     initial: Option<u64>,
@@ -513,6 +529,7 @@ struct SearchPublication {
     pending_folders: Option<Result<Arc<Vec<Folder>>, String>>,
     expected_folders: Option<Arc<Vec<Folder>>>,
     model_published: bool,
+    provisional_page_ms: Option<f64>,
     /// A failed close resumes reads without hiding the Metadata save failure.
     retained_status: Option<String>,
     /// A bounded scrolling window keeps the visible audio anchored during publication.
@@ -576,6 +593,7 @@ struct FolderFacets {
     query: String,
     scope: SearchScope,
     filters: SearchFilters,
+    sort: (SortOrder, bool),
     folders: Arc<Vec<Folder>>,
 }
 
@@ -594,6 +612,9 @@ impl FolderFacets {
             && self.query == request.query
             && self.scope == request.scope
             && self.filters == request.filters
+            && (!matches!(self.scope, SearchScope::All | SearchScope::Path)
+                || self.query.trim().is_empty()
+                || self.sort == (request.order_by, request.descending))
     }
 }
 
@@ -3849,6 +3870,7 @@ impl Controller {
                         }
                         let provider = job.provider.clone();
                         let cancel = job.cancel.clone();
+                        let deferred_folders = job.prepares_folder_ranking().then(|| job.clone());
                         crate::gui_search_benchmark::worker_started(job.generation, false);
                         let revision_before = provider.search_revision().ok().flatten();
                         if job.window.as_ref().is_some_and(|plan| {
@@ -3912,6 +3934,11 @@ impl Controller {
                             continue;
                         }
                         let result = revision_guard.finish(revision_after, result);
+                        if result.is_ok()
+                            && let Some(search) = deferred_folders
+                        {
+                            c.queue_search_folders(search);
+                        }
                         if result.is_ok()
                             && c.search_generation.load(Ordering::Acquire) == job.generation
                             && !job.cancel.load(Ordering::Acquire)
@@ -4096,7 +4123,7 @@ impl Controller {
                                     if !result_window {
                                         *c2.request.lock().unwrap() = job.request.clone();
                                     }
-                                    let explicit_page_label = {
+                                    {
                                         let mut navigation = c2.result_pages.lock().unwrap();
                                         if same_display_revision {
                                             coverage.first_offset =
@@ -4106,64 +4133,21 @@ impl Controller {
                                             navigation.install_window(&job.request, &coverage),
                                         );
                                         ui.set_can_previous(navigation.can_previous(&job.request));
-                                        navigation.explicit_page_label(
-                                            global_count_exact.then(|| {
-                                                page.total_count.div_ceil(page_size as u64)
-                                            }),
-                                        )
-                                    };
+                                    }
                                     *c2.window_coverage.lock().unwrap() = Some(coverage);
-                                    let first_page = job.request.offset / page_size + 1;
-                                    let last_page = (job.request.offset
-                                        + page.returned_count.saturating_sub(1))
-                                        / page_size
-                                        + 1;
-                                    let pages = if global_count_exact {
-                                        page.total_count
-                                            .div_ceil(page_size as u64)
-                                            .max(1)
-                                            .to_string()
-                                    } else {
-                                        "?".into()
-                                    };
-                                    ui.set_page_label(
-                                        if c2.audio_table.lock().unwrap().pagination_enabled {
-                                            explicit_page_label
-                                        } else if first_page == last_page {
-                                            format!("{first_page}/{pages}")
-                                        } else {
-                                            format!("{first_page}–{last_page}/{pages}")
-                                        }
-                                        .into(),
-                                    );
-                                    let shown = if page.returned_count == 0 {
-                                        "0".into()
-                                    } else {
-                                        format!(
-                                            "{}–{}",
-                                            job.request.offset + 1,
-                                            job.request.offset + page.returned_count
-                                        )
-                                    };
-                                    let chinese = c2.chinese.load(Ordering::Acquire);
-                                    let total = if global_count_exact {
-                                        page.total_count.to_string()
-                                    } else {
-                                        format!("≥{}", page.total_count)
-                                    };
-                                    ui.set_result_summary(
-                                        if chinese {
-                                            format!(
-                                                "{shown} / {} 条 · 查询 {:.1} ms",
-                                                total, page.execution_time_ms
-                                            )
-                                        } else {
-                                            format!(
-                                                "{shown} of {} sounds · query {:.1} ms",
-                                                total, page.execution_time_ms
-                                            )
-                                        }
-                                        .into(),
+                                    if let Some(state) =
+                                        c2.search_publication.lock().unwrap().as_mut()
+                                    {
+                                        state.provisional_page_ms =
+                                            (!global_count_exact).then_some(page.execution_time_ms);
+                                    }
+                                    c2.publish_page_summary(
+                                        &ui,
+                                        job.request.offset,
+                                        page.returned_count,
+                                        page.total_count,
+                                        global_count_exact,
+                                        page.execution_time_ms,
                                     );
                                     let retained_status = c2
                                         .search_publication
@@ -4199,6 +4183,7 @@ impl Controller {
                                     // Keep range requests gated until the complete row model
                                     // and its navigation bounds have been published together.
                                     ui.set_searching(false);
+                                    c2.complete_page_summary(&ui, job.generation);
                                     c2.search_task_page_ready(&ui, workspace_revision);
                                     c2.commit_search_history(&ui);
                                 }
@@ -4345,6 +4330,7 @@ impl Controller {
                                 query: job.request.query.clone(),
                                 scope: job.request.scope,
                                 filters: job.request.filters.clone(),
+                                sort: (job.request.order_by, job.request.descending),
                                 folders: folders.clone(),
                             });
                         }
@@ -4743,6 +4729,7 @@ impl Controller {
             pending_folders: None,
             expected_folders: None,
             model_published: true,
+            provisional_page_ms: None,
             retained_status: None,
             result_window: false,
             viewport_anchor: None,
@@ -5092,17 +5079,23 @@ impl Controller {
         }
     }
 
-    /// Local path searches need a ready index. Supported servers may be probed while migrating.
-    fn refresh_path_search_availability(self: &Arc<Self>, ui: &AppWindow) {
+    /// All uses paths only on a ready index. Path-only may also probe a migrating server.
+    fn publish_path_availability(&self, ui: &AppWindow) -> (bool, bool) {
         let ready = self.provider().path_search_ready().ok().unwrap_or(false);
         let probe = self.remote_read_only() && self.server_path_search_offered();
+        ui.set_path_index_ready(ready);
         ui.set_path_search_available(ready || probe);
+        (ready, probe)
+    }
+
+    fn refresh_path_search_availability(self: &Arc<Self>, ui: &AppWindow) {
+        let (ready, probe) = self.publish_path_availability(ui);
         if !ready && !probe && ui.get_search_scope_index() == 2 {
             ui.set_search_scope_index(0);
             let chinese = self.chinese.load(Ordering::Acquire);
             ui.set_status(
                 if chinese {
-                    "当前音效库不支持路径搜索，已改回「全部」（仅主表）。"
+                    "当前音效库不支持路径搜索，已改回「全部」（当前仅主字段）。"
                 } else {
                     "Path search is unavailable for this library; scope reset to All (main fields only)."
                 }
@@ -5113,9 +5106,7 @@ impl Controller {
 
     /// Map the UI scope into the request, degrading when the directory index is absent.
     fn apply_search_scope(self: &Arc<Self>, ui: &AppWindow, request: &mut SearchRequest) {
-        let ready = self.provider().path_search_ready().ok().unwrap_or(false);
-        let probe = self.remote_read_only() && self.server_path_search_offered();
-        ui.set_path_search_available(ready || probe);
+        let (ready, probe) = self.publish_path_availability(ui);
         if !ready {
             self.maybe_offer_local_upgrade(ui);
         }
@@ -5125,7 +5116,7 @@ impl Controller {
                 let chinese = self.chinese.load(Ordering::Acquire);
                 ui.set_status(
                     if chinese {
-                        "路径索引尚未就绪，已切换为主表搜索。"
+                        "路径索引尚未就绪，已切换为主字段搜索。"
                     } else {
                         "The path index is unavailable. Searching main fields instead."
                     }
@@ -5309,15 +5300,15 @@ impl Controller {
             pending_folders: None,
             expected_folders: None,
             model_published: false,
+            provisional_page_ms: None,
             retained_status: None,
             result_window: false,
             viewport_anchor: None,
         });
-        *self.search_job.lock().unwrap() = Some(job.clone());
-        *self.facet_job.lock().unwrap() = Some(FacetJob {
-            search: job,
-            mode: FacetMode::SearchPage,
-        });
+        if !job.prepares_folder_ranking() {
+            self.queue_search_folders(job.clone());
+        }
+        *self.search_job.lock().unwrap() = Some(job);
         ui.set_searching(true);
         ui.set_status(
             if self.chinese.load(Ordering::Acquire) {
@@ -5328,7 +5319,19 @@ impl Controller {
             .into(),
         );
         self.search_wake.notify_one();
-        self.facet_wake.notify_one();
+    }
+
+    fn queue_search_folders(&self, search: SearchJob) {
+        let mut pending = self.facet_job.lock().unwrap();
+        if self.search_generation.load(Ordering::Acquire) == search.generation
+            && !search.cancel.load(Ordering::Acquire)
+        {
+            *pending = Some(FacetJob {
+                search,
+                mode: FacetMode::SearchPage,
+            });
+            self.facet_wake.notify_one();
+        }
     }
 
     fn choose_folder(self: &Arc<Self>, index: i32) {
@@ -5565,6 +5568,80 @@ impl Controller {
         });
     }
 
+    fn publish_page_summary(
+        &self,
+        ui: &AppWindow,
+        offset: usize,
+        returned: usize,
+        total: u64,
+        exact: bool,
+        elapsed_ms: f64,
+    ) {
+        let page_size = self.result_page_size();
+        let page_count = exact.then(|| total.div_ceil(page_size as u64));
+        let first = offset / page_size + 1;
+        let last = (offset + returned.saturating_sub(1)) / page_size + 1;
+        let pages = page_count.map_or_else(|| "?".into(), |n| n.max(1).to_string());
+        let label = if self.audio_table.lock().unwrap().pagination_enabled {
+            self.result_pages
+                .lock()
+                .unwrap()
+                .explicit_page_label(page_count)
+        } else if first == last {
+            format!("{first}/{pages}")
+        } else {
+            format!("{first}–{last}/{pages}")
+        };
+        ui.set_page_label(label.into());
+        let shown = if returned == 0 {
+            "0".into()
+        } else {
+            format!("{}–{}", offset + 1, offset + returned)
+        };
+        let total = if exact {
+            total.to_string()
+        } else {
+            format!("≥{total}")
+        };
+        ui.set_result_summary(
+            if self.chinese.load(Ordering::Acquire) {
+                format!("{shown} / {total} 条 · 查询 {elapsed_ms:.1} ms")
+            } else {
+                format!("{shown} of {total} sounds · query {elapsed_ms:.1} ms")
+            }
+            .into(),
+        );
+    }
+
+    /// Update labels only, using the completed index of the displayed snapshot.
+    fn complete_page_summary(&self, ui: &AppWindow, generation: u64) {
+        let ms = self
+            .search_publication
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|s| s.generation == generation && s.page == SearchPagePhase::Published)
+            .and_then(|s| s.provisional_page_ms);
+        let Some(ms) = ms else { return };
+        if self.has_hidden_records() {
+            return;
+        }
+        let Some(revision) = self
+            .window_coverage
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|c| c.revision)
+        else {
+            return;
+        };
+        let request = self.request.lock().unwrap().clone();
+        if let Some(total) = self.provider().completed_search_total(&request, revision) {
+            let returned = self.records.lock().unwrap().len();
+            self.publish_page_summary(ui, request.offset, returned, total, true, ms);
+        }
+    }
+
     fn finish_folder_publication(&self, ui: &AppWindow, generation: u64) {
         let mut publication = self.search_publication.lock().unwrap();
         let Some(state) = publication.as_mut().filter(|state| {
@@ -5577,6 +5654,7 @@ impl Controller {
         };
         state.model_published = true;
         drop(publication);
+        self.complete_page_summary(ui, generation);
         ui.set_folder_counts_pending(false);
         ui.set_searching(false);
         self.search_task_directory_ready(ui);

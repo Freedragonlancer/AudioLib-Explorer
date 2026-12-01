@@ -6,7 +6,7 @@
 use crate::AppWindow;
 use audiolib_core::config::{
     BUILTIN_THEMES, DEFAULT_2_THEME, DEFAULT_THEME, DEFAULT_V2_THEME, JADE_CLASSIC_THEME,
-    PlayerStyle, THEME_IDS, WorkbenchStyle, clamp_font_size, normalize_theme,
+    OLD_THEME, PlayerStyle, THEME_IDS, WorkbenchStyle, clamp_font_size, normalize_theme,
 };
 use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
@@ -41,8 +41,8 @@ pub(crate) struct Palette {
     pub overlay: u32,
 }
 
-/// Classic graphite surfaces and amber search accents; identical to the defaults in `ui/theme.slint`.
-pub(crate) const DEFAULT_PALETTE: Palette = Palette {
+/// Original Classic graphite surfaces and amber search accents.
+pub(crate) const OLD_PALETTE: Palette = Palette {
     bg: 0xff19_1a1b,
     panel: 0xff25_2627,
     raised: 0xff30_3132,
@@ -255,9 +255,8 @@ const AMBER_PALETTE: Palette = Palette {
     overlay: 0xa800_0000,
 };
 
-/// Refined Classic theme (Default 2): deeper graphite layering, warm amber accent
-/// controls, and softer amber-tinted selection while preserving the original Default theme.
-pub(crate) const DEFAULT_2_PALETTE: Palette = Palette {
+/// Built-in default with layered graphite surfaces and amber controls.
+pub(crate) const DEFAULT_PALETTE: Palette = Palette {
     bg: 0xff15_1618,
     panel: 0xff1e_2022,
     raised: 0xff28_2a2d,
@@ -289,7 +288,7 @@ pub(crate) const DEFAULT_2_PALETTE: Palette = Palette {
 
 fn palette_for(id: &str) -> &'static Palette {
     match id {
-        DEFAULT_2_THEME => &DEFAULT_2_PALETTE,
+        OLD_THEME => &OLD_PALETTE,
         DEFAULT_V2_THEME => &DEFAULT_V2_PALETTE,
         JADE_CLASSIC_THEME => &JADE_CLASSIC_PALETTE,
         "studio" => &STUDIO_PALETTE,
@@ -304,61 +303,37 @@ fn recommended_themes() -> ModelRc<crate::ThemePreview> {
     let cards = [
         (
             DEFAULT_V2_THEME,
-            "Graphite",
-            "石墨",
             "Cool graphite, mist silver",
             "冷灰层次，雾银点缀",
         ),
-        (
-            "obsidian",
-            "Obsidian",
-            "护眼黑曜",
-            "OLED black, soft white",
-            "OLED 纯黑，柔白文字",
-        ),
-        (
-            "ocean",
-            "Ocean",
-            "深海蓝",
-            "Slate blue, quiet focus",
-            "低饱和蓝灰，清晰沉静",
-        ),
-        (
-            "amber",
-            "Warm amber",
-            "暖砂琥珀",
-            "Warm grays, soft sand",
-            "暖灰底色，淡砂金点缀",
-        ),
+        ("obsidian", "OLED black, soft white", "OLED 纯黑，柔白文字"),
+        ("ocean", "Slate blue, quiet focus", "低饱和蓝灰，清晰沉静"),
+        ("amber", "Warm grays, soft sand", "暖灰底色，淡砂金点缀"),
         (
             DEFAULT_THEME,
-            "Classic",
-            "经典默认",
-            "Graphite and amber",
-            "石墨灰底色，琥珀色搜索与焦点",
+            "Refined classic graphite and amber",
+            "经典改版：石墨层次与暖琥珀强调",
         ),
         (
             JADE_CLASSIC_THEME,
-            "Jade Classic",
-            "青碧经典",
             "v1.0.3 original palette",
             "v1.0.3 原版配色",
         ),
         (
-            DEFAULT_2_THEME,
-            "Default 2",
-            "默认 2",
-            "Refined classic graphite and amber",
-            "经典改版：石墨层次与暖琥珀强调",
+            OLD_THEME,
+            "Graphite and amber",
+            "石墨灰底色，琥珀色搜索与焦点",
         ),
     ]
     .into_iter()
-    .map(|(id, name, name_cn, description, description_cn)| {
+    .map(|(id, description, description_cn)| {
+        let index = theme_index(id);
+        let entry = &BUILTIN_THEMES[index as usize];
         let p = palette_for(id);
         crate::ThemePreview {
-            index: theme_index(id),
-            name: name.into(),
-            name_cn: name_cn.into(),
+            index,
+            name: entry.name.into(),
+            name_cn: entry.name_cn.into(),
             description: description.into(),
             description_cn: description_cn.into(),
             bg: Color::from_argb_encoded(p.bg),

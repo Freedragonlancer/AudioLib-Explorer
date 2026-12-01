@@ -85,9 +85,9 @@ fn appearance_editor_renders_both_languages_and_reaches_preset_controls() {
             use slint::Model;
             for (id, english, chinese_name, background) in [
                 (
-                    "default",
-                    "Classic",
-                    "经典默认",
+                    audiolib_core::config::DEFAULT_THEME,
+                    "Default",
+                    "默认",
                     crate::theme::DEFAULT_PALETTE.bg,
                 ),
                 (
@@ -97,10 +97,10 @@ fn appearance_editor_renders_both_languages_and_reaches_preset_controls() {
                     0xff18_1b20,
                 ),
                 (
-                    audiolib_core::config::DEFAULT_2_THEME,
-                    "Default 2",
-                    "默认 2",
-                    crate::theme::DEFAULT_2_PALETTE.bg,
+                    audiolib_core::config::OLD_THEME,
+                    "Old",
+                    "旧版",
+                    crate::theme::OLD_PALETTE.bg,
                 ),
             ] {
                 let label = if chinese { chinese_name } else { english };

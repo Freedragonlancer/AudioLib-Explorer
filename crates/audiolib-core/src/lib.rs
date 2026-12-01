@@ -814,6 +814,11 @@ pub trait DataProvider: Send + Sync {
         }
         result
     }
+    /// Exact whole-library match count already computed for this request and
+    /// revision. This cache-only lookup performs no I/O and ignores pagination.
+    fn completed_search_total(&self, _request: &SearchRequest, _revision: u64) -> Option<u64> {
+        None
+    }
     /// Positive directory matches for the query and filters, including descendant totals.
     /// Ignores the selected folder, pagination and sorting so sibling matches stay navigable.
     fn search_folders(&self, request: &SearchRequest) -> Result<Vec<Folder>>;

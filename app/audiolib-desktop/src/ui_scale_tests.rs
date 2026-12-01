@@ -6,7 +6,7 @@ use crate::{AppWindow, AudioRow, FolderRow};
 use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-fn init_software_backend() {
+pub(super) fn init_software_backend() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: true,
         threading: false,
@@ -150,7 +150,7 @@ fn table_column_widths_scale_proportionally_with_ui_scale() {
     }
 }
 
-fn save_snapshot(ui: &AppWindow, file: &str) {
+pub(super) fn save_snapshot(ui: &AppWindow, file: &str) {
     let pixels = ui.window().take_snapshot().unwrap();
     if let Some(directory) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
         let directory = std::path::Path::new(&directory);
@@ -588,6 +588,119 @@ fn remote_toolbar_window(
 }
 
 #[test]
+fn refresh_notice_shows_live_progress_then_clears_or_offers_retry() {
+    use crate::ui_tests::click_label;
+    use audiolib_core::config::{DEFAULT_THEME, STUDIO_THEME};
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, mock_elapsed_time};
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    init_software_backend();
+    for theme in [DEFAULT_THEME, STUDIO_THEME] {
+        for chinese in [false, true] {
+            let ui = remote_toolbar_window(theme, chinese, 1080.0, 700.0, 1.0);
+            let theme_settings = ui.global::<crate::Theme>();
+            let localized = |zh, en| if chinese { zh } else { en };
+            let notice = localized(
+                "服务器音效库已更新，点击刷新",
+                "Server library updated, click to refresh",
+            );
+            let refresh = localized("刷新", "Refresh");
+            let dismiss = localized("关闭提示", "Dismiss notice");
+            let checking = localized("正在检查服务器版本…", "Checking server revision…");
+            let downloading = localized(
+                "正在下载快照 25.0 / 100.0 MiB",
+                "Downloading snapshot 25.0 / 100.0 MiB",
+            );
+            let decompressing = localized(
+                "正在解压快照 100.0 / 200.0 MiB",
+                "Decompressing snapshot 100.0 / 200.0 MiB",
+            );
+            let language = localized("cn", "en");
+            let has_label = |label| {
+                ElementHandle::find_by_accessible_label(&ui, label)
+                    .next()
+                    .is_some()
+            };
+            let progress = |label| {
+                ElementHandle::find_by_accessible_label(&ui, label)
+                    .find(|element| {
+                        element.accessible_role() == Some(AccessibleRole::ProgressIndicator)
+                    })
+                    .unwrap_or_else(|| panic!("Missing progress indicator: {label}"))
+            };
+            let clicks = Rc::new(Cell::new(0));
+            let seen = clicks.clone();
+            ui.on_remote_notice_action(move || seen.set(seen.get() + 1));
+            ui.set_remote_notice_kind(1);
+            ui.set_remote_notice_refresh(true);
+            ui.set_remote_notice(notice.into());
+            mock_elapsed_time(Duration::ZERO);
+            click_label(&ui, notice);
+            click_label(&ui, refresh);
+            assert_eq!(clicks.get(), 2);
+
+            ui.set_ds_sync_info(checking.into());
+            ui.set_ds_progress(-1.0);
+            ui.set_ds_syncing(true);
+            theme_settings.set_ui_scale(2.0);
+            mock_elapsed_time(Duration::ZERO);
+            mock_elapsed_time(Duration::from_secs(9));
+            assert!(
+                progress(checking)
+                    .accessible_value()
+                    .unwrap_or_default()
+                    .is_empty()
+            );
+            assert!(has_label(localized("已用时 9 秒", "Elapsed: 9 s")));
+            assert!(!has_label(notice) && !has_label(refresh) && !has_label(dismiss));
+            save_snapshot(&ui, &format!("refresh-checking-{theme}-{language}.png"));
+
+            ui.set_ds_sync_info(downloading.into());
+            ui.set_ds_progress(0.25);
+            ui.set_ds_decompression_info(decompressing.into());
+            ui.set_ds_decompression_progress(0.5);
+            mock_elapsed_time(Duration::ZERO);
+            assert_eq!(
+                progress(downloading).accessible_value().as_deref(),
+                Some("25%")
+            );
+            let decompression_bar = progress(decompressing);
+            assert_eq!(decompression_bar.accessible_value().as_deref(), Some("50%"));
+            let tabs =
+                ElementHandle::find_by_accessible_label(&ui, localized("搜索任务", "Search tasks"))
+                    .find(|element| element.accessible_role() == Some(AccessibleRole::TabList))
+                    .expect("visible search task tabs");
+            assert!(
+                decompression_bar.absolute_position().y + decompression_bar.size().height
+                    <= tabs.absolute_position().y,
+                "Sync progress must fit above the search workspace"
+            );
+            save_snapshot(&ui, &format!("refresh-downloading-{theme}-{language}.png"));
+
+            ui.set_remote_notice("".into());
+            assert!(has_label(downloading));
+            ui.set_ds_syncing(false);
+            theme_settings.set_ui_scale(1.0);
+            mock_elapsed_time(Duration::ZERO);
+            assert!(!has_label(downloading) && !has_label(decompressing));
+
+            let failed = localized("同步失败，请重试", "Sync failed, try again");
+            ui.set_remote_notice_kind(2);
+            ui.set_remote_notice(failed.into());
+            mock_elapsed_time(Duration::ZERO);
+            let retry = localized("立即重试", "Retry now");
+            click_label(&ui, retry);
+            assert_eq!(clicks.get(), 3);
+            ui.set_vi_state(1);
+            assert!(ui.get_background_blocked());
+            click_label(&ui, failed);
+            assert_eq!(clicks.get(), 3);
+            ui.hide().unwrap();
+        }
+    }
+}
+
+#[test]
 fn source_label_hover_reveals_full_remote_status_without_changing_search() {
     use i_slint_backend_testing::{AccessibleRole, ElementHandle};
     use slint::platform::WindowEvent;
@@ -993,17 +1106,17 @@ fn list_font_size_changes_only_list_rows_and_row_height() {
 fn default_theme_applied_from_rust_is_pixel_identical() {
     use crate::theme::{apply_font_sizes, apply_theme, theme_id, theme_index};
     init_software_backend();
-    assert_eq!(theme_index("default"), 0);
+    assert_eq!(theme_index("default-2"), 0);
     assert_eq!(theme_index("unknown"), 0);
-    assert_eq!(theme_id(0), "default");
-    assert_eq!(theme_id(7), "default");
+    assert_eq!(theme_id(0), "default-2");
+    assert_eq!(theme_id(-1), "default-2");
     let shot = |apply: bool| {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(slint::LogicalSize::new(1080.0, 700.0));
         ui.set_rows(synthetic_rows());
         ui.set_folders(synthetic_folders());
         if apply {
-            apply_theme(&ui, "default");
+            apply_theme(&ui, "default-2");
             apply_font_sizes(&ui, 13, 13);
             assert_eq!(ui.get_theme_index(), 0);
         }
@@ -1245,8 +1358,9 @@ fn view_theme_menu_keyboard_selection_applies_the_requested_style() {
         .into_iter()
         .enumerate()
         {
-            open_menu(&ui, if chinese { "视图" } else { "View" });
-            // Theme is the first View command; Right enters its registered choices.
+            open_menu(&ui, if chinese { "设置" } else { "Settings" });
+            // Theme follows Global settings in Settings; Right enters its registered choices.
+            send_keys(&ui, &[Key::DownArrow.into()]);
             send_keys(&ui, &[Key::DownArrow.into()]);
             send_keys(&ui, &[Key::RightArrow.into()]);
             for _ in 0..=theme_index(id) {

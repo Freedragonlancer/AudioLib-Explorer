@@ -834,6 +834,17 @@ fn decode_cursor(value: &str) -> Result<Cursor> {
     })
 }
 
+/// Validate the native tier anchor before seeking in a completed global order.
+pub(crate) fn continuation_id(raw: &str) -> Result<i64> {
+    let cursor = decode_cursor(raw)?;
+    if cursor.rev != SEARCH_PATH_REV {
+        return Err(Error::Validation(
+            "CURSOR_STALE: directory search revision changed".into(),
+        ));
+    }
+    Ok(cursor.id)
+}
+
 /// Inputs for one directory-aware page. `offset` is ignored when `cursor` is set.
 #[derive(Clone, Copy)]
 pub(crate) struct DirSearch<'a> {
@@ -849,7 +860,16 @@ pub(crate) struct DirSearch<'a> {
 }
 
 /// One page of directory-aware hits.
-pub(crate) fn search(request: &DirSearch<'_>) -> Result<DirPage> {
+#[cfg(test)]
+fn search(request: &DirSearch<'_>) -> Result<DirPage> {
+    search_with_ranking(request, |_| Ok(None), |_, _| Ok(()))
+}
+
+pub(crate) fn search_with_ranking(
+    request: &DirSearch<'_>,
+    collect_main: impl FnOnce(&str) -> Result<Option<crate::search_rank_parallel::RankedRows>>,
+    retain: impl FnOnce(String, MainScores) -> Result<()>,
+) -> Result<DirPage> {
     let DirSearch {
         conn,
         cache,
@@ -875,40 +895,13 @@ pub(crate) fn search(request: &DirSearch<'_>) -> Result<DirPage> {
             cursor.rev
         )));
     }
-    let index = load_index(conn, cache)?;
-    let mut sets = Vec::with_capacity(terms.len());
-    for term in &terms {
-        let matched = compile_query_columns(jieba, &t3_norm(term), PATH_RAW, PATH_DERIVED)?;
-        sets.push(segment_matches(conn, &matched)?);
+    // The outer availability probe precedes opening this snapshot. A full
+    // main prefix must still honor a directory upgrade or invalidation since then.
+    if !ready(conn)? {
+        return Err(Error::Busy(
+            "Directory path index needs preparation before search".into(),
+        ));
     }
-    // Unassigned files are library members too. Count in this pinned read snapshot,
-    // independently of legacy folder statistics or the directory-index cache.
-    let total_files: i64 = conn
-        .query_row("SELECT COUNT(*) FROM audio_files", [], |row| row.get(0))
-        .map_err(db_error)?;
-    for set in &mut sets {
-        if path_set_too_wide(estimate(set, &index), total_files) {
-            set.clear();
-        }
-    }
-    // A term with no directory hit can still be satisfied by the main index. One
-    // posting is enough to prove that. Zero postings means every tier is empty,
-    // so the full main AND and the nopath scan never start.
-    for (index_term, term) in terms.iter().enumerate() {
-        if !sets[index_term].is_empty() {
-            continue;
-        }
-        let main = compile_query(jieba, term)?;
-        if !main_has_hit(conn, &main)? {
-            return Ok(DirPage {
-                hits: Vec::new(),
-                short_circuited: true,
-                has_more: false,
-                observed_count: 0,
-            });
-        }
-    }
-
     let skip = if cursor.is_some() { 0 } else { offset };
     let want = skip.saturating_add(limit).saturating_add(1);
     let mut produced = Vec::new();
@@ -916,9 +909,63 @@ pub(crate) fn search(request: &DirSearch<'_>) -> Result<DirPage> {
         let after = cursor
             .filter(|item| item.tier == 0)
             .map(|item| (item.score, item.id));
-        produced.extend(tier0(conn, &full_match, after, want, visibility)?);
+        if cursor.is_none() && offset == 0 {
+            let (hits, ranked) = first_main_hits(
+                conn,
+                &full_match,
+                want,
+                visibility,
+                crate::search_cache::MAX_RANKED_IDS,
+                |query| {
+                    if terms.len() > 1 {
+                        collect_main(query)
+                    } else {
+                        Ok(None)
+                    }
+                },
+            )?;
+            produced.extend(hits);
+            if let Some(ranked) = ranked {
+                retain(full_match.clone(), ranked)?;
+            }
+        } else {
+            produced.extend(tier0(conn, &full_match, after, want, visibility)?);
+        }
     }
     if produced.len() < want {
+        let index = load_index(conn, cache)?;
+        let mut sets = Vec::with_capacity(terms.len());
+        for term in &terms {
+            let matched = compile_query_columns(jieba, &t3_norm(term), PATH_RAW, PATH_DERIVED)?;
+            sets.push(segment_matches(conn, &matched)?);
+        }
+        // Unassigned files are library members too. Count in this pinned read snapshot,
+        // independently of legacy folder statistics or the directory-index cache.
+        let total_files: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audio_files", [], |row| row.get(0))
+            .map_err(db_error)?;
+        for set in &mut sets {
+            if path_set_too_wide(estimate(set, &index), total_files) {
+                set.clear();
+            }
+        }
+        // A term absent from both indexes makes every tier empty. A single
+        // main posting is enough to decide whether directory expansion can help.
+        for (index_term, term) in terms.iter().enumerate() {
+            if !sets[index_term].is_empty() {
+                continue;
+            }
+            let main = compile_query(jieba, term)?;
+            if !main_has_hit(conn, &main)? {
+                return Ok(DirPage {
+                    hits: Vec::new(),
+                    short_circuited: true,
+                    has_more: false,
+                    observed_count: 0,
+                });
+            }
+        }
+
         let term_match = terms
             .iter()
             .map(|term| compile_query(jieba, term))
@@ -965,6 +1012,96 @@ pub(crate) fn search(request: &DirSearch<'_>) -> Result<DirPage> {
         has_more,
         observed_count,
     })
+}
+
+/// Scores belong to a single pinned snapshot. The foreground orders its visible
+/// prefix; the folder worker completes the canonical ordering when needed.
+pub(crate) struct MainScores(Vec<(i64, f64)>);
+
+fn rank_order(a: &(i64, f64), b: &(i64, f64)) -> std::cmp::Ordering {
+    a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0))
+}
+
+impl MainScores {
+    pub(crate) fn ranked_ids(mut self) -> Vec<i64> {
+        self.0.sort_unstable_by(rank_order);
+        let mut ids: Vec<_> = self.0.into_iter().map(|(id, _)| id).collect();
+        ids.shrink_to_fit();
+        ids
+    }
+}
+
+fn first_main_hits(
+    conn: &Connection,
+    query: &str,
+    want: usize,
+    visibility: FileVisibility,
+    rank_limit: usize,
+    collect_main: impl FnOnce(&str) -> Result<Option<crate::search_rank_parallel::RankedRows>>,
+) -> Result<(Vec<DirHit>, Option<MainScores>)> {
+    let all_visible = visibility == FileVisibility::All
+        || (visibility == FileVisibility::Present
+            && !conn
+                .prepare_cached("SELECT 1 FROM audio_files INDEXED BY idx_audio_files_not_present WHERE missing IS NOT 0 LIMIT 1")
+                .map_err(db_error)?
+                .exists([])
+                .map_err(db_error)?);
+    if all_visible && let Some(scores) = collect_main(query)? {
+        let len = scores.len();
+        return Ok(main_prefix(scores, len, want));
+    }
+    let visible = if all_visible {
+        "1".to_owned()
+    } else {
+        format!(
+            "EXISTS (SELECT 1 FROM audio_files af WHERE af.id=audio_search.rowid AND {})",
+            visibility_sql(visibility)
+        )
+    };
+    let sql = format!(
+        "SELECT rowid,bm25(audio_search),{visible}
+                     FROM audio_search WHERE audio_search MATCH ?1 LIMIT ?2"
+    );
+    let mut stmt = conn.prepare_cached(&sql).map_err(db_error)?;
+    let mut rows = stmt
+        .query(params![query, rank_limit as i64 + 1])
+        .map_err(db_error)?;
+    let mut scores = Vec::new();
+    let mut visible_len = 0;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        if scores.len() == rank_limit {
+            // An unordered prefix cannot establish a rank. The fallback sorts
+            // all visible postings using SQLite's bounded page-size sorter.
+            drop(rows);
+            drop(scores);
+            return Ok((tier0(conn, query, None, want, visibility)?, None));
+        }
+        let last = scores.len();
+        scores.push((row.get(0).map_err(db_error)?, row.get(1).map_err(db_error)?));
+        if all_visible || row.get::<_, bool>(2).map_err(db_error)? {
+            scores.swap(visible_len, last);
+            visible_len += 1;
+        }
+    }
+    Ok(main_prefix(scores, visible_len, want))
+}
+
+fn main_prefix(
+    mut scores: crate::search_rank_parallel::RankedRows,
+    visible_len: usize,
+    want: usize,
+) -> (Vec<DirHit>, Option<MainScores>) {
+    let visible = &mut scores[..visible_len];
+    if want < visible_len {
+        visible.select_nth_unstable_by(want, rank_order);
+    }
+    let prefix = &mut visible[..want.min(visible_len)];
+    prefix.sort_unstable_by(rank_order);
+    let hits = prefix
+        .iter()
+        .map(|&(id, score)| DirHit { tier: 0, score, id })
+        .collect();
+    (hits, Some(MainScores(scores)))
 }
 
 fn tier0(
@@ -1642,6 +1779,39 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[test]
+    fn capped_first_ranking_preserves_visible_hits_past_the_cutoff() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE audio_search USING fts5(filename);
+             CREATE TABLE audio_files(id INTEGER PRIMARY KEY, missing INTEGER);
+             CREATE INDEX idx_audio_files_not_present ON audio_files(id) WHERE missing IS NOT 0;
+             INSERT INTO audio_search(rowid,filename) VALUES
+                (1,'impact'), (2,'impact'), (3,'impact'), (4,'impact'), (5,'impact');
+             INSERT INTO audio_files VALUES (1,1),(2,1),(3,0),(4,0),(5,0);",
+        )
+        .unwrap();
+        // Equal scores force ID to break ties. The visible rows begin after
+        // the sentinel, at the sentinel, or inside the retained prefix.
+        for cap in [1, 2, 3, 5] {
+            for want in [1, 3, 5] {
+                let (hits, ranking) =
+                    first_main_hits(&conn, "impact", want, FileVisibility::Present, cap, |_| {
+                        Ok(None)
+                    })
+                    .unwrap();
+                assert_eq!(
+                    hits.iter().map(|hit| hit.id).collect::<Vec<_>>(),
+                    [3, 4, 5][..want.min(3)]
+                );
+                assert_eq!(
+                    ranking.map(MainScores::ranked_ids),
+                    (cap == 5).then(|| vec![1, 2, 3, 4, 5])
+                );
+            }
+        }
+    }
+
+    #[test]
     fn normalization_folds_fullwidth_and_keeps_halfwidth() {
         assert_eq!(t3_norm("Ｋｉｔ"), "Kit");
         assert_eq!(t3_norm("Kit"), "Kit");
@@ -1777,6 +1947,37 @@ mod tests {
             .into_iter()
             .map(|file| file.id)
             .collect()
+    }
+
+    #[test]
+    fn full_main_page_does_not_load_directory_runs() {
+        let (_temp, provider) = library();
+        let conn = provider.reader().unwrap();
+        conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            AuthAction::Read {
+                table_name: "audio_dir_runs",
+                column_name: "lo",
+            } => Authorization::Deny,
+            _ => Authorization::Allow,
+        }))
+        .unwrap();
+        let result = search(&DirSearch {
+            conn: &conn,
+            cache: &provider.dir_index,
+            jieba: &provider.tokenizer,
+            query: "explosion",
+            scope: SearchScope::All,
+            visibility: FileVisibility::Present,
+            cursor: None,
+            offset: 0,
+            limit: 1,
+        })
+        .unwrap();
+        conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
+        assert!(result.has_more);
+        assert_eq!(result.hits[0].tier, 0);
+        assert_eq!(result.observed_count, 2);
     }
 
     #[test]
