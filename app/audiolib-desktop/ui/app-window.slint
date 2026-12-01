@@ -3199,8 +3199,9 @@ export component AppWindow inherits Window {
             MenuSeparator { }
             // Column headers sort; modification time has no column, so it is chosen here.
             Menu { title: (root.chinese ? "排序：" : "Sort: ") + root.sort-label; enabled: root.menu-ready;
-                MenuItem { title: root.chinese ? "修改时间（新 → 旧）" : "Modified (newest first)"; enabled: root.menu-ready; checkable: true; checked: root.sort-index == 6 && root.sort-descending; activated => { root.sort-index = 6; root.sort-descending = true; root.filter-requested(); root.table-layout-changed(); } }
-                MenuItem { title: root.chinese ? "修改时间（旧 → 新）" : "Modified (oldest first)"; enabled: root.menu-ready; checkable: true; checked: root.sort-index == 6 && !root.sort-descending; activated => { root.sort-index = 6; root.sort-descending = false; root.filter-requested(); root.table-layout-changed(); } }
+                // The active direction follows the table order, including header clicks and reset.
+                MenuItem { title: (root.sort-index == 6 && root.sort-descending ? "●  " : "○  ") + (root.chinese ? "修改时间（新 → 旧）" : "Modified (newest first)"); enabled: root.menu-ready; activated => { root.sort-index = 6; root.sort-descending = true; root.filter-requested(); root.table-layout-changed(); } }
+                MenuItem { title: (root.sort-index == 6 && !root.sort-descending ? "●  " : "○  ") + (root.chinese ? "修改时间（旧 → 新）" : "Modified (oldest first)"); enabled: root.menu-ready; activated => { root.sort-index = 6; root.sort-descending = false; root.filter-requested(); root.table-layout-changed(); } }
                 MenuSeparator { }
                 MenuItem { title: root.chinese ? "默认排序" : "Default order"; enabled: root.menu-ready && root.sort-index != 0; activated => { root.sort-table(0); } }
             }
