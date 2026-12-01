@@ -1358,8 +1358,9 @@ fn view_theme_menu_keyboard_selection_applies_the_requested_style() {
         .into_iter()
         .enumerate()
         {
-            open_menu(&ui, if chinese { "视图" } else { "View" });
-            // Theme is the first View command; Right enters its registered choices.
+            open_menu(&ui, if chinese { "设置" } else { "Settings" });
+            // Theme follows Global settings in Settings; Right enters its registered choices.
+            send_keys(&ui, &[Key::DownArrow.into()]);
             send_keys(&ui, &[Key::DownArrow.into()]);
             send_keys(&ui, &[Key::RightArrow.into()]);
             for _ in 0..=theme_index(id) {

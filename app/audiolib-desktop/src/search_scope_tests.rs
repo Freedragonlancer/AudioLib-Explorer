@@ -45,7 +45,7 @@ fn search_scope_menu_tracks_the_active_task_and_reselection() {
             ]
         };
         for next in [1, 1, 2, 3, 0] {
-            open_menu(&ui, if chinese { "音效库" } else { "Library" });
+            open_menu(&ui, if chinese { "检索" } else { "Search" });
             for key in [Key::DownArrow, Key::DownArrow, Key::RightArrow] {
                 send_keys(&ui, &[key.into()]);
             }
