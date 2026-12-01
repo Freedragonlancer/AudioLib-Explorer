@@ -313,6 +313,7 @@ component IconSegment inherits Rectangle {
 component SegmentTab inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    in property <bool> compact: false;
     in property <string> action-label: root.label;
     in property <bool> active: false;
     in property <int> count: 0;
@@ -332,13 +333,13 @@ component SegmentTab inherits Rectangle {
     drop-shadow-color: #00000070;
     border-width: tab-focus.has-focus ? 1px : 0px;
     border-color: Theme.accent;
-    HorizontalLayout { alignment: center; spacing: 6px * Theme.ui-scale;
+    HorizontalLayout { alignment: center; spacing: (root.compact ? 0px : 6px) * Theme.ui-scale;
         Image {
-            y: (parent.height - self.height) / 2; width: 14px * Theme.ui-scale; height: 14px * Theme.ui-scale;
+            y: (parent.height - self.height) / 2; width: (root.compact ? 0px : 14px) * Theme.ui-scale; height: 14px * Theme.ui-scale;
             source: root.icon; image-fit: contain; accessible-role: none;
             colorize: root.active ? Theme.navigation-ink : (tab-hit.has-hover ? Theme.dim : Theme.muted);
         }
-        Text { text: root.label; color: root.active ? Theme.text(0, 0, Theme.ink) : (tab-hit.has-hover ? Theme.text(0, 1, Theme.dim) : Theme.text(0, 2, Theme.muted)); font-size: Theme.font(12); font-weight: root.active ? 600 : 400; vertical-alignment: center; }
+        Text { text: root.label; color: root.active ? Theme.text(0, 0, Theme.ink) : (tab-hit.has-hover ? Theme.text(0, 1, Theme.dim) : Theme.text(0, 2, Theme.muted)); font-size: Theme.font(root.compact ? 10 : 12); font-weight: root.active ? 600 : 400; vertical-alignment: center; }
         if root.count > 0: CountBadge { y: (parent.height - self.height) / 2; count: root.count; }
     }
     tab-focus := FocusScope {
@@ -562,47 +563,6 @@ component PaneDivider inherits Rectangle {
             }
         }
     }
-}
-
-// Section headers stay reachable while their lists are collapsed.
-component SidebarSectionHeader inherits Rectangle {
-    in property <string> label;
-    in property <string> action-label;
-    in property <string> suffix;
-    in property <bool> expanded: true;
-    in property <bool> enabled: true;
-    callback toggled();
-    accessible-role: button;
-    accessible-label: root.action-label;
-    accessible-checkable: true;
-    accessible-checked: root.expanded;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.toggled(); } }
-    forward-focus: header-focus;
-    border-radius: 4px * Theme.ui-scale;
-    border-width: header-focus.has-focus ? 1px : 0px;
-    border-color: Theme.accent;
-    background: Theme.interactive-fill(false, header-hit.has-hover, header-hit.pressed, transparent);
-    HorizontalLayout { spacing: 5px * Theme.ui-scale;
-        disclosure-icon := Image { width: 12px * Theme.ui-scale; height: 12px * Theme.ui-scale; y: (parent.height - self.height) / 2;
-            // The software renderer does not rotate items; select the vector direction directly.
-            source: root.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg");
-            colorize: header-hit.has-hover || header-focus.has-focus ? Theme.ink : Theme.dim;
-            accessible-role: none;
-        }
-        Label { text-module: 1; horizontal-stretch: 1; text: root.label; font-size: Theme.font(11); font-weight: 600; }
-        Label { text-module: 1; text: root.suffix; font-size: Theme.font(9); color: Theme.text(1, 6, Theme.accent); }
-    }
-    header-focus := FocusScope {
-        enabled: root.enabled; focus-on-click: false;
-        key-pressed(event) => {
-            if event.text == " " || event.text == Key.Return { root.toggled(); return accept; }
-            if event.text == Key.LeftArrow && root.expanded { root.toggled(); return accept; }
-            if event.text == Key.RightArrow && !root.expanded { root.toggled(); return accept; }
-            reject
-        }
-    }
-    header-hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { header-focus.focus(); root.toggled(); } }
 }
 
 component LibraryListRow inherits Rectangle {
@@ -3466,11 +3426,12 @@ main-scroll := ScrollView {
                     Rectangle { height: 32px * Theme.ui-scale; background: Theme.trough; border-radius: 8px * Theme.ui-scale;
                         accessible-role: tab-list; accessible-label: root.chinese ? "素材库页面" : "Library pages";
                         HorizontalLayout { padding: 3px * Theme.ui-scale; spacing: 3px * Theme.ui-scale;
-                            SegmentTab { horizontal-stretch: 1; preferred-width: 0px; icon: @image-url("icons/folder.svg"); label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; active: root.library-sidebar-page == 0; clicked => { if !root.background-blocked { root.library-sidebar-page = 0; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } } }
-                            SegmentTab { horizontal-stretch: 1; preferred-width: 0px; icon: @image-url("icons/star.svg"); label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "收藏页" : "Favorites page"; active: root.library-sidebar-page == 1; clicked => { if !root.background-blocked { root.library-sidebar-page = 1; if root.favorites-category == 0 { root.favorites-only = true; root.all-library-requested(); } } } }
+                            SegmentTab { horizontal-stretch: 1; preferred-width: 0px; compact: root.sidebar-width < 250px * Theme.ui-scale; icon: @image-url("icons/folder.svg"); label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; active: root.library-sidebar-page == 0; clicked => { if !root.background-blocked { root.library-sidebar-page = 0; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } } }
+                            library-page-tab := SegmentTab { horizontal-stretch: 1; preferred-width: 0px; compact: root.sidebar-width < 250px * Theme.ui-scale; icon: @image-url("icons/collection.svg"); label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; active: root.library-sidebar-page == 2; clicked => { if !root.background-blocked { root.library-sidebar-page = 2; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } } }
+                            SegmentTab { horizontal-stretch: 1; preferred-width: 0px; compact: root.sidebar-width < 250px * Theme.ui-scale; icon: @image-url("icons/star.svg"); label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "收藏页" : "Favorites page"; active: root.library-sidebar-page == 1; clicked => { if !root.background-blocked { root.library-sidebar-page = 1; if root.favorites-category == 0 { root.favorites-only = true; root.all-library-requested(); } } } }
                         }
                     }
-                    if root.library-sidebar-page == 0: Action { text-module: 1; height: 32px * Theme.ui-scale; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.favorites-only = false; root.all-library-requested(); } }
+                    if root.library-sidebar-page != 1: Action { text-module: 1; height: 32px * Theme.ui-scale; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.favorites-only = false; root.all-library-requested(); } }
                     if root.library-sidebar-page == 1: VerticalLayout { spacing: 5px * Theme.ui-scale;
                         Action { text-module: 1; height: 30px * Theme.ui-scale; active: root.favorites-category == 0; enabled: !root.background-blocked; label: root.chinese ? "单个音频" : "Audio files"; action-label: root.chinese ? "音频收藏分类" : "Audio favorites category"; clicked => { root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
                         Action { text-module: 1; height: 30px * Theme.ui-scale; active: root.favorites-category == 1; enabled: !root.background-blocked; label: root.chinese ? "搜索任务" : "Search tasks"; action-label: root.chinese ? "搜索任务收藏分类" : "Search task favorites category"; clicked => { root.favorites-category = 1; } }
@@ -3505,32 +3466,14 @@ main-scroll := ScrollView {
                     }
                     if root.library-sidebar-page == 1 && root.favorites-category == 0: Rectangle { vertical-stretch: 1; }
                     directory-sections := Rectangle {
-                        visible: root.library-sidebar-page == 0;
-                        vertical-stretch: root.library-sidebar-page == 0 ? 1 : 0;
-                        min-height: root.library-sidebar-page == 0 ? self.fixed-height + (root.folders-section-expanded ? 68px * Theme.ui-scale : 0px) + (self.libraries-expanded ? 60px * Theme.ui-scale : 0px) : 0px;
-                        max-height: root.library-sidebar-page == 0 ? 100000px : 0px;
-                        private property <bool> has-libraries: root.albums.length > 0;
-                        private property <bool> libraries-expanded: self.has-libraries && root.libraries-section-expanded;
-                        private property <bool> both-expanded: root.folders-section-expanded && self.libraries-expanded;
-                        private property <length> header-height: 24px * Theme.ui-scale;
-                        private property <length> list-gap: 4px * Theme.ui-scale;
-                        private property <length> divider-height: self.both-expanded ? 12px * Theme.ui-scale : (self.has-libraries ? 8px * Theme.ui-scale : 0px);
-                        private property <length> fixed-height: self.header-height * (self.has-libraries ? 2 : 1) + (root.folders-section-expanded ? self.list-gap : 0px) + (self.libraries-expanded ? self.list-gap : 0px) + self.divider-height;
-                        private property <length> list-budget: max(0px, self.height - self.fixed-height);
-                        private property <length> folder-height: !root.folders-section-expanded ? 0px : !self.libraries-expanded ? self.list-budget : clamp(self.list-budget * clamp(root.folders-section-ratio, 0.1, 0.9), 68px * Theme.ui-scale, max(68px * Theme.ui-scale, self.list-budget - 60px * Theme.ui-scale));
-                        SidebarSectionHeader {
-                            x: 0px; y: 0px;
-                            width: parent.width; height: directory-sections.header-height;
-                            label: root.chinese ? "文件夹" : "FOLDERS"; suffix: root.folder-counts-pending ? root.folder-progress : "";
-                            action-label: root.chinese ? "文件夹分区" : "Folders section";
-                            expanded: root.folders-section-expanded; enabled: !root.background-blocked;
-                            toggled => { root.folders-section-expanded = !root.folders-section-expanded; root.pane-layout-changed(); }
-                        }
-                        // Keep two directory rows usable while the album list shares a short sidebar.
+                        visible: root.library-sidebar-page != 1;
+                        vertical-stretch: root.library-sidebar-page != 1 ? 1 : 0;
+                        min-height: root.library-sidebar-page != 1 ? 60px * Theme.ui-scale : 0px;
+                        max-height: root.library-sidebar-page != 1 ? 100000px : 0px;
                         folder-focus := FocusScope {
-                            x: 0px; y: directory-sections.header-height + (root.folders-section-expanded ? directory-sections.list-gap : 0px);
-                            width: parent.width; height: directory-sections.folder-height;
-                            visible: root.folders-section-expanded; enabled: !root.background-blocked && root.library-sidebar-page == 0 && root.folders-section-expanded;
+                            x: 0px; y: 0px;
+                            width: parent.width; height: parent.height;
+                            visible: root.library-sidebar-page == 0; enabled: !root.background-blocked && root.library-sidebar-page == 0;
                             key-pressed(event) => {
                                 let index = clamp(root.selected-folder, 0, root.folders.length - 1);
                                 if root.folders.length == 0 { return reject; }
@@ -3576,31 +3519,12 @@ main-scroll := ScrollView {
                             }
                         }
                         }
-                        if directory-sections.both-expanded: SidebarSectionDivider {
-                            width: parent.width; height: directory-sections.divider-height;
-                            y: folder-focus.y + folder-focus.height;
-                            pane-height: directory-sections.folder-height; enabled: !root.background-blocked;
-                            label: root.chinese ? "调整文件夹和音效库高度" : "Resize folder and library heights";
-                            help: root.chinese ? "拖动调整文件夹和音效库高度；上下方向键微调" : "Drag to resize folder and library heights; Up/Down keys adjust height";
-                            resized(height) => { root.folders-section-ratio = clamp(clamp(height, 68px * Theme.ui-scale, max(68px * Theme.ui-scale, directory-sections.list-budget - 60px * Theme.ui-scale)) / max(1px, directory-sections.list-budget), 0.1, 0.9); }
-                            finished => { root.pane-layout-changed(); }
-                        }
                         // Library/album groups declared by the files themselves. Clicking one
                         // filters the results; clicking the active one clears the filter.
-                        libraries-header := SidebarSectionHeader {
-                            x: 0px;
-                            visible: directory-sections.has-libraries;
-                            width: parent.width - (directory-sections.has-libraries ? 36px * Theme.ui-scale : 0px); height: directory-sections.has-libraries ? directory-sections.header-height : 0px;
-                            y: folder-focus.y + folder-focus.height + directory-sections.divider-height;
-                            label: root.chinese ? "音效库" : "LIBRARIES";
-                            action-label: root.chinese ? "音效库分区" : "Libraries section";
-                            expanded: root.libraries-section-expanded; enabled: !root.background-blocked && directory-sections.has-libraries;
-                            toggled => { root.libraries-section-expanded = !root.libraries-section-expanded; root.pane-layout-changed(); }
-                        }
-                        if directory-sections.has-libraries: album-display-action := Action {
+                        if root.library-sidebar-page == 2: album-display-action := Action {
                             x: parent.width - 36px * Theme.ui-scale;
-                            y: libraries-header.y;
-                            width: 36px * Theme.ui-scale; height: directory-sections.header-height;
+                            y: 0px;
+                            width: 36px * Theme.ui-scale; height: 28px * Theme.ui-scale;
                             label: ""; subtle: true;
                             action-label: root.chinese ? "选择音效库显示内容" : "Choose library display fields";
                             enabled: !root.background-blocked;
@@ -3612,7 +3536,7 @@ main-scroll := ScrollView {
                             Tooltip { text: @markdown("\{album-display-action.action-label}"); }
                         }
                         album-display-popup := AlbumDisplayPopup {
-                            x: parent.width - self.width; y: libraries-header.y + libraries-header.height;
+                            x: parent.width - self.width; y: 28px * Theme.ui-scale;
                             chinese: root.chinese; enabled: !root.background-blocked;
                             show-cover: root.album-show-cover; show-name: root.album-show-name; show-count: root.album-show-count;
                             field-toggled(field) => {
@@ -3623,9 +3547,9 @@ main-scroll := ScrollView {
                             }
                         }
                         album-list := ListView {
-                            x: 0px; y: libraries-header.y + libraries-header.height + (directory-sections.libraries-expanded ? directory-sections.list-gap : 0px);
-                            width: parent.width; height: directory-sections.libraries-expanded ? directory-sections.list-budget - directory-sections.folder-height : 0px;
-                            visible: directory-sections.libraries-expanded;
+                            x: 0px; y: 28px * Theme.ui-scale;
+                            width: parent.width; height: max(0px, parent.height - self.y);
+                            visible: root.library-sidebar-page == 2;
                             viewport-width: self.visible-width; accessible-role: list;
                             for album in root.albums: album-row := LibraryListRow {
                                 x: 0px; width: max(0px, album-list.visible-width - root.vertical-scrollbar-inset);
@@ -4331,8 +4255,10 @@ main-scroll := ScrollView {
                         Image { width: 18px * Theme.ui-scale; source: @image-url("icons/folder.svg"); colorize: Theme.accent; image-fit: contain; accessible-role: none; }
                         Text { text: root.chinese ? "音效库" : "Library"; color: Theme.text(1, 0, Theme.ink); font-size: Theme.font(14); font-weight: 600; vertical-alignment: center; }
                     }
-                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/folder.svg"); active: root.library-sidebar-page == 0 && root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; action-label: root.chinese ? "目录页" : "Folders page"; clicked => { root.library-sidebar-page = 0; root.favorites-only = false; root.all-library-requested(); } }
+                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/folder.svg"); active: root.library-sidebar-page == 0; enabled: !root.background-blocked; label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; clicked => { root.library-sidebar-page = 0; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } }
+                    studio-library-page-tab := StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/collection.svg"); active: root.library-sidebar-page == 2; enabled: !root.background-blocked; label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; clicked => { root.library-sidebar-page = 2; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } }
                     StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.library-sidebar-page == 1; enabled: !root.background-blocked; label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "我的收藏" : "My favorites"; clicked => { root.library-sidebar-page = 1; root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
+                    if root.library-sidebar-page != 1: StudioAction { text-module: 1; height: 34px * Theme.ui-scale; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.favorites-only = false; root.all-library-requested(); } }
                     StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; subtle: true; icon: @image-url("icons/history.svg"); enabled: !root.background-blocked; label: root.chinese ? "最近使用" : "Recent playback"; clicked => { root.open-history(1); } }
                     if root.library-sidebar-page == 1: VerticalLayout { spacing: 5px * Theme.ui-scale;
                         StudioAction { text-module: 1; height: 30px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.favorites-category == 0; enabled: !root.background-blocked; label: root.chinese ? "单个音频" : "Audio files"; action-label: root.chinese ? "音频收藏分类" : "Audio favorites category"; clicked => { root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
@@ -4368,33 +4294,14 @@ main-scroll := ScrollView {
                     }
                     if root.library-sidebar-page == 1 && root.favorites-category == 0: Rectangle { vertical-stretch: 1; }
                     studio-directory-sections := Rectangle {
-                        visible: root.library-sidebar-page == 0;
-                        vertical-stretch: root.library-sidebar-page == 0 ? 1 : 0;
-                        min-height: root.library-sidebar-page == 0 ? self.fixed-height + (root.folders-section-expanded ? 68px * Theme.ui-scale : 0px) + (self.libraries-expanded ? 60px * Theme.ui-scale : 0px) : 0px;
-                        max-height: root.library-sidebar-page == 0 ? 100000px : 0px;
-                        private property <bool> has-libraries: root.albums.length > 0;
-                        private property <bool> libraries-expanded: self.has-libraries && root.libraries-section-expanded;
-                        private property <bool> both-expanded: root.folders-section-expanded && self.libraries-expanded;
-                        private property <length> header-height: 24px * Theme.ui-scale;
-                        private property <length> list-gap: 4px * Theme.ui-scale;
-                        private property <length> divider-height: self.both-expanded ? 12px * Theme.ui-scale : (self.has-libraries ? 8px * Theme.ui-scale : 0px);
-                        private property <length> fixed-height: self.header-height * (self.has-libraries ? 2 : 1) + (root.folders-section-expanded ? self.list-gap : 0px) + (self.libraries-expanded ? self.list-gap : 0px) + self.divider-height;
-                        private property <length> list-budget: max(0px, self.height - self.fixed-height);
-                        private property <length> folder-height: !root.folders-section-expanded ? 0px : !self.libraries-expanded ? self.list-budget : clamp(self.list-budget * clamp(root.folders-section-ratio, 0.1, 0.9), 68px * Theme.ui-scale, max(68px * Theme.ui-scale, self.list-budget - 60px * Theme.ui-scale));
-                        SidebarSectionHeader {
-                            x: 0px; y: 0px;
-                            width: parent.width; height: studio-directory-sections.header-height;
-                            label: root.chinese ? "素材目录" : "FOLDERS";
-                            suffix: root.folder-counts-pending ? root.folder-progress : "";
-                            action-label: root.chinese ? "文件夹分区" : "Folders section";
-                            expanded: root.folders-section-expanded; enabled: !root.background-blocked;
-                            toggled => { root.folders-section-expanded = !root.folders-section-expanded; root.pane-layout-changed(); }
-                        }
-                        // Keep two directory rows usable while the album list shares a short sidebar.
+                        visible: root.library-sidebar-page != 1;
+                        vertical-stretch: root.library-sidebar-page != 1 ? 1 : 0;
+                        min-height: root.library-sidebar-page != 1 ? 60px * Theme.ui-scale : 0px;
+                        max-height: root.library-sidebar-page != 1 ? 100000px : 0px;
                         studio-folder-focus := FocusScope {
-                            x: 0px; y: studio-directory-sections.header-height + (root.folders-section-expanded ? studio-directory-sections.list-gap : 0px);
-                            width: parent.width; height: studio-directory-sections.folder-height;
-                            visible: root.folders-section-expanded; enabled: !root.background-blocked && root.library-sidebar-page == 0 && root.folders-section-expanded;
+                            x: 0px; y: 0px;
+                            width: parent.width; height: parent.height;
+                            visible: root.library-sidebar-page == 0; enabled: !root.background-blocked && root.library-sidebar-page == 0;
                             key-pressed(event) => {
                                 let index = clamp(root.selected-folder, 0, root.folders.length - 1);
                                 if root.folders.length == 0 { return reject; }
@@ -4439,31 +4346,12 @@ main-scroll := ScrollView {
                             }
                         }
                         }
-                        if studio-directory-sections.both-expanded: SidebarSectionDivider {
-                            width: parent.width; height: studio-directory-sections.divider-height;
-                            y: studio-folder-focus.y + studio-folder-focus.height;
-                            pane-height: studio-directory-sections.folder-height; enabled: !root.background-blocked;
-                            label: root.chinese ? "调整文件夹和音效库高度" : "Resize folder and library heights";
-                            help: root.chinese ? "拖动调整文件夹和音效库高度；上下方向键微调" : "Drag to resize folder and library heights; Up/Down keys adjust height";
-                            resized(height) => { root.folders-section-ratio = clamp(clamp(height, 68px * Theme.ui-scale, max(68px * Theme.ui-scale, studio-directory-sections.list-budget - 60px * Theme.ui-scale)) / max(1px, studio-directory-sections.list-budget), 0.1, 0.9); }
-                            finished => { root.pane-layout-changed(); }
-                        }
                         // Library/album groups declared by the files themselves. Clicking one
                         // filters the results; clicking the active one clears the filter.
-                        studio-libraries-header := SidebarSectionHeader {
-                            x: 0px;
-                            visible: studio-directory-sections.has-libraries;
-                            width: parent.width - (studio-directory-sections.has-libraries ? 36px * Theme.ui-scale : 0px); height: studio-directory-sections.has-libraries ? studio-directory-sections.header-height : 0px;
-                            y: studio-folder-focus.y + studio-folder-focus.height + studio-directory-sections.divider-height;
-                            label: root.chinese ? "音效库" : "LIBRARIES";
-                            action-label: root.chinese ? "音效库分区" : "Libraries section";
-                            expanded: root.libraries-section-expanded; enabled: !root.background-blocked && studio-directory-sections.has-libraries;
-                            toggled => { root.libraries-section-expanded = !root.libraries-section-expanded; root.pane-layout-changed(); }
-                        }
-                        if studio-directory-sections.has-libraries: studio-album-display-action := StudioAction {
+                        if root.library-sidebar-page == 2: studio-album-display-action := StudioAction {
                             x: parent.width - 36px * Theme.ui-scale;
-                            y: studio-libraries-header.y;
-                            width: 36px * Theme.ui-scale; height: studio-directory-sections.header-height;
+                            y: 0px;
+                            width: 36px * Theme.ui-scale; height: 28px * Theme.ui-scale;
                             label: ""; subtle: true;
                             action-label: root.chinese ? "选择音效库显示内容" : "Choose library display fields";
                             enabled: !root.background-blocked;
@@ -4475,7 +4363,7 @@ main-scroll := ScrollView {
                             Tooltip { text: @markdown("\{studio-album-display-action.action-label}"); }
                         }
                         studio-album-display-popup := AlbumDisplayPopup {
-                            x: parent.width - self.width; y: studio-libraries-header.y + studio-libraries-header.height;
+                            x: parent.width - self.width; y: 28px * Theme.ui-scale;
                             chinese: root.chinese; enabled: !root.background-blocked;
                             show-cover: root.album-show-cover; show-name: root.album-show-name; show-count: root.album-show-count;
                             field-toggled(field) => {
@@ -4486,9 +4374,9 @@ main-scroll := ScrollView {
                             }
                         }
                         studio-album-list := ListView {
-                            x: 0px; y: studio-libraries-header.y + studio-libraries-header.height + (studio-directory-sections.libraries-expanded ? studio-directory-sections.list-gap : 0px);
-                            width: parent.width; height: studio-directory-sections.libraries-expanded ? studio-directory-sections.list-budget - studio-directory-sections.folder-height : 0px;
-                            visible: studio-directory-sections.libraries-expanded;
+                            x: 0px; y: 28px * Theme.ui-scale;
+                            width: parent.width; height: max(0px, parent.height - self.y);
+                            visible: root.library-sidebar-page == 2;
                             viewport-width: self.visible-width; accessible-role: list;
                             for album in root.albums: studio-album-row := LibraryListRow {
                                 x: 0px; width: max(0px, studio-album-list.visible-width - root.vertical-scrollbar-inset);
