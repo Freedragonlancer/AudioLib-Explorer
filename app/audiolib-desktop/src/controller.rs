@@ -1053,6 +1053,7 @@ pub struct Controller {
     search_publication: Mutex<Option<SearchPublication>>,
     search_cancel: Mutex<Arc<AtomicBool>>,
     facet_revision: AtomicU64,
+    displayed_album_revision: AtomicU64,
     artwork_job: Mutex<Option<ArtworkJob>>,
     artwork_inflight: Mutex<Option<(u64, i64, ArtworkFolderContext, u64)>>,
     artwork_override_migrations: Mutex<HashSet<(u64, String)>>,
@@ -1402,6 +1403,7 @@ impl Controller {
             search_publication: Mutex::new(None),
             search_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             facet_revision: AtomicU64::new(0),
+            displayed_album_revision: AtomicU64::new(0),
             artwork_job: Mutex::new(None),
             artwork_inflight: Mutex::new(None),
             artwork_override_migrations: Mutex::new(HashSet::new()),
@@ -4946,6 +4948,7 @@ impl Controller {
             rows.push((facet.album, facet.matching_count, thumbnail));
         }
         let generation = job.generation;
+        let facet_revision = job.facet_revision;
         let cancel = job.cancel.clone();
         post(ui, move |ui| {
             if confirmed.search_generation.load(Ordering::Acquire) != generation
@@ -4963,6 +4966,10 @@ impl Controller {
             );
             let current_artwork = confirmed.artwork_edit_generation.load(Ordering::Acquire)
                 == artwork_edit_generation;
+            // An album can keep its ID while a scan/relink changes its
+            // representative directory. Only reuse pixels from these same facets.
+            let same_facets =
+                confirmed.displayed_album_revision.load(Ordering::Acquire) == facet_revision;
             let previous = ui.get_albums();
             let rows: Vec<AlbumRow> = rows
                 .into_iter()
@@ -4970,6 +4977,9 @@ impl Controller {
                 .map(|(album, count, thumbnail)| {
                     let id = album.id.to_string();
                     let previous_cover = || {
+                        if !same_facets {
+                            return slint::Image::default();
+                        }
                         previous
                             .iter()
                             .find(|row| row.id.as_str() == id)
@@ -5008,6 +5018,9 @@ impl Controller {
                 })
                 .collect();
             ui.set_albums(ModelRc::new(VecModel::from(rows)));
+            confirmed
+                .displayed_album_revision
+                .store(facet_revision, Ordering::Release);
             if !ui.get_album_filter_unavailable()
                 && let Some(active) = ui
                     .get_albums()

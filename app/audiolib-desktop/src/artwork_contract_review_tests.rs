@@ -150,6 +150,21 @@ fn child_sidebar_cache_contention() {
         .expect("temporarily busy cache keeps the same cover");
     assert_eq!(pixels.width(), 3);
     assert_eq!(pixels.as_slice()[0].b, 255);
+
+    let rows = fixture.ui.get_albums();
+    let mut row = rows.row_data(0).unwrap();
+    row.name = "Awaiting invalidated facets".into();
+    rows.set_row_data(0, row);
+    // A semantic refresh, such as after a scan or relink, invalidates the old
+    // directory identity even if this search still returns the same album ID.
+    fixture.controller.request_search(&fixture.ui, true, false);
+    wait_for(&fixture.ui, |ui| {
+        ui.get_albums()
+            .row_data(0)
+            .is_some_and(|row| row.name == "Artwork album")
+    });
+    let row = fixture.ui.get_albums().row_data(0).unwrap();
+    assert_eq!(row.cover.size().width, 0);
     drop(held);
     finish(&fixture);
 }
