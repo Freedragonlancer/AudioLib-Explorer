@@ -6,8 +6,9 @@ use audiolib_remote::ArtworkReply;
 
 /// Busy replies retried after the first. Four cover reads at most.
 const ARTWORK_BUSY_RETRIES: u32 = 3;
-// Keep the 26-logical-pixel row thumbnail sharp on high-DPI displays.
+// Pixel budgets for compact and expanded library rows on high-DPI displays.
 const SIDEBAR_COVER_SIDE: u32 = 96;
+const LARGE_SIDEBAR_COVER_SIDE: u32 = 192;
 
 #[cfg(test)]
 #[path = "shared_album_artwork_migration_tests.rs"]
@@ -17,7 +18,52 @@ fn cn_or(chinese: bool, cn: &str, en: &str) -> String {
     if chinese { cn } else { en }.to_owned()
 }
 
+pub(super) fn sidebar_image(pixels: &image::RgbaImage) -> Image {
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        pixels.as_raw(),
+        pixels.width(),
+        pixels.height(),
+    ))
+}
+
+pub(super) struct SidebarCover {
+    pub(super) hint: Option<ArtworkFolderContext>,
+    pub(super) pixels: image::RgbaImage,
+}
+
 impl Controller {
+    /// Match the current album and folder before publishing a delayed background read.
+    pub(super) fn apply_sidebar_covers(
+        &self,
+        ui: &AppWindow,
+        batch: Vec<(usize, i64, SidebarCover)>,
+    ) {
+        let rows = ui.get_albums();
+        let provider = self.provider();
+        for (index, album_id, cover) in batch {
+            if self.remembered_album_folder(&provider, album_id) != cover.hint {
+                continue;
+            }
+            let id = album_id.to_string();
+            let at = if rows
+                .row_data(index)
+                .is_some_and(|row| row.id.as_str() == id)
+            {
+                Some(index)
+            } else {
+                rows.iter().position(|row| row.id.as_str() == id)
+            };
+            if let Some(at) = at
+                && let Some(mut row) = rows.row_data(at)
+                && row.cover.size().width.max(row.cover.size().height)
+                    < cover.pixels.width().max(cover.pixels.height())
+            {
+                row.cover = sidebar_image(&cover.pixels);
+                rows.set_row_data(at, row);
+            }
+        }
+    }
+
     pub(super) fn album_facets_available(&self) -> bool {
         // Every admitted GUI provider has an owned schema-8 album projection,
         // including copies of snapshots from older servers.
@@ -201,49 +247,43 @@ impl Controller {
         crate::directory_artwork_choices::read_choice(&old_directory, &old_key, side)
     }
 
+    pub(super) fn sidebar_cover_side(&self) -> u32 {
+        if self.window_layout.lock().unwrap().album_large_cover == Some(true) {
+            LARGE_SIDEBAR_COVER_SIDE
+        } else {
+            SIDEBAR_COVER_SIDE
+        }
+    }
+
     pub(super) fn album_thumbnail(
         &self,
         provider: &SqliteProvider,
         album: &Album,
-        index: usize,
-    ) -> Option<(Vec<u8>, u32, u32)> {
-        if (index >= ALBUM_THUMBNAILS && !self.pregenerate_album_artwork.load(Ordering::Acquire))
-            || !self.show_album_artwork.load(Ordering::Acquire)
-        {
+    ) -> Option<SidebarCover> {
+        if !self.show_album_artwork.load(Ordering::Acquire) {
             return None;
         }
-        let context = self.hinted_album_context(provider, album).or_else(|| {
-            let file = provider.get_audio(album.representative_audio_id?).ok()?;
-            Some(Self::artwork_folder_context_for(provider, &file))
-        });
+        let side = self.sidebar_cover_side();
+        let hint = self.remembered_album_folder(provider, album.id);
+        let context = Self::sidebar_artwork_folder(provider, album, hint.as_ref());
         let _cache = self.artwork_cache_lock.try_lock().ok()?;
         let pixels = if let Some(folder) = context {
-            match self
-                .directory_artwork_choice(album, &folder, SIDEBAR_COVER_SIDE)
-                .ok()?
-            {
+            match self.directory_artwork_choice(album, &folder, side).ok()? {
                 Some(Choice::Hidden) => return None,
                 Some(Choice::Pixels(pixels)) => pixels,
                 Some(Choice::Embedded) | None => crate::artwork::read_thumbnail(
                     &self.directory_cached_artwork_path(album, &folder)?,
-                    SIDEBAR_COVER_SIDE,
+                    side,
                 )?,
             }
         } else {
             let (directory, key) = self.album_artwork_identity(album)?;
-            match crate::directory_artwork_choices::read_choice(
-                &directory,
-                &key,
-                SIDEBAR_COVER_SIDE,
-            )
-            .ok()?
-            {
+            match crate::directory_artwork_choices::read_choice(&directory, &key, side).ok()? {
                 Some(Choice::Pixels(pixels)) => pixels,
                 _ => return None,
             }
         };
-        let (width, height) = pixels.dimensions();
-        Some((pixels.into_raw(), width, height))
+        Some(SidebarCover { hint, pixels })
     }
 
     pub(super) fn cancel_artwork(&self) {
@@ -286,6 +326,7 @@ impl Controller {
         std::mem::replace(&mut *self.artwork_cancel.lock().unwrap(), cancel.clone())
             .store(true, Ordering::Release);
         *self.artwork_job.lock().unwrap() = Some(ArtworkJob {
+            background: false,
             album: album.clone(),
             folder: token.2,
             source_generation: token.0,
@@ -297,7 +338,7 @@ impl Controller {
     }
 
     pub(super) fn artwork_current(&self, job: &ArtworkJob) -> bool {
-        let same_album = {
+        let same_album = job.background || {
             let selected = self.selected.lock().unwrap();
             selected.as_ref().is_some_and(|file| {
                 file.album_id == Some(job.album.id)
@@ -309,7 +350,7 @@ impl Controller {
             && !self.shutdown.load(Ordering::Acquire)
             && !job.cancel.load(Ordering::Acquire)
             && self.source_generation.load(Ordering::Acquire) == job.source_generation
-            && self.artwork_epoch.load(Ordering::Acquire) == job.epoch
+            && (job.background || self.artwork_epoch.load(Ordering::Acquire) == job.epoch)
             && self.provider().album_namespace() == job.folder.namespace
             && same_album
             && self.show_album_artwork.load(Ordering::Acquire)
@@ -496,6 +537,9 @@ impl Controller {
                 .and_then(|_| std::fs::read_to_string(&etag_path).ok());
             (cached, etag)
         };
+        if job.background && cached.is_some() {
+            return cached;
+        }
         let members = match match job.folder.folder_id {
             Some(folder_id) => provider.album_members_in_folder(
                 album.id,
