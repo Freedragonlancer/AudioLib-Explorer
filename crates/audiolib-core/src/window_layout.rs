@@ -58,6 +58,9 @@ pub struct WindowLayoutPreferences {
     /// Visible fields in each library sidebar row; absent keeps the original view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub album_show_cover: Option<bool>,
+    /// Enlarge cover thumbnails while the cover field is visible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album_large_cover: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub album_show_name: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -109,6 +112,7 @@ impl WindowLayoutPreferences {
             folders_section_expanded: flag("folders_section_expanded"),
             libraries_section_expanded: flag("libraries_section_expanded"),
             album_show_cover: flag("album_show_cover"),
+            album_large_cover: flag("album_large_cover"),
             album_show_name: flag("album_show_name"),
             album_show_count: flag("album_show_count"),
             folders_section_ratio: number("folders_section_ratio").map(|value| value as f32),
@@ -158,6 +162,7 @@ impl WindowLayoutPreferences {
             folders_section_expanded: self.folders_section_expanded,
             libraries_section_expanded: self.libraries_section_expanded,
             album_show_cover,
+            album_large_cover: self.album_large_cover,
             album_show_name: self.album_show_name,
             album_show_count: self.album_show_count,
             folders_section_ratio: pane(self.folders_section_ratio, FOLDERS_SECTION_RATIO_RANGE),
@@ -289,6 +294,7 @@ mod tests {
             folders_section_expanded: Some(false),
             libraries_section_expanded: Some(true),
             album_show_cover: Some(true),
+            album_large_cover: Some(true),
             album_show_name: Some(false),
             album_show_count: Some(false),
             folders_section_ratio: Some(0.7),

@@ -270,6 +270,24 @@ fn child_remote_cover_busy() {
     wait_for(&fixture.ui, move |_| {
         ready.remote_artwork_context().is_some()
     });
+    *script.mode.lock().unwrap() = ArtworkMode::LongBusy;
+    fixture.ui.invoke_library_covers_requested();
+    wait_for_artwork_request(&script);
+    fixture.ui.invoke_artwork_precache_cancel_requested();
+    wait_for(&fixture.ui, |ui| {
+        !ui.get_artwork_precache_busy() && ui.get_artwork_precache_status().starts_with("Cancelled")
+    });
+    assert!(!controller.cached_artwork_path(&file).unwrap().exists());
+    script.hits.lock().unwrap().clear();
+    *script.mode.lock().unwrap() = ArtworkMode::BusyThenImage { busy_left: 0 };
+    fixture.ui.invoke_library_covers_requested();
+    wait_for(&fixture.ui, |ui| {
+        !ui.get_artwork_precache_busy()
+            && ui.get_artwork_precache_status().contains("found 1 covers")
+    });
+    assert!(!script.hits.lock().unwrap().is_empty());
+    assert!(controller.selected.lock().unwrap().is_none());
+    assert!(!fixture.ui.get_artwork_precache_enabled());
     *controller.selected.lock().unwrap() = Some(file.clone());
     let cached_path = controller.cached_artwork_path(&file).unwrap();
     std::fs::create_dir_all(cached_path.parent().unwrap()).unwrap();

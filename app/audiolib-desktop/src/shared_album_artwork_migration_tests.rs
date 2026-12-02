@@ -171,6 +171,7 @@ fn child_legacy_projection_choices() {
         let (_, key) = controller.album_artwork_identity(&album).unwrap();
         assert_ne!(key, old_key);
         let job = ArtworkJob {
+            background: false,
             album: album.clone(),
             folder: folder_context,
             source_generation: controller.source_generation.load(Ordering::Acquire),

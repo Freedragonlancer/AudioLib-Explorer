@@ -67,32 +67,40 @@ impl Controller {
                 });
         }
     }
-    /// Only cached shared pixels are resolved; source WAVs are never touched here.
-    pub(super) fn hinted_album_context(
+    /// In-memory snapshot used to reject covers queued before the user browsed another folder.
+    pub(super) fn remembered_album_folder(
         &self,
         provider: &SqliteProvider,
-        album: &Album,
+        album_id: i64,
     ) -> Option<ArtworkFolderContext> {
         let scope = self.artwork_album_scope(provider)?;
-        let hint = self
-            .artwork_album_hints
+        self.artwork_album_hints
             .lock()
             .unwrap()
             .hints
             .iter()
             .rev()
-            .find(|hint| hint.scope == scope && hint.album_id == album.id)
-            .cloned()?;
-        if hint.folder.namespace != provider.album_namespace() {
-            return None;
+            .find(|hint| hint.scope == scope && hint.album_id == album_id)
+            .map(|hint| hint.folder.clone())
+    }
+
+    pub(super) fn sidebar_artwork_folder(
+        provider: &SqliteProvider,
+        album: &Album,
+        hint: Option<&ArtworkFolderContext>,
+    ) -> Option<ArtworkFolderContext> {
+        if let Some(hint) = hint
+            && hint.namespace == provider.album_namespace()
+            && hint.folder_id.is_none_or(|id| {
+                provider.get_folder(id).is_ok_and(|folder| {
+                    audiolib_db::normalize_source_path_identity(&folder.path) == hint.path
+                })
+            })
+        {
+            return Some(hint.clone());
         }
-        if let Some(id) = hint.folder.folder_id {
-            let folder = provider.get_folder(id).ok()?;
-            if audiolib_db::normalize_source_path_identity(&folder.path) != hint.folder.path {
-                return None;
-            }
-        }
-        Some(hint.folder)
+        let file = provider.get_audio(album.representative_audio_id?).ok()?;
+        Some(Self::artwork_folder_context_for(provider, &file))
     }
 }
 #[cfg(test)]

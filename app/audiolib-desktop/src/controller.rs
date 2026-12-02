@@ -506,6 +506,8 @@ struct ArtworkFolderContext {
 }
 
 struct ArtworkJob {
+    // Background cover reads belong to the library source, independently of the selected WAV.
+    background: bool,
     album: Album,
     folder: ArtworkFolderContext,
     source_generation: u64,
@@ -998,6 +1000,7 @@ pub struct Controller {
     show_album_artwork: AtomicBool,
     pregenerate_album_artwork: AtomicBool,
     artwork_precache_busy: AtomicBool,
+    manual_cover_source: Mutex<Option<u64>>,
     artwork_precache_cancel: Mutex<Arc<AtomicBool>>,
     /// Latest table layout, captured on the event loop and saved by the preferences worker.
     audio_table: Mutex<AudioTablePreferences>,
@@ -1050,11 +1053,13 @@ pub struct Controller {
     search_publication: Mutex<Option<SearchPublication>>,
     search_cancel: Mutex<Arc<AtomicBool>>,
     facet_revision: AtomicU64,
+    displayed_album_revision: AtomicU64,
     artwork_job: Mutex<Option<ArtworkJob>>,
     artwork_inflight: Mutex<Option<(u64, i64, ArtworkFolderContext, u64)>>,
     artwork_override_migrations: Mutex<HashSet<(u64, String)>>,
     artwork_wake: Condvar,
     artwork_epoch: AtomicU64,
+    artwork_edit_generation: AtomicU64,
     artwork_cancel: Mutex<Arc<AtomicBool>>,
     artwork_cache_lock: Mutex<()>,
     artwork_album_hints: Mutex<artwork_album_hints::ArtworkAlbumHints>,
@@ -1339,6 +1344,7 @@ impl Controller {
             show_album_artwork: AtomicBool::new(config.show_album_artwork),
             pregenerate_album_artwork: AtomicBool::new(config.pregenerate_album_artwork),
             artwork_precache_busy: AtomicBool::new(false),
+            manual_cover_source: Mutex::new(None),
             artwork_precache_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             list_waveforms: ListWaveforms::new(config.pregenerate_list_waveforms)
                 .with_hold_after_audition(config.hold_list_waveform_batches_after_audition),
@@ -1397,11 +1403,13 @@ impl Controller {
             search_publication: Mutex::new(None),
             search_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             facet_revision: AtomicU64::new(0),
+            displayed_album_revision: AtomicU64::new(0),
             artwork_job: Mutex::new(None),
             artwork_inflight: Mutex::new(None),
             artwork_override_migrations: Mutex::new(HashSet::new()),
             artwork_wake: Condvar::new(),
             artwork_epoch: AtomicU64::new(0),
+            artwork_edit_generation: AtomicU64::new(0),
             artwork_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             artwork_cache_lock: Mutex::new(()),
             artwork_album_hints: Mutex::new(artwork_album_hints::ArtworkAlbumHints::default()),
@@ -2539,6 +2547,7 @@ impl Controller {
         }
         self.clear_remote_audition_status();
         self.cancel_all_slices();
+        self.cancel_artwork_precache();
         self.cancel_artwork();
         self.artwork_album_hints.lock().unwrap().clear();
         self.artwork_override_migrations.lock().unwrap().clear();
@@ -3347,6 +3356,7 @@ impl Controller {
         if !retain_navigation {
             ui.invoke_reset_result_list_scroll();
         }
+        ui.set_artwork_precache_status("".into());
         ui.set_albums(ModelRc::new(VecModel::<AlbumRow>::default()));
         *self.latest_selection.lock().unwrap() = None;
         self.metadata.lock().unwrap().reset_library();
@@ -4884,8 +4894,12 @@ impl Controller {
 
     /// Publish library choices for the current sidebar request.
     fn publish_albums(self: &Arc<Self>, job: &SearchJob) {
+        use shared_album_artwork::SidebarThumbnail;
+
+        let source_generation = self.source_generation.load(Ordering::Acquire);
         let current = || {
             self.search_generation.load(Ordering::Acquire) == job.generation
+                && self.source_generation.load(Ordering::Acquire) == source_generation
                 && !job.cancel.load(Ordering::Acquire)
                 && self.available()
                 && self.album_facets_available()
@@ -4902,25 +4916,44 @@ impl Controller {
         // Sidebar thumbnails read only cached pixels; source extraction stays on the
         // independent artwork worker. slint::Image is not Send, so pixels cross to
         // the event loop and images are built there.
+        let artwork_edit_generation = self.artwork_edit_generation.load(Ordering::Acquire);
         let mut rows = Vec::with_capacity(albums.len());
+        let include_later_covers = self.pregenerate_album_artwork.load(Ordering::Acquire)
+            || *self.manual_cover_source.lock().unwrap()
+                == Some(self.source_generation.load(Ordering::Acquire));
+        let mut later_covers = Vec::new();
         let mut visible_index = 0;
         for facet in albums {
             if !current() {
                 return;
             }
             let thumbnail = if facet.album.kind == AlbumKind::Metadata {
-                let thumbnail = self.album_thumbnail(&provider, &facet.album, visible_index);
+                let thumbnail = if visible_index < ALBUM_THUMBNAILS {
+                    let thumbnail = self.album_thumbnail(&provider, &facet.album);
+                    if matches!(&thumbnail, SidebarThumbnail::Busy(_)) {
+                        later_covers.push((visible_index, facet.album.clone()));
+                    }
+                    thumbnail
+                } else {
+                    if include_later_covers {
+                        later_covers.push((visible_index, facet.album.clone()));
+                    }
+                    SidebarThumbnail::Missing
+                };
                 visible_index += 1;
                 thumbnail
             } else {
-                None
+                SidebarThumbnail::Missing
             };
             rows.push((facet.album, facet.matching_count, thumbnail));
         }
         let generation = job.generation;
+        let facet_revision = job.facet_revision;
         let cancel = job.cancel.clone();
         post(ui, move |ui| {
             if confirmed.search_generation.load(Ordering::Acquire) != generation
+                || confirmed.source_generation.load(Ordering::Acquire) != source_generation
+                || !Arc::ptr_eq(&provider, &confirmed.provider())
                 || cancel.load(Ordering::Acquire)
                 || !confirmed.available()
                 || !confirmed.album_facets_available()
@@ -4931,24 +4964,63 @@ impl Controller {
                 provider.album_namespace(),
                 rows.iter().map(|(album, _, _)| album.clone()),
             );
+            let current_artwork = confirmed.artwork_edit_generation.load(Ordering::Acquire)
+                == artwork_edit_generation;
+            // An album can keep its ID while a scan/relink changes its
+            // representative directory. Only reuse pixels from these same facets.
+            let same_facets =
+                confirmed.displayed_album_revision.load(Ordering::Acquire) == facet_revision;
+            let previous = ui.get_albums();
             let rows: Vec<AlbumRow> = rows
                 .into_iter()
                 .filter(|(album, _, _)| album.kind == AlbumKind::Metadata)
-                .map(|(album, count, thumbnail)| AlbumRow {
-                    id: album.id.to_string().into(),
-                    name: album.name.into(),
-                    count: count.to_string().into(),
-                    cover: match thumbnail {
-                        Some((pixels, width, height)) => slint::Image::from_rgba8(
-                            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                                &pixels, width, height,
-                            ),
-                        ),
-                        None => slint::Image::default(),
-                    },
+                .map(|(album, count, thumbnail)| {
+                    let id = album.id.to_string();
+                    let previous_cover = || {
+                        if !same_facets {
+                            return slint::Image::default();
+                        }
+                        previous
+                            .iter()
+                            .find(|row| row.id.as_str() == id)
+                            .map(|row| row.cover)
+                            .unwrap_or_default()
+                    };
+                    let cover = if ui.get_artwork_enabled() {
+                        match thumbnail {
+                            SidebarThumbnail::Cached(cover) => {
+                                if current_artwork
+                                    && cover.hint
+                                        == confirmed.remembered_album_folder(&provider, album.id)
+                                {
+                                    shared_album_artwork::sidebar_image(&cover.pixels)
+                                } else {
+                                    previous_cover()
+                                }
+                            }
+                            SidebarThumbnail::Busy(hint)
+                                if hint
+                                    == confirmed.remembered_album_folder(&provider, album.id) =>
+                            {
+                                previous_cover()
+                            }
+                            _ => slint::Image::default(),
+                        }
+                    } else {
+                        slint::Image::default()
+                    };
+                    AlbumRow {
+                        id: id.into(),
+                        name: album.name.into(),
+                        count: count.to_string().into(),
+                        cover,
+                    }
                 })
                 .collect();
             ui.set_albums(ModelRc::new(VecModel::from(rows)));
+            confirmed
+                .displayed_album_revision
+                .store(facet_revision, Ordering::Release);
             if !ui.get_album_filter_unavailable()
                 && let Some(active) = ui
                     .get_albums()
@@ -4958,6 +5030,51 @@ impl Controller {
                 ui.set_album_filter(active.name);
             }
         });
+        // Publish the list before consulting the remaining disk thumbnails. A new search
+        // cancels this pass and invalidates any batches already queued on the event loop.
+        // A single short retry budget keeps contention from delaying newer searches.
+        let retry_deadline = Instant::now() + Duration::from_millis(200);
+        for chunk in later_covers.chunks(8) {
+            let mut batch = Vec::new();
+            for (index, album) in chunk {
+                loop {
+                    if !current()
+                        || self.artwork_edit_generation.load(Ordering::Acquire)
+                            != artwork_edit_generation
+                    {
+                        return;
+                    }
+                    match self.album_thumbnail(&job.provider, album) {
+                        SidebarThumbnail::Cached(cover) => {
+                            batch.push((*index, album.id, cover));
+                            break;
+                        }
+                        SidebarThumbnail::Busy(_) if Instant::now() < retry_deadline => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            if !batch.is_empty() {
+                let confirmed = self.clone();
+                let cancel = job.cancel.clone();
+                let provider = job.provider.clone();
+                post(self.ui.clone(), move |ui| {
+                    if confirmed.search_generation.load(Ordering::Acquire) == generation
+                        && confirmed.source_generation.load(Ordering::Acquire) == source_generation
+                        && Arc::ptr_eq(&provider, &confirmed.provider())
+                        && confirmed.artwork_edit_generation.load(Ordering::Acquire)
+                            == artwork_edit_generation
+                        && !cancel.load(Ordering::Acquire)
+                        && confirmed.available()
+                        && ui.get_artwork_enabled()
+                    {
+                        confirmed.apply_sidebar_covers(&ui, batch);
+                    }
+                });
+            }
+        }
     }
 
     /// Continuous browsing retains its proven 200-row chunks/600-row window.
