@@ -60,6 +60,116 @@ fn child_startup_cover_option() {
 }
 
 #[test]
+fn manual_sidebar_load_reaches_libraries_beyond_the_initial_cache_window() {
+    isolated("album_review::management::contracts::child_manual_sidebar_covers");
+}
+
+#[test]
+#[ignore = "isolated manual library cover loading"]
+fn child_manual_sidebar_covers() {
+    let fixture = fixture();
+    let file = fixture
+        .provider
+        .search(&SearchRequest::default())
+        .unwrap()
+        .results
+        .remove(0);
+    let sounds = fixture.root.join("sounds");
+    fixture.controller.config.lock().unwrap().allowed_scan_roots = vec![sounds.clone()];
+    let db = rusqlite::Connection::open(fixture.provider.database_path()).unwrap();
+    audiolib_db::register_library_functions(&db).unwrap();
+    for index in 0..=ALBUM_THUMBNAILS {
+        let name = format!("Poster {index:02}");
+        let filename = format!("{name}.wav");
+        let path = sounds.join(&filename);
+        std::fs::copy(&file.file_path, &path).unwrap();
+        embedded_cover(&path);
+        let metadata = serde_json::json!({"wav_metadata":{"fields":{"library": name}}}).to_string();
+        let path = audiolib_db::display_path(&path.canonicalize().unwrap());
+        db.execute("INSERT INTO audio_files(file_path,path_key,filename,folder_id,metadata_json) VALUES(?1,?1,?2,?3,?4)",
+            rusqlite::params![path, filename, file.folder_id, metadata]).unwrap();
+    }
+    drop(db);
+    search(&fixture, "Poster", ALBUM_THUMBNAILS + 1);
+    wait_for(&fixture.ui, |ui| {
+        ui.get_albums().row_count() == ALBUM_THUMBNAILS + 1
+    });
+    let selected = fixture.ui.get_selected_id();
+    fixture.ui.invoke_library_covers_requested();
+    wait_for(&fixture.ui, |ui| {
+        !ui.get_artwork_precache_busy() && ui.get_albums().iter().all(|r| r.cover.size().width > 0)
+    });
+    assert_eq!(fixture.ui.get_selected_id(), selected);
+    assert!(!fixture.ui.get_artwork_precache_enabled());
+    search(&fixture, "gore", 3);
+    wait_for(&fixture.ui, |ui| ui.get_albums().row_count() == 0);
+    search(&fixture, "Poster", ALBUM_THUMBNAILS + 1);
+    wait_for(&fixture.ui, |ui| {
+        ui.get_albums()
+            .row_data(ALBUM_THUMBNAILS)
+            .is_some_and(|r| r.cover.size().width > 0)
+    });
+    finish(&fixture);
+}
+
+#[test]
+fn sidebar_covers_survive_search_while_cache_is_busy() {
+    isolated("album_review::management::contracts::child_sidebar_cache_contention");
+}
+
+#[test]
+#[ignore = "isolated sidebar cache contention"]
+fn child_sidebar_cache_contention() {
+    let fixture = fixture();
+    let file = selected_artwork_file(&fixture);
+    let (path, _) = override_paths(&fixture.controller, &file);
+    manual_cover(&path);
+
+    search(&fixture, "", 4);
+    wait_for(&fixture.ui, |ui| {
+        ui.get_albums()
+            .row_data(0)
+            .is_some_and(|row| row.cover.size().width > 0)
+    });
+    let rows = fixture.ui.get_albums();
+    let mut row = rows.row_data(0).unwrap();
+    row.name = "Awaiting refreshed model".into();
+    rows.set_row_data(0, row);
+
+    let held = fixture.controller.artwork_cache_lock.lock().unwrap();
+    search(&fixture, "", 4);
+    wait_for(&fixture.ui, |ui| {
+        ui.get_albums()
+            .row_data(0)
+            .is_some_and(|row| row.name == "Artwork album")
+    });
+    let row = fixture.ui.get_albums().row_data(0).unwrap();
+    let pixels = row
+        .cover
+        .to_rgba8()
+        .expect("temporarily busy cache keeps the same cover");
+    assert_eq!(pixels.width(), 3);
+    assert_eq!(pixels.as_slice()[0].b, 255);
+
+    let rows = fixture.ui.get_albums();
+    let mut row = rows.row_data(0).unwrap();
+    row.name = "Awaiting invalidated facets".into();
+    rows.set_row_data(0, row);
+    // A semantic refresh, such as after a scan or relink, invalidates the old
+    // directory identity even if this search still returns the same album ID.
+    fixture.controller.request_search(&fixture.ui, true, false);
+    wait_for(&fixture.ui, |ui| {
+        ui.get_albums()
+            .row_data(0)
+            .is_some_and(|row| row.name == "Artwork album")
+    });
+    let row = fixture.ui.get_albums().row_data(0).unwrap();
+    assert_eq!(row.cover.size().width, 0);
+    drop(held);
+    finish(&fixture);
+}
+
+#[test]
 fn missing_selection_reloads_its_custom_cover_after_selecting_another_record() {
     isolated("album_review::management::contracts::child_missing_custom_cover_selection");
 }

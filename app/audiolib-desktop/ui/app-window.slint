@@ -581,6 +581,7 @@ component PaneDivider inherits Rectangle {
 component LibraryListRow inherits Rectangle {
     in property <AlbumRow> album;
     in property <bool> show-cover;
+    in property <bool> large-cover;
     in property <bool> show-name;
     in property <bool> show-count;
     in property <bool> artwork-enabled;
@@ -588,31 +589,45 @@ component LibraryListRow inherits Rectangle {
     in property <bool> enabled;
     callback picked();
     private property <bool> has-cover: root.artwork-enabled && root.album.cover.width > 0 && root.album.cover.height > 0;
-    height: max((root.show-cover ? 34px : 27px) * Theme.ui-scale, Theme.font(12) + 8px * Theme.ui-scale);
+    private property <bool> expanded-cover: root.show-cover && root.large-cover;
+    private property <bool> name-visible: root.show-name || (root.show-cover && !root.has-cover);
+    private property <color> name-color: Theme.text(1, root.selected ? 5 : hit.has-hover ? 4 : 0, Theme.ink);
+    private property <length> cover-side: (root.large-cover ? 72px : 26px) * Theme.ui-scale;
+    height: max(root.show-cover ? root.cover-side + 8px * Theme.ui-scale : 27px * Theme.ui-scale, Theme.font(12) + 8px * Theme.ui-scale);
     border-radius: 4px * Theme.ui-scale;
     background: Theme.interactive-fill(root.selected, hit.has-hover, hit.pressed, transparent);
     accessible-role: list-item; accessible-label: root.album.name + " (" + root.album.count + ")";
     HorizontalLayout {
         padding-left: 6px * Theme.ui-scale; padding-right: 4px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
         if root.show-cover: thumbnail := Rectangle {
-            width: 26px * Theme.ui-scale; height: self.width; y: (parent.height - self.height) / 2;
+            width: root.cover-side; height: self.width; y: (parent.height - self.height) / 2;
             background: Theme.raised; border-radius: 3px * Theme.ui-scale;
             if root.has-cover: cover-image := Image {
                 width: parent.width; height: parent.height; source: root.album.cover; image-fit: cover;
             }
             if !root.has-cover: Image {
-                width: 15px * Theme.ui-scale; height: self.width;
+                width: (root.large-cover ? 30px : 15px) * Theme.ui-scale; height: self.width;
                 x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                 source: @image-url("icons/collection.svg"); colorize: Theme.dim;
             }
         }
-        if root.show-name || (root.show-cover && !root.has-cover): library-name := Text {
+        if !root.expanded-cover && root.name-visible: library-name := Text {
             min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; overflow: elide;
-            text: root.album.name; color: Theme.text(1, root.selected ? 5 : hit.has-hover ? 4 : 0, Theme.ink);
+            text: root.album.name; color: root.name-color;
             font-size: Theme.font(12); vertical-alignment: center;
         }
-        if !root.show-name && (!root.show-cover || root.has-cover): Rectangle { horizontal-stretch: 1; }
-        if root.show-count: match-count := Label { text-module: 1; text: root.album.count; horizontal-stretch: 0; horizontal-alignment: right; }
+        if !root.expanded-cover && !root.name-visible: Rectangle { horizontal-stretch: 1; }
+        if !root.expanded-cover && root.show-count: match-count := Label { text-module: 1; text: root.album.count; horizontal-stretch: 0; horizontal-alignment: right; }
+        if root.expanded-cover: VerticalLayout {
+            min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; alignment: center;
+            spacing: 2px * Theme.ui-scale;
+            if root.name-visible: large-library-name := Text {
+                min-width: 0px; max-height: root.height - (root.show-count ? Theme.font(11) * 1.6 : 0px) - 4px * Theme.ui-scale;
+                text: root.album.name; color: root.name-color; font-size: Theme.font(12);
+                wrap: word-wrap; overflow: elide; vertical-alignment: center;
+            }
+            if root.show-count: large-match-count := Label { text-module: 1; text: root.album.count; }
+        }
     }
     Tooltip { text: @markdown("\{root.album.name}"); }
     hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.picked(); } }
@@ -624,11 +639,17 @@ component AlbumDisplayPopup inherits PopupWindow {
     in property <bool> chinese;
     in property <bool> enabled: true;
     in property <bool> show-cover;
+    in property <bool> large-cover;
     in property <bool> show-name;
     in property <bool> show-count;
+    in property <bool> artwork-enabled;
+    in property <bool> loading;
+    in property <string> load-status;
+    callback load-clicked();
     callback field-toggled(int);
-    width: 160px * Theme.ui-scale;
-    height: 112px * Theme.ui-scale;
+    private property <length> field-height: max(30px * Theme.ui-scale, 1.6 * Theme.font(12));
+    width: max(160px * Theme.ui-scale, 9 * Theme.font(12));
+    height: options.preferred-height;
     close-policy: close-on-click-outside;
     Rectangle {
         width: parent.width; height: parent.height;
@@ -636,25 +657,37 @@ component AlbumDisplayPopup inherits PopupWindow {
         border-width: 1px;
         border-color: Theme.strong-border;
         border-radius: 5px * Theme.ui-scale;
-        VerticalLayout { width: parent.width; height: parent.height; padding: 8px * Theme.ui-scale; spacing: 2px * Theme.ui-scale;
-            CheckBox { height: 30px * Theme.ui-scale; surface: Theme.panel;
+        options := VerticalLayout { width: parent.width; padding: 8px * Theme.ui-scale; spacing: 2px * Theme.ui-scale;
+            CheckBox { height: root.field-height; surface: Theme.panel;
                 text: root.chinese ? "封面" : "Cover";
                 checked: root.show-cover;
                 enabled: root.enabled && (root.show-name || root.show-count);
                 toggled => { root.field-toggled(0); }
             }
-            CheckBox { height: 30px * Theme.ui-scale; surface: Theme.panel;
+            CheckBox { height: root.field-height; surface: Theme.panel;
+                text: root.chinese ? "大封面" : "Large covers";
+                checked: root.large-cover;
+                enabled: root.enabled && root.show-cover;
+                toggled => { root.field-toggled(3); }
+            }
+            CheckBox { height: root.field-height; surface: Theme.panel;
                 text: root.chinese ? "厂牌名字" : "Library name";
                 checked: root.show-name;
                 enabled: root.enabled && (root.show-cover || root.show-count);
                 toggled => { root.field-toggled(1); }
             }
-            CheckBox { height: 30px * Theme.ui-scale; surface: Theme.panel;
+            CheckBox { height: root.field-height; surface: Theme.panel;
                 text: root.chinese ? "匹配数量" : "Match count";
                 checked: root.show-count;
                 enabled: root.enabled && (root.show-cover || root.show-name);
                 toggled => { root.field-toggled(2); }
             }
+            Action { text-module: 1; height: root.field-height;
+                label: root.loading ? (root.chinese ? "取消载入" : "Cancel loading") : (root.chinese ? "后台载入封面" : "Load covers");
+                enabled: root.enabled && (root.loading || (root.artwork-enabled && root.show-cover));
+                clicked => { root.load-clicked(); }
+            }
+            if root.load-status != "": Label { text-module: 1; text: root.load-status; wrap: word-wrap; }
         }
     }
 }
@@ -915,6 +948,7 @@ component StudioAction inherits Rectangle {
     in property <image> icon;
     in property <bool> navigation: false;
     in property <string> action-label: root.label;
+    in property <bool> wrap-label: false;
     in property <bool> primary: false;
     in property <bool> active: false;
     in property <bool> subtle: false;
@@ -927,7 +961,8 @@ component StudioAction inherits Rectangle {
     out property <bool> has-focus: button-focus.has-focus;
     callback clicked;
     min-width: 36px * Theme.ui-scale;
-    min-height: 30px * Theme.ui-scale;
+    min-height: root.wrap-label ? max(34px * Theme.ui-scale, action-caption.preferred-height + 8px * Theme.ui-scale)
+                                : 30px * Theme.ui-scale;
     accessible-role: button;
     accessible-label: root.action-label;
     accessible-enabled: root.enabled;
@@ -940,7 +975,7 @@ component StudioAction inherits Rectangle {
     opacity: root.enabled ? 1 : 0.42;
     if root.navigation && root.active: Rectangle { x: 0px; width: 2px * Theme.ui-scale; y: 4px * Theme.ui-scale; height: parent.height - 8px * Theme.ui-scale; background: Theme.accent; border-radius: 1px; }
     if root.icon.width > 0: Image { x: 12px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 17px * Theme.ui-scale; height: self.width; source: root.icon; colorize: root.active ? Theme.accent : Theme.dim; image-fit: contain; accessible-role: none; }
-    Text { x: root.icon.width > 0 ? 40px * Theme.ui-scale : (root.navigation ? 12px * Theme.ui-scale : 0px); width: parent.width - self.x - (root.dropdown ? 18px * Theme.ui-scale : (root.navigation ? 8px * Theme.ui-scale : 0px)); text: root.label; color: Theme.text(root.text-module, !root.enabled ? 3 : hit.pressed ? 14 : hit.has-hover ? 4 : root.primary ? 10 : root.active ? 6 : 0, root.primary ? Theme.text(root.text-module, 10, Theme.on-accent) : Theme.text(root.text-module, 0, Theme.ink)); horizontal-alignment: root.navigation ? left : center; vertical-alignment: center; font-size: Theme.font(12); font-weight: root.navigation && root.active ? 500 : 400; }
+    action-caption := Text { x: root.icon.width > 0 ? 40px * Theme.ui-scale : (root.navigation ? 12px * Theme.ui-scale : 0px); width: parent.width - self.x - (root.dropdown ? 18px * Theme.ui-scale : (root.navigation ? 8px * Theme.ui-scale : 0px)); text: root.label; color: Theme.text(root.text-module, !root.enabled ? 3 : hit.pressed ? 14 : hit.has-hover ? 4 : root.primary ? 10 : root.active ? 6 : 0, root.primary ? Theme.text(root.text-module, 10, Theme.on-accent) : Theme.text(root.text-module, 0, Theme.ink)); horizontal-alignment: root.navigation ? left : center; vertical-alignment: center; wrap: root.wrap-label ? word-wrap : no-wrap; font-size: Theme.font(12); font-weight: root.navigation && root.active ? 500 : 400; }
     if root.dropdown: Image { source: @image-url("icons/chevron-down.svg"); colorize: Theme.ink; width: 10px * Theme.ui-scale; height: 6px * Theme.ui-scale; x: parent.width - 16px * Theme.ui-scale; y: (parent.height - self.height) / 2; accessible-role: none; }
     button-focus := FocusScope {
         enabled: root.enabled;
@@ -1825,6 +1860,7 @@ export component AppWindow inherits Window {
     in property <string> artwork-precache-status: "";
     callback artwork-cache-refresh-requested();
     callback artwork-precache-changed(bool);
+    callback library-covers-requested();
     callback artwork-precache-cancel-requested();
     in-out property <bool> artwork-management-expanded: false;
     callback artwork-enabled-requested(bool);
@@ -2651,6 +2687,7 @@ export component AppWindow inherits Window {
     in-out property <bool> folders-section-expanded: true;
     in-out property <bool> libraries-section-expanded: true;
     in-out property <bool> album-show-cover: true;
+    in-out property <bool> album-large-cover: false;
     in-out property <bool> album-show-name: true;
     in-out property <bool> album-show-count: true;
     in-out property <float> folders-section-ratio: 0.55;
@@ -3560,11 +3597,14 @@ main-scroll := ScrollView {
                         album-display-popup := AlbumDisplayPopup {
                             x: parent.width - self.width; y: 28px * Theme.ui-scale;
                             chinese: root.chinese; enabled: !root.background-blocked;
-                            show-cover: root.album-show-cover; show-name: root.album-show-name; show-count: root.album-show-count;
+                            show-cover: root.album-show-cover; large-cover: root.album-large-cover; show-name: root.album-show-name; show-count: root.album-show-count;
+                            artwork-enabled: root.artwork-enabled; loading: root.artwork-precache-busy; load-status: root.artwork-precache-status;
+                            load-clicked => { if root.artwork-precache-busy { root.artwork-precache-cancel-requested(); } else { root.library-covers-requested(); } }
                             field-toggled(field) => {
                                 if field == 0 { root.album-show-cover = !root.album-show-cover; }
                                 if field == 1 { root.album-show-name = !root.album-show-name; }
                                 if field == 2 { root.album-show-count = !root.album-show-count; }
+                                if field == 3 { root.album-large-cover = !root.album-large-cover; }
                                 root.pane-layout-changed();
                             }
                         }
@@ -3576,7 +3616,7 @@ main-scroll := ScrollView {
                             for album in root.albums: album-row := LibraryListRow {
                                 x: 0px; width: max(0px, album-list.visible-width - root.vertical-scrollbar-inset);
                                 album: album; artwork-enabled: root.artwork-enabled;
-                                show-cover: root.album-show-cover; show-name: root.album-show-name; show-count: root.album-show-count;
+                                show-cover: root.album-show-cover; large-cover: root.album-large-cover; show-name: root.album-show-name; show-count: root.album-show-count;
                                 selected: !root.album-filter-unavailable && root.album-filter-id == album.id;
                                 enabled: !root.background-blocked; picked => { root.album-selected(album.id); }
                             }
@@ -4281,7 +4321,12 @@ main-scroll := ScrollView {
                     studio-library-page-tab := StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/collection.svg"); active: root.library-sidebar-page == 2; enabled: !root.background-blocked; label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; clicked => { root.library-sidebar-page = 2; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } }
                     StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.library-sidebar-page == 1; enabled: !root.background-blocked; label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "我的收藏" : "My favorites"; clicked => { root.library-sidebar-page = 1; root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
                     if root.library-sidebar-page != 1: StudioAction { text-module: 1; height: 34px * Theme.ui-scale; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.favorites-only = false; root.all-library-requested(); } }
-                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; subtle: true; icon: @image-url("icons/history.svg"); enabled: !root.background-blocked; label: root.chinese ? "最近使用" : "Recent playback"; clicked => { root.open-history(1); } }
+                    StudioAction {
+                        text-module: 1; height: self.min-height; navigation: true; subtle: true;
+                        icon: @image-url("icons/history.svg"); enabled: !root.background-blocked;
+                        label: root.chinese ? "最近使用" : "Recent playback"; wrap-label: true;
+                        clicked => { root.open-history(1); }
+                    }
                     if root.library-sidebar-page == 1: VerticalLayout { spacing: 5px * Theme.ui-scale;
                         StudioAction { text-module: 1; height: 30px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.favorites-category == 0; enabled: !root.background-blocked; label: root.chinese ? "单个音频" : "Audio files"; action-label: root.chinese ? "音频收藏分类" : "Audio favorites category"; clicked => { root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
                         StudioAction { text-module: 1; height: 30px * Theme.ui-scale; navigation: true; icon: @image-url("icons/details.svg"); active: root.favorites-category == 1; enabled: !root.background-blocked; label: root.chinese ? "搜索任务" : "Search tasks"; action-label: root.chinese ? "搜索任务收藏分类" : "Search task favorites category"; clicked => { root.favorites-category = 1; } }
@@ -4392,11 +4437,14 @@ main-scroll := ScrollView {
                         studio-album-display-popup := AlbumDisplayPopup {
                             x: parent.width - self.width; y: 28px * Theme.ui-scale;
                             chinese: root.chinese; enabled: !root.background-blocked;
-                            show-cover: root.album-show-cover; show-name: root.album-show-name; show-count: root.album-show-count;
+                            show-cover: root.album-show-cover; large-cover: root.album-large-cover; show-name: root.album-show-name; show-count: root.album-show-count;
+                            artwork-enabled: root.artwork-enabled; loading: root.artwork-precache-busy; load-status: root.artwork-precache-status;
+                            load-clicked => { if root.artwork-precache-busy { root.artwork-precache-cancel-requested(); } else { root.library-covers-requested(); } }
                             field-toggled(field) => {
                                 if field == 0 { root.album-show-cover = !root.album-show-cover; }
                                 if field == 1 { root.album-show-name = !root.album-show-name; }
                                 if field == 2 { root.album-show-count = !root.album-show-count; }
+                                if field == 3 { root.album-large-cover = !root.album-large-cover; }
                                 root.pane-layout-changed();
                             }
                         }
@@ -4408,7 +4456,7 @@ main-scroll := ScrollView {
                             for album in root.albums: studio-album-row := LibraryListRow {
                                 x: 0px; width: max(0px, studio-album-list.visible-width - root.vertical-scrollbar-inset);
                                 album: album; artwork-enabled: root.artwork-enabled;
-                                show-cover: root.album-show-cover; show-name: root.album-show-name; show-count: root.album-show-count;
+                                show-cover: root.album-show-cover; large-cover: root.album-large-cover; show-name: root.album-show-name; show-count: root.album-show-count;
                                 selected: !root.album-filter-unavailable && root.album-filter-id == album.id;
                                 enabled: !root.background-blocked; picked => { root.album-selected(album.id); }
                             }

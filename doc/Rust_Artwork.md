@@ -15,6 +15,14 @@ Metadata or annotations.
 
 ## Display and management
 
+In the **Libraries** sidebar, open the display menu above the list. **Large covers**
+enlarges thumbnails and placeholders alongside the optional name and match count.
+**Load covers** runs one cancellable background pass over the current library source.
+It uses cached artwork first, then looks for embedded artwork in the representative
+directory or fetches it from a connected server. The menu shows progress. Libraries
+without a picture keep their placeholder. Loading once leaves the local startup
+preference independent.
+
 Select a sound, then open **Sound library management → Album cover in this folder ▸**. In
 server mode these controls appear under **Cache and export** for the connection.
 Both modes offer:
@@ -67,7 +75,8 @@ identify the album/directory context, namespace and indexed folder identity when
 available. Local validation includes member IDs, source paths, sizes and recorded
 modification times; HTTP uses context-bound ETags. The sidebar retains at most
 128 source/directory hints, showing the last successfully browsed directory for
-an album. It reads cached pixels for the first 12 album rows. Hint validation or
+an album. By default it reads cached pixels for the first 12 rows. A manual load
+enables cached covers for later results from the same source during this session. Hint validation or
 an owned representative `get_audio` lookup runs on the search worker, without
 opening WAVs or issuing per-album search/count queries. Sidebar hints never
 supply detail pixels to another directory.

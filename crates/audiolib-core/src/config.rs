@@ -1760,6 +1760,7 @@ mod tests {
             folders_section_expanded: Some(false),
             libraries_section_expanded: Some(true),
             album_show_cover: Some(true),
+            album_large_cover: Some(true),
             album_show_name: Some(false),
             album_show_count: Some(false),
             folders_section_ratio: Some(0.7),

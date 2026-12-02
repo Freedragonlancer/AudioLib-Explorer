@@ -64,6 +64,33 @@ fn library_display_menu_toggles_fields_without_moving_the_library_view() {
             },
         );
         click(&ui, &button);
+        let small = ElementHandle::find_by_element_id(&ui, "LibraryListRow::thumbnail")
+            .next()
+            .unwrap()
+            .size()
+            .width;
+        labelled(&ui, "大封面").invoke_accessible_default_action();
+        settle();
+        assert!(ui.get_album_large_cover());
+        let large = ElementHandle::find_by_element_id(&ui, "LibraryListRow::thumbnail")
+            .next()
+            .unwrap()
+            .size()
+            .width;
+        assert!(large >= small * 2.0);
+        let requests = std::rc::Rc::new(std::cell::Cell::new(0));
+        let clicked = requests.clone();
+        ui.on_library_covers_requested(move || clicked.set(clicked.get() + 1));
+        labelled(&ui, "后台载入封面").invoke_accessible_default_action();
+        assert_eq!(requests.get(), 1);
+        save_sidebar_snapshot(
+            &ui,
+            if modern {
+                "large-cover-menu-studio.png"
+            } else {
+                "large-cover-menu-default.png"
+            },
+        );
         let count = labelled(&ui, "匹配数量");
         count.invoke_accessible_default_action();
         settle();
@@ -140,6 +167,26 @@ fn library_row_keeps_the_thumbnail_name_and_count_on_one_line() {
                 "list-studio.png"
             } else {
                 "list-classic.png"
+            },
+        );
+        ui.set_album_large_cover(true);
+        settle();
+        let large = item("LibraryListRow::thumbnail");
+        let title = item("LibraryListRow::large-library-name");
+        let matches = item("LibraryListRow::large-match-count");
+        assert!(large.size().width >= 64.0);
+        assert_eq!(large.size(), item("LibraryListRow::cover-image").size());
+        assert!(large.absolute_position().x + large.size().width <= title.absolute_position().x);
+        assert!(
+            title.absolute_position().y + title.size().height
+                <= matches.absolute_position().y + 1.0
+        );
+        save_sidebar_snapshot(
+            &ui,
+            if modern {
+                "large-covers-studio.png"
+            } else {
+                "large-covers-default.png"
             },
         );
         let left = cover.absolute_position().x;
@@ -416,6 +463,62 @@ fn folder_count_progress_is_only_shown_on_the_folders_page_while_pending() {
         ui.set_folder_counts_pending(false);
         settle();
         assert!(progress().is_none());
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn studio_playback_history_label_fits_a_narrow_sidebar_in_both_languages() {
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    for (chinese, label, screenshot) in [
+        (
+            false,
+            "Recent playback",
+            "studio-playback-history-narrow-en.png",
+        ),
+        (true, "最近使用", "studio-playback-history-narrow-cn.png"),
+    ] {
+        let ui = window(chinese, 1280.0, 840.0, 1.0);
+        crate::theme::apply_theme(&ui, audiolib_core::config::STUDIO_THEME);
+        ui.global::<crate::Theme>().set_ui_font_px(24);
+        ui.set_sidebar_preferred_width(320.0);
+        settle();
+        let one_line_height = labelled(&ui, label).size().height;
+
+        ui.set_sidebar_preferred_width(198.0);
+        settle();
+        let sidebar = ElementHandle::find_by_element_id(&ui, "AppWindow::studio-library-sidebar")
+            .next()
+            .expect("Studio sidebar");
+        near(sidebar.size().width, 198.0);
+        let button = labelled(&ui, label);
+        let caption = button
+            .query_descendants()
+            .match_id("StudioAction::action-caption")
+            .find_first()
+            .expect("playback history caption");
+        let origin = button.absolute_position();
+        let caption_origin = caption.absolute_position();
+        assert!(caption.size().width > 0.0 && caption_origin.x >= origin.x);
+        assert!(caption_origin.x + caption.size().width <= origin.x + button.size().width + 0.6);
+        if chinese {
+            near(button.size().height, one_line_height);
+        } else {
+            assert!(
+                button.size().height > one_line_height,
+                "the narrow English label should wrap and grow the history row"
+            );
+        }
+
+        save_sidebar_snapshot(&ui, screenshot);
+        click(&ui, &button);
+        assert!(ui.get_library_visible());
+        assert_eq!(ui.get_history_kind(), 1);
         ui.hide().unwrap();
     }
 }
