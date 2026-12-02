@@ -378,6 +378,48 @@ fn switching_pages_retains_folder_and_library_selection() {
     assert_eq!(ui.get_album_filter_id().as_str(), "71");
     ui.hide().unwrap();
 }
+
+#[test]
+fn folder_count_progress_is_only_shown_on_the_folders_page_while_pending() {
+    i_slint_backend_testing::init_no_event_loop();
+    for theme in [
+        audiolib_core::config::DEFAULT_THEME,
+        audiolib_core::config::STUDIO_THEME,
+    ] {
+        let ui = window(false, 1080.0, 700.0, 1.0);
+        crate::theme::apply_theme(&ui, theme);
+        ui.set_sidebar_preferred_width(170.0);
+        settle();
+
+        let progress = || ElementHandle::find_by_accessible_label(&ui, "Updating…").next();
+        assert!(progress().is_none());
+
+        ui.set_folder_counts_pending(true);
+        settle();
+        let indicator = progress().expect("pending folder counts indicator");
+        let folders = sidebar_list(&ui, false).expect("folder list");
+        let origin = indicator.absolute_position();
+        let folder_origin = folders.absolute_position();
+        assert!(origin.x >= folder_origin.x - 0.6);
+        assert!(origin.x + indicator.size().width <= folder_origin.x + folders.size().width + 0.6);
+        assert!(origin.y + indicator.size().height <= folder_origin.y + 0.6);
+
+        for page in [2, 1] {
+            ui.set_library_sidebar_page(page);
+            settle();
+            assert!(progress().is_none());
+        }
+        ui.set_library_sidebar_page(0);
+        settle();
+        assert!(progress().is_some());
+
+        ui.set_folder_counts_pending(false);
+        settle();
+        assert!(progress().is_none());
+        ui.hide().unwrap();
+    }
+}
+
 fn window(chinese: bool, width: f32, height: f32, scale: f32) -> AppWindow {
     let ui = AppWindow::new().unwrap();
     ui.global::<crate::Theme>().set_ui_scale(scale);

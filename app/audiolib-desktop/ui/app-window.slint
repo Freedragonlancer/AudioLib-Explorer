@@ -3482,6 +3482,11 @@ main-scroll := ScrollView {
                         }
                     }
                     if root.library-sidebar-page == 1 && root.favorites-category == 0: Rectangle { vertical-stretch: 1; }
+                    if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
+                        text-module: 1; text: root.folder-progress; font-size: Theme.font(9);
+                        color: Theme.text(1, 6, Theme.accent); wrap: word-wrap;
+                        accessible-role: text; accessible-label: self.text;
+                    }
                     directory-sections := Rectangle {
                         visible: root.library-sidebar-page != 1;
                         vertical-stretch: root.library-sidebar-page != 1 ? 1 : 0;
@@ -4310,6 +4315,11 @@ main-scroll := ScrollView {
                         }
                     }
                     if root.library-sidebar-page == 1 && root.favorites-category == 0: Rectangle { vertical-stretch: 1; }
+                    if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
+                        text-module: 1; text: root.folder-progress; font-size: Theme.font(9);
+                        color: Theme.text(1, 6, Theme.accent); wrap: word-wrap;
+                        accessible-role: text; accessible-label: self.text;
+                    }
                     studio-directory-sections := Rectangle {
                         visible: root.library-sidebar-page != 1;
                         vertical-stretch: root.library-sidebar-page != 1 ? 1 : 0;
