@@ -467,6 +467,62 @@ fn folder_count_progress_is_only_shown_on_the_folders_page_while_pending() {
     }
 }
 
+#[test]
+fn studio_playback_history_label_fits_a_narrow_sidebar_in_both_languages() {
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    for (chinese, label, screenshot) in [
+        (
+            false,
+            "Recent playback",
+            "studio-playback-history-narrow-en.png",
+        ),
+        (true, "最近使用", "studio-playback-history-narrow-cn.png"),
+    ] {
+        let ui = window(chinese, 1280.0, 840.0, 1.0);
+        crate::theme::apply_theme(&ui, audiolib_core::config::STUDIO_THEME);
+        ui.global::<crate::Theme>().set_ui_font_px(24);
+        ui.set_sidebar_preferred_width(320.0);
+        settle();
+        let one_line_height = labelled(&ui, label).size().height;
+
+        ui.set_sidebar_preferred_width(198.0);
+        settle();
+        let sidebar = ElementHandle::find_by_element_id(&ui, "AppWindow::studio-library-sidebar")
+            .next()
+            .expect("Studio sidebar");
+        near(sidebar.size().width, 198.0);
+        let button = labelled(&ui, label);
+        let caption = button
+            .query_descendants()
+            .match_id("StudioAction::action-caption")
+            .find_first()
+            .expect("playback history caption");
+        let origin = button.absolute_position();
+        let caption_origin = caption.absolute_position();
+        assert!(caption.size().width > 0.0 && caption_origin.x >= origin.x);
+        assert!(caption_origin.x + caption.size().width <= origin.x + button.size().width + 0.6);
+        if chinese {
+            near(button.size().height, one_line_height);
+        } else {
+            assert!(
+                button.size().height > one_line_height,
+                "the narrow English label should wrap and grow the history row"
+            );
+        }
+
+        save_sidebar_snapshot(&ui, screenshot);
+        click(&ui, &button);
+        assert!(ui.get_library_visible());
+        assert_eq!(ui.get_history_kind(), 1);
+        ui.hide().unwrap();
+    }
+}
+
 fn window(chinese: bool, width: f32, height: f32, scale: f32) -> AppWindow {
     let ui = AppWindow::new().unwrap();
     ui.global::<crate::Theme>().set_ui_scale(scale);
