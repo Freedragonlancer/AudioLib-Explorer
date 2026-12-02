@@ -37,6 +37,7 @@ fn selected_artwork_file(fixture: &Fixture) -> AudioFile {
 
 fn artwork_job(controller: &Controller, file: &AudioFile) -> ArtworkJob {
     ArtworkJob {
+        background: false,
         album: file.album_entity.clone().unwrap(),
         folder: controller.artwork_folder_context(file),
         source_generation: controller.source_generation.load(Ordering::Acquire),

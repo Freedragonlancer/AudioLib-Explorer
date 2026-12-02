@@ -197,6 +197,14 @@ fn child_inflight_folder_switch() {
     let fixture = fixture();
     let files = folder_files(&fixture);
     let controller = &fixture.controller;
+    let album_id = files.first.album_id.unwrap();
+    fixture
+        .ui
+        .set_albums(ModelRc::new(VecModel::from(vec![AlbumRow {
+            id: album_id.to_string().into(),
+            ..Default::default()
+        }])));
+    let old_hint = controller.remembered_album_folder(&fixture.provider, album_id);
     // Hold the real worker before it can consume/write a thumbnail. Switching
     // to another directory of the same album must cancel this admitted request.
     let held = controller.artwork_cache_lock.lock().unwrap();
@@ -220,6 +228,28 @@ fn child_inflight_folder_switch() {
     assert!(!controller.artwork_current(&old));
     drop(held);
     wait_for(&fixture.ui, |ui| ui_has_color(ui, SECOND_COLOR));
+    // A larger sidebar cover admitted for the previous folder arrives after the selection.
+    controller.apply_sidebar_covers(
+        &fixture.ui,
+        vec![(
+            0,
+            album_id,
+            shared_album_artwork::SidebarCover {
+                hint: old_hint,
+                pixels: image::RgbaImage::from_pixel(96, 96, image::Rgba(FIRST_COLOR)),
+            },
+        )],
+    );
+    let sidebar = fixture
+        .ui
+        .get_albums()
+        .row_data(0)
+        .unwrap()
+        .cover
+        .to_rgba8()
+        .unwrap();
+    let pixel = sidebar.as_slice()[0];
+    assert_eq!([pixel.r, pixel.g, pixel.b, pixel.a], SECOND_COLOR);
     // An additional event-loop turn must not publish the earlier directory.
     wait_for(&fixture.ui, |ui| ui_has_color(ui, SECOND_COLOR));
     controller.select_id(files.first_plain.id, false);

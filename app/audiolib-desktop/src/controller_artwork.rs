@@ -336,6 +336,8 @@ impl Controller {
         let c = self.clone();
         ui.on_artwork_cache_refresh_requested(move || c.refresh_artwork_cache_stats());
         let c = self.clone();
+        ui.on_library_covers_requested(move || c.start_manual_artwork_precache());
+        let c = self.clone();
         ui.on_artwork_precache_changed(move |enabled| {
             c.pregenerate_album_artwork
                 .store(enabled, Ordering::Release);
@@ -393,6 +395,7 @@ impl Controller {
             let source_generation = c.source_generation.load(Ordering::Acquire);
             let owner = crate::dialogs::owner_handle(ui.window());
             let chinese = c.chinese.load(Ordering::Acquire);
+            c.cancel_artwork_precache();
             c.cancel_artwork();
             ui.set_artwork_busy(true);
             ui.set_artwork_message("".into());

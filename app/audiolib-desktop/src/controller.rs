@@ -506,6 +506,8 @@ struct ArtworkFolderContext {
 }
 
 struct ArtworkJob {
+    // Background cover reads belong to the library source, independently of the selected WAV.
+    background: bool,
     album: Album,
     folder: ArtworkFolderContext,
     source_generation: u64,
@@ -998,6 +1000,7 @@ pub struct Controller {
     show_album_artwork: AtomicBool,
     pregenerate_album_artwork: AtomicBool,
     artwork_precache_busy: AtomicBool,
+    manual_cover_source: Mutex<Option<u64>>,
     artwork_precache_cancel: Mutex<Arc<AtomicBool>>,
     /// Latest table layout, captured on the event loop and saved by the preferences worker.
     audio_table: Mutex<AudioTablePreferences>,
@@ -1339,6 +1342,7 @@ impl Controller {
             show_album_artwork: AtomicBool::new(config.show_album_artwork),
             pregenerate_album_artwork: AtomicBool::new(config.pregenerate_album_artwork),
             artwork_precache_busy: AtomicBool::new(false),
+            manual_cover_source: Mutex::new(None),
             artwork_precache_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             list_waveforms: ListWaveforms::new(config.pregenerate_list_waveforms)
                 .with_hold_after_audition(config.hold_list_waveform_batches_after_audition),
@@ -2539,6 +2543,7 @@ impl Controller {
         }
         self.clear_remote_audition_status();
         self.cancel_all_slices();
+        self.cancel_artwork_precache();
         self.cancel_artwork();
         self.artwork_album_hints.lock().unwrap().clear();
         self.artwork_override_migrations.lock().unwrap().clear();
@@ -3347,6 +3352,7 @@ impl Controller {
         if !retain_navigation {
             ui.invoke_reset_result_list_scroll();
         }
+        ui.set_artwork_precache_status("".into());
         ui.set_albums(ModelRc::new(VecModel::<AlbumRow>::default()));
         *self.latest_selection.lock().unwrap() = None;
         self.metadata.lock().unwrap().reset_library();
@@ -4903,13 +4909,24 @@ impl Controller {
         // independent artwork worker. slint::Image is not Send, so pixels cross to
         // the event loop and images are built there.
         let mut rows = Vec::with_capacity(albums.len());
+        let include_later_covers = self.pregenerate_album_artwork.load(Ordering::Acquire)
+            || *self.manual_cover_source.lock().unwrap()
+                == Some(self.source_generation.load(Ordering::Acquire));
+        let mut later_covers = Vec::new();
         let mut visible_index = 0;
         for facet in albums {
             if !current() {
                 return;
             }
             let thumbnail = if facet.album.kind == AlbumKind::Metadata {
-                let thumbnail = self.album_thumbnail(&provider, &facet.album, visible_index);
+                let thumbnail = if visible_index < ALBUM_THUMBNAILS {
+                    self.album_thumbnail(&provider, &facet.album)
+                } else {
+                    if include_later_covers {
+                        later_covers.push((visible_index, facet.album.clone()));
+                    }
+                    None
+                };
                 visible_index += 1;
                 thumbnail
             } else {
@@ -4938,14 +4955,21 @@ impl Controller {
                     id: album.id.to_string().into(),
                     name: album.name.into(),
                     count: count.to_string().into(),
-                    cover: match thumbnail {
-                        Some((pixels, width, height)) => slint::Image::from_rgba8(
-                            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                                &pixels, width, height,
-                            ),
-                        ),
-                        None => slint::Image::default(),
-                    },
+                    cover: thumbnail
+                        .map(|cover| {
+                            if cover.hint == confirmed.remembered_album_folder(&provider, album.id)
+                            {
+                                shared_album_artwork::sidebar_image(&cover.pixels)
+                            } else {
+                                let id = album.id.to_string();
+                                ui.get_albums()
+                                    .iter()
+                                    .find(|row| row.id.as_str() == id)
+                                    .map(|row| row.cover)
+                                    .unwrap_or_default()
+                            }
+                        })
+                        .unwrap_or_default(),
                 })
                 .collect();
             ui.set_albums(ModelRc::new(VecModel::from(rows)));
@@ -4958,6 +4982,32 @@ impl Controller {
                 ui.set_album_filter(active.name);
             }
         });
+        // Publish the list before consulting the remaining disk thumbnails. A new search
+        // cancels this pass and invalidates any batches already queued on the event loop.
+        for chunk in later_covers.chunks(8) {
+            let mut batch = Vec::new();
+            for (index, album) in chunk {
+                if !current() {
+                    return;
+                }
+                if let Some(cover) = self.album_thumbnail(&job.provider, album) {
+                    batch.push((*index, album.id, cover));
+                }
+            }
+            if !batch.is_empty() {
+                let confirmed = self.clone();
+                let cancel = job.cancel.clone();
+                post(self.ui.clone(), move |ui| {
+                    if confirmed.search_generation.load(Ordering::Acquire) == generation
+                        && !cancel.load(Ordering::Acquire)
+                        && confirmed.available()
+                        && ui.get_artwork_enabled()
+                    {
+                        confirmed.apply_sidebar_covers(&ui, batch);
+                    }
+                });
+            }
+        }
     }
 
     /// Continuous browsing retains its proven 200-row chunks/600-row window.

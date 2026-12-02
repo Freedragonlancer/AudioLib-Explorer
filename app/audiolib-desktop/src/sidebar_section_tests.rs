@@ -64,6 +64,33 @@ fn library_display_menu_toggles_fields_without_moving_the_library_view() {
             },
         );
         click(&ui, &button);
+        let small = ElementHandle::find_by_element_id(&ui, "LibraryListRow::thumbnail")
+            .next()
+            .unwrap()
+            .size()
+            .width;
+        labelled(&ui, "大封面").invoke_accessible_default_action();
+        settle();
+        assert!(ui.get_album_large_cover());
+        let large = ElementHandle::find_by_element_id(&ui, "LibraryListRow::thumbnail")
+            .next()
+            .unwrap()
+            .size()
+            .width;
+        assert!(large >= small * 2.0);
+        let requests = std::rc::Rc::new(std::cell::Cell::new(0));
+        let clicked = requests.clone();
+        ui.on_library_covers_requested(move || clicked.set(clicked.get() + 1));
+        labelled(&ui, "后台载入封面").invoke_accessible_default_action();
+        assert_eq!(requests.get(), 1);
+        save_sidebar_snapshot(
+            &ui,
+            if modern {
+                "large-cover-menu-studio.png"
+            } else {
+                "large-cover-menu-default.png"
+            },
+        );
         let count = labelled(&ui, "匹配数量");
         count.invoke_accessible_default_action();
         settle();
@@ -140,6 +167,26 @@ fn library_row_keeps_the_thumbnail_name_and_count_on_one_line() {
                 "list-studio.png"
             } else {
                 "list-classic.png"
+            },
+        );
+        ui.set_album_large_cover(true);
+        settle();
+        let large = item("LibraryListRow::thumbnail");
+        let title = item("LibraryListRow::large-library-name");
+        let matches = item("LibraryListRow::large-match-count");
+        assert!(large.size().width >= 64.0);
+        assert_eq!(large.size(), item("LibraryListRow::cover-image").size());
+        assert!(large.absolute_position().x + large.size().width <= title.absolute_position().x);
+        assert!(
+            title.absolute_position().y + title.size().height
+                <= matches.absolute_position().y + 1.0
+        );
+        save_sidebar_snapshot(
+            &ui,
+            if modern {
+                "large-covers-studio.png"
+            } else {
+                "large-covers-default.png"
             },
         );
         let left = cover.absolute_position().x;
