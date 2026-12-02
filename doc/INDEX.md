@@ -4,7 +4,7 @@ AudioLib Explorer is a Rust + Slint Windows desktop application with SQLite FTS5
 
 ## Current implementation
 
-AI 智能搜索、可编辑 Skill 与设置使用见 [Rust AI Search](Rust_AI_Search.md)，发布、验收与安装记录见 [1.1.8 发布记录](Rust_Release_1.1.8.md)。历史 1.0.0 的五标签指南保留在 [v1.0.0](https://github.com/Freedragonlancer/AudioLib-Explorer/blob/v1.0.0/doc/Rust_AI_Search.md)。研究、Agent skill、补全词表及概念设计见 [AI Keyword Search](AI_Keyword_Search_Design.md)。
+AI 智能搜索、可编辑 Skill 与设置使用见 [Rust AI Search](Rust_AI_Search.md)，发布、验收与安装记录见 [1.1.9 发布记录](Rust_Release_1.1.9.md)。历史 1.0.0 的五标签指南保留在 [v1.0.0](https://github.com/Freedragonlancer/AudioLib-Explorer/blob/v1.0.0/doc/Rust_AI_Search.md)。研究、Agent skill、补全词表及概念设计见 [AI Keyword Search](AI_Keyword_Search_Design.md)。
 
 | Document | Purpose |
 |----------|---------|
@@ -37,6 +37,7 @@ AI 智能搜索、可编辑 Skill 与设置使用见 [Rust AI Search](Rust_AI_Se
 | [Scan and Search Performance](Rust_Scan_Search_Performance.md) | Bounded Metadata workers, batch writes and measured scan/search latency |
 | [Large-library GUI Search](Rust_GUI_Search_Performance.md) | Query cancellation, directory facet reuse, virtualized tree models and GUI benchmark |
 | [Release Notes](Rust_Release_Notes.md) | Candidate changes and published client/server release history |
+| [1.1.9 release record](Rust_Release_1.1.9.md) | Library cover loading and cache coordination, large covers and Studio narrow sidebar verification |
 | [1.1.8 release record](Rust_Release_1.1.8.md) | Sidebar tabs, responsive layout, native package validation and fixed installation |
 | [1.1.7 release record](Rust_Release_1.1.7.md) | Keyword search measurements, menu review, native package validation and fixed installation |
 | [1.1.6 release record](Rust_Release_1.1.6.md) | Appearance and server diagnostics, Mac prewarming, AMD64 cache reuse, release assets and fixed installation |
