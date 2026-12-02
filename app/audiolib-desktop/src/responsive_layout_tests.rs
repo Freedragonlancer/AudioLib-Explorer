@@ -243,6 +243,16 @@ fn folder_and_album_indexes_stay_visible_and_clickable_in_small_windows() {
                     "Pointer input must reach folder {name} at {width}x{height}, scale={scale}, chinese={chinese}"
                 );
             }
+            let library_tab = labelled(
+                &ui,
+                if chinese {
+                    "音效库页"
+                } else {
+                    "Libraries page"
+                },
+            );
+            click_element(&ui, &library_tab);
+            assert_eq!(ui.get_library_sidebar_page(), 2);
             for (name, identity) in album_names.into_iter().zip(["71", "92"]) {
                 let entry = labelled(&ui, name);
                 assert_sidebar_entry_visible(&ui, &entry, "AppWindow::album-list", name);
@@ -259,6 +269,43 @@ fn folder_and_album_indexes_stay_visible_and_clickable_in_small_windows() {
             ui.hide().unwrap();
         }
     }
+}
+
+#[test]
+fn narrow_sidebar_tabs_remain_clickable_after_font_and_width_changes() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = window(false, 1440.0, 900.0);
+    for (width, font) in [
+        (198.0, 13),
+        (198.0, 24),
+        (170.0, 24),
+        (300.0, 24),
+        (300.0, 13),
+    ] {
+        ui.set_sidebar_preferred_width(width);
+        ui.global::<crate::Theme>().set_ui_font_px(font);
+        settle();
+        let strip = labelled(&ui, "Library pages");
+        let left = strip.absolute_position().x;
+        let right = left + strip.size().width;
+        let sidebar = element(&ui, "AppWindow::library-sidebar");
+        assert!(right <= sidebar.absolute_position().x + sidebar.size().width + 1.0);
+        for (label, page) in [
+            ("Libraries page", 2),
+            ("Favorites page", 1),
+            ("Folders page", 0),
+        ] {
+            let tab = labelled(&ui, label);
+            let x = tab.absolute_position().x;
+            assert!(
+                tab.size().width > 0.0 && x >= left && x + tab.size().width <= right + 1.0,
+                "{label} extends outside the tab strip at sidebar width {width} and font size {font}"
+            );
+            click_element(&ui, &tab);
+            assert_eq!(ui.get_library_sidebar_page(), page);
+        }
+    }
+    ui.hide().unwrap();
 }
 
 fn assert_sidebar_entry_visible(ui: &AppWindow, entry: &ElementHandle, list_id: &str, name: &str) {
