@@ -144,6 +144,54 @@ fn old_album_paths(controller: &Controller, file: &AudioFile) -> (PathBuf, PathB
 }
 
 #[test]
+fn late_background_replies_preserve_newer_foreground_cache() {
+    isolated("album_review::management::folder_context::child_late_background_cache_replies");
+}
+
+#[test]
+#[ignore = "isolated overlapping foreground and background cover cache updates"]
+fn child_late_background_cache_replies() {
+    let fixture = fixture();
+    let file = selected_artwork_file(&fixture);
+    let controller = &fixture.controller;
+    let path = controller.cached_artwork_path(&file).unwrap();
+    assert!(!path.exists());
+
+    let mut background = artwork_job(controller, &file);
+    background.background = true;
+    let foreground = artwork_job(controller, &file);
+    let newer = image::RgbaImage::from_pixel(4, 4, image::Rgba(SECOND_COLOR));
+    let older = image::RgbaImage::from_pixel(4, 4, image::Rgba(FIRST_COLOR));
+    controller
+        .finish_album_cache(&foreground, &path, Some((newer.clone(), Some("newer"))))
+        .unwrap();
+
+    // The background read saw a cache miss. Both late replies must preserve the
+    // intervening foreground result, including the validator and returned pixels.
+    for late_reply in [None, Some((older, Some("older")))] {
+        assert_eq!(
+            controller.finish_album_cache(&background, &path, late_reply),
+            Some(newer.clone())
+        );
+        assert_eq!(
+            crate::artwork::read_thumbnail(&path, 512),
+            Some(newer.clone())
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.with_extension("etag")).unwrap(),
+            "newer"
+        );
+    }
+    assert!(
+        controller
+            .finish_album_cache(&foreground, &path, None)
+            .is_none()
+    );
+    assert!(!path.exists() && !path.with_extension("etag").exists());
+    finish(&fixture);
+}
+
+#[test]
 fn folder_candidates_are_selected_before_the_shared_album_limit() {
     isolated("album_review::management::folder_context::child_folder_candidates");
 }
@@ -197,6 +245,14 @@ fn child_inflight_folder_switch() {
     let fixture = fixture();
     let files = folder_files(&fixture);
     let controller = &fixture.controller;
+    let album_id = files.first.album_id.unwrap();
+    fixture
+        .ui
+        .set_albums(ModelRc::new(VecModel::from(vec![AlbumRow {
+            id: album_id.to_string().into(),
+            ..Default::default()
+        }])));
+    let old_hint = controller.remembered_album_folder(&fixture.provider, album_id);
     // Hold the real worker before it can consume/write a thumbnail. Switching
     // to another directory of the same album must cancel this admitted request.
     let held = controller.artwork_cache_lock.lock().unwrap();
@@ -220,6 +276,28 @@ fn child_inflight_folder_switch() {
     assert!(!controller.artwork_current(&old));
     drop(held);
     wait_for(&fixture.ui, |ui| ui_has_color(ui, SECOND_COLOR));
+    // A larger sidebar cover admitted for the previous folder arrives after the selection.
+    controller.apply_sidebar_covers(
+        &fixture.ui,
+        vec![(
+            0,
+            album_id,
+            shared_album_artwork::SidebarCover {
+                hint: old_hint,
+                pixels: image::RgbaImage::from_pixel(96, 96, image::Rgba(FIRST_COLOR)),
+            },
+        )],
+    );
+    let sidebar = fixture
+        .ui
+        .get_albums()
+        .row_data(0)
+        .unwrap()
+        .cover
+        .to_rgba8()
+        .unwrap();
+    let pixel = sidebar.as_slice()[0];
+    assert_eq!([pixel.r, pixel.g, pixel.b, pixel.a], SECOND_COLOR);
     // An additional event-loop turn must not publish the earlier directory.
     wait_for(&fixture.ui, |ui| ui_has_color(ui, SECOND_COLOR));
     controller.select_id(files.first_plain.id, false);
