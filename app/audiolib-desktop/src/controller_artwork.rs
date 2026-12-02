@@ -248,6 +248,9 @@ impl Controller {
             None
         };
         let _cache = self.artwork_cache_lock.lock().unwrap();
+        // Reads already queued on the event loop cannot repaint old pixels after
+        // an actual edit. Opening or cancelling the image picker leaves them valid.
+        self.artwork_edit_generation.fetch_add(1, Ordering::AcqRel);
         if action == 0 {
             if let Some(path) = context.thumbnail_path {
                 remove_if_present(&path).map_err(ArtworkActionError::Transient)?;
