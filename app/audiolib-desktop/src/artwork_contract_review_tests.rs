@@ -113,6 +113,63 @@ fn child_manual_sidebar_covers() {
 }
 
 #[test]
+fn sidebar_covers_survive_search_while_cache_is_busy() {
+    isolated("album_review::management::contracts::child_sidebar_cache_contention");
+}
+
+#[test]
+#[ignore = "isolated sidebar cache contention"]
+fn child_sidebar_cache_contention() {
+    let fixture = fixture();
+    let file = selected_artwork_file(&fixture);
+    let (path, _) = override_paths(&fixture.controller, &file);
+    manual_cover(&path);
+
+    search(&fixture, "", 4);
+    wait_for(&fixture.ui, |ui| {
+        ui.get_albums()
+            .row_data(0)
+            .is_some_and(|row| row.cover.size().width > 0)
+    });
+    let rows = fixture.ui.get_albums();
+    let mut row = rows.row_data(0).unwrap();
+    row.name = "Awaiting refreshed model".into();
+    rows.set_row_data(0, row);
+
+    let held = fixture.controller.artwork_cache_lock.lock().unwrap();
+    search(&fixture, "", 4);
+    wait_for(&fixture.ui, |ui| {
+        ui.get_albums()
+            .row_data(0)
+            .is_some_and(|row| row.name == "Artwork album")
+    });
+    let row = fixture.ui.get_albums().row_data(0).unwrap();
+    let pixels = row
+        .cover
+        .to_rgba8()
+        .expect("temporarily busy cache keeps the same cover");
+    assert_eq!(pixels.width(), 3);
+    assert_eq!(pixels.as_slice()[0].b, 255);
+
+    let rows = fixture.ui.get_albums();
+    let mut row = rows.row_data(0).unwrap();
+    row.name = "Awaiting invalidated facets".into();
+    rows.set_row_data(0, row);
+    // A semantic refresh, such as after a scan or relink, invalidates the old
+    // directory identity even if this search still returns the same album ID.
+    fixture.controller.request_search(&fixture.ui, true, false);
+    wait_for(&fixture.ui, |ui| {
+        ui.get_albums()
+            .row_data(0)
+            .is_some_and(|row| row.name == "Artwork album")
+    });
+    let row = fixture.ui.get_albums().row_data(0).unwrap();
+    assert_eq!(row.cover.size().width, 0);
+    drop(held);
+    finish(&fixture);
+}
+
+#[test]
 fn missing_selection_reloads_its_custom_cover_after_selecting_another_record() {
     isolated("album_review::management::contracts::child_missing_custom_cover_selection");
 }

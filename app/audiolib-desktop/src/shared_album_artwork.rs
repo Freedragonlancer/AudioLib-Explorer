@@ -31,6 +31,12 @@ pub(super) struct SidebarCover {
     pub(super) pixels: image::RgbaImage,
 }
 
+pub(super) enum SidebarThumbnail {
+    Cached(SidebarCover),
+    Missing,
+    Busy(Option<ArtworkFolderContext>),
+}
+
 impl Controller {
     /// Match the current album and folder before publishing a delayed background read.
     pub(super) fn apply_sidebar_covers(
@@ -259,31 +265,40 @@ impl Controller {
         &self,
         provider: &SqliteProvider,
         album: &Album,
-    ) -> Option<SidebarCover> {
+    ) -> SidebarThumbnail {
         if !self.show_album_artwork.load(Ordering::Acquire) {
-            return None;
+            return SidebarThumbnail::Missing;
         }
         let side = self.sidebar_cover_side();
         let hint = self.remembered_album_folder(provider, album.id);
         let context = Self::sidebar_artwork_folder(provider, album, hint.as_ref());
-        let _cache = self.artwork_cache_lock.try_lock().ok()?;
-        let pixels = if let Some(folder) = context {
-            match self.directory_artwork_choice(album, &folder, side).ok()? {
-                Some(Choice::Hidden) => return None,
-                Some(Choice::Pixels(pixels)) => pixels,
-                Some(Choice::Embedded) | None => crate::artwork::read_thumbnail(
-                    &self.directory_cached_artwork_path(album, &folder)?,
-                    side,
-                )?,
-            }
-        } else {
-            let (directory, key) = self.album_artwork_identity(album)?;
-            match crate::directory_artwork_choices::read_choice(&directory, &key, side).ok()? {
-                Some(Choice::Pixels(pixels)) => pixels,
-                _ => return None,
-            }
+        let _cache = match self.artwork_cache_lock.try_lock() {
+            Ok(cache) => cache,
+            Err(std::sync::TryLockError::WouldBlock) => return SidebarThumbnail::Busy(hint),
+            Err(std::sync::TryLockError::Poisoned(_)) => return SidebarThumbnail::Missing,
         };
-        Some(SidebarCover { hint, pixels })
+        let pixels = (|| {
+            if let Some(folder) = context {
+                match self.directory_artwork_choice(album, &folder, side).ok()? {
+                    Some(Choice::Hidden) => None,
+                    Some(Choice::Pixels(pixels)) => Some(pixels),
+                    Some(Choice::Embedded) | None => crate::artwork::read_thumbnail(
+                        &self.directory_cached_artwork_path(album, &folder)?,
+                        side,
+                    ),
+                }
+            } else {
+                let (directory, key) = self.album_artwork_identity(album)?;
+                match crate::directory_artwork_choices::read_choice(&directory, &key, side).ok()? {
+                    Some(Choice::Pixels(pixels)) => Some(pixels),
+                    _ => None,
+                }
+            }
+        })();
+        match pixels {
+            Some(pixels) => SidebarThumbnail::Cached(SidebarCover { hint, pixels }),
+            None => SidebarThumbnail::Missing,
+        }
     }
 
     pub(super) fn cancel_artwork(&self) {
@@ -641,13 +656,9 @@ impl Controller {
                 ArtworkReply::NotModified => cached,
                 ArtworkReply::Data { bytes, etag, .. } => {
                     let pixels = crate::artwork::decode_thumbnail(&bytes, 512)?;
-                    self.publish_album_cache(job, &image_path, &pixels, etag.as_deref());
-                    Some(pixels)
+                    self.finish_album_cache(job, &image_path, Some((pixels, etag.as_deref())))
                 }
-                ArtworkReply::Missing => {
-                    self.remove_album_cache(job, &image_path);
-                    None
-                }
+                ArtworkReply::Missing => self.finish_album_cache(job, &image_path, None),
             }
         } else {
             let versions = members
@@ -682,27 +693,42 @@ impl Controller {
                     .and_then(|(_, art)| art)
                     .and_then(|art| crate::artwork::decode_thumbnail(&art.bytes, 512));
                 if let Some(pixels) = pixels {
-                    self.publish_album_cache(job, &image_path, &pixels, Some(&fingerprint));
-                    return Some(pixels);
+                    return self.finish_album_cache(
+                        job,
+                        &image_path,
+                        Some((pixels, Some(&fingerprint))),
+                    );
                 }
             }
-            self.remove_album_cache(job, &image_path);
-            None
+            self.finish_album_cache(job, &image_path, None)
         }
     }
 
-    fn publish_album_cache(
+    pub(super) fn finish_album_cache(
         &self,
         job: &ArtworkJob,
         path: &Path,
-        pixels: &image::RgbaImage,
-        etag: Option<&str>,
-    ) {
+        replacement: Option<(image::RgbaImage, Option<&str>)>,
+    ) -> Option<image::RgbaImage> {
         let _cache = self.artwork_cache_lock.lock().unwrap();
         if !self.artwork_current(job) {
-            return;
+            return None;
         }
-        if crate::artwork::save_thumbnail(path, pixels).is_ok() {
+        // A background request starts after a cache miss. If foreground loading
+        // filled the cache in the meantime, keep its pixels and validator.
+        if job.background
+            && let Some(cached) = crate::artwork::read_thumbnail(path, 512)
+        {
+            return Some(cached);
+        }
+        let Some((pixels, etag)) = replacement else {
+            if !job.background {
+                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(path.with_extension("etag"));
+            }
+            return None;
+        };
+        if crate::artwork::save_thumbnail(path, &pixels).is_ok() {
             if let Some(etag) = etag {
                 let _ = std::fs::write(path.with_extension("etag"), etag);
             } else {
@@ -711,13 +737,6 @@ impl Controller {
         }
         let cache = self.config.lock().unwrap().paths.cache.clone();
         let _ = crate::artwork::clean_cache(&cache, false);
-    }
-
-    fn remove_album_cache(&self, job: &ArtworkJob, path: &Path) {
-        let _cache = self.artwork_cache_lock.lock().unwrap();
-        if self.artwork_current(job) {
-            let _ = std::fs::remove_file(path);
-            let _ = std::fs::remove_file(path.with_extension("etag"));
-        }
+        Some(pixels)
     }
 }
