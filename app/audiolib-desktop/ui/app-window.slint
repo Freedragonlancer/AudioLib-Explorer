@@ -314,6 +314,7 @@ component SegmentTab inherits Rectangle {
     in property <image> icon;
     in property <string> label;
     in property <bool> compact: false;
+    in property <bool> icon-only: false;
     in property <string> action-label: root.label;
     in property <bool> active: false;
     in property <int> count: 0;
@@ -335,11 +336,11 @@ component SegmentTab inherits Rectangle {
     border-color: Theme.accent;
     HorizontalLayout { alignment: center; spacing: (root.compact ? 0px : 6px) * Theme.ui-scale;
         Image {
-            y: (parent.height - self.height) / 2; width: (root.compact ? 0px : 14px) * Theme.ui-scale; height: 14px * Theme.ui-scale;
+            y: (parent.height - self.height) / 2; width: (root.compact && !root.icon-only ? 0px : 14px) * Theme.ui-scale; height: 14px * Theme.ui-scale;
             source: root.icon; image-fit: contain; accessible-role: none;
             colorize: root.active ? Theme.navigation-ink : (tab-hit.has-hover ? Theme.dim : Theme.muted);
         }
-        Text { text: root.label; color: root.active ? Theme.text(0, 0, Theme.ink) : (tab-hit.has-hover ? Theme.text(0, 1, Theme.dim) : Theme.text(0, 2, Theme.muted)); font-size: Theme.font(root.compact ? 10 : 12); font-weight: root.active ? 600 : 400; vertical-alignment: center; }
+        if !root.icon-only: Text { text: root.label; color: root.active ? Theme.text(0, 0, Theme.ink) : (tab-hit.has-hover ? Theme.text(0, 1, Theme.dim) : Theme.text(0, 2, Theme.muted)); font-size: Theme.font(root.compact ? 10 : 12); font-weight: root.active ? 600 : 400; vertical-alignment: center; }
         if root.count > 0: CountBadge { y: (parent.height - self.height) / 2; count: root.count; }
     }
     tab-focus := FocusScope {
@@ -350,6 +351,18 @@ component SegmentTab inherits Rectangle {
         }
     }
     tab-hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component SidebarPageTab inherits SegmentTab {
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    // Measure the selected weight so switching pages cannot change the group's layout.
+    out property <length> full-width: full-label.preferred-width + 20px * Theme.ui-scale;
+    out property <length> compact-width: compact-label.preferred-width;
+    full-label := Text { visible: false; accessible-role: none; text: root.label; font-size: Theme.font(12); font-weight: 600; }
+    compact-label := Text { visible: false; accessible-role: none; text: root.label; font-size: Theme.font(10); font-weight: 600; }
+    Tooltip { text: @markdown("\{root.label}"); }
 }
 
 // A list-footer reminder of a scope chosen from a menu (file status, menu-only sort), so
@@ -3423,12 +3436,16 @@ main-scroll := ScrollView {
             // the allocation too, retaining the native list owners and offsets.
             library-sidebar := Rectangle { visible: root.sidebar-visible; width: root.sidebar-visible ? root.sidebar-width : 0px; background: Theme.panel; border-radius: (Theme.classic-v2 ? 8px : 6px) * Theme.ui-scale; border-width: Theme.classic-v2 ? 1px : 0px; border-color: Theme.border; clip: true;
                 VerticalLayout { padding: 12px * Theme.ui-scale; padding-top: (root.short-layout ? 8px : 12px) * Theme.ui-scale; padding-bottom: (root.short-layout ? 8px : 12px) * Theme.ui-scale; spacing: (root.short-layout ? 4px : 8px) * Theme.ui-scale;
-                    Rectangle { height: 32px * Theme.ui-scale; background: Theme.trough; border-radius: 8px * Theme.ui-scale;
+                    sidebar-tabs := Rectangle { height: 32px * Theme.ui-scale; min-width: 0px; background: Theme.trough; border-radius: 8px * Theme.ui-scale;
                         accessible-role: tab-list; accessible-label: root.chinese ? "素材库页面" : "Library pages";
+                        // Allow for the outer padding, both gaps, and an inset inside each tab.
+                        private property <length> label-space: (self.width - 12px * Theme.ui-scale) / 3 - 4px * Theme.ui-scale;
+                        private property <bool> compact: max(folder-page-tab.full-width, library-page-tab.full-width, favorites-page-tab.full-width) > self.label-space;
+                        private property <bool> icon-only: self.compact && max(folder-page-tab.compact-width, library-page-tab.compact-width, favorites-page-tab.compact-width) > self.label-space;
                         HorizontalLayout { padding: 3px * Theme.ui-scale; spacing: 3px * Theme.ui-scale;
-                            SegmentTab { horizontal-stretch: 1; preferred-width: 0px; compact: root.sidebar-width < 250px * Theme.ui-scale; icon: @image-url("icons/folder.svg"); label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; active: root.library-sidebar-page == 0; clicked => { if !root.background-blocked { root.library-sidebar-page = 0; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } } }
-                            library-page-tab := SegmentTab { horizontal-stretch: 1; preferred-width: 0px; compact: root.sidebar-width < 250px * Theme.ui-scale; icon: @image-url("icons/collection.svg"); label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; active: root.library-sidebar-page == 2; clicked => { if !root.background-blocked { root.library-sidebar-page = 2; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } } }
-                            SegmentTab { horizontal-stretch: 1; preferred-width: 0px; compact: root.sidebar-width < 250px * Theme.ui-scale; icon: @image-url("icons/star.svg"); label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "收藏页" : "Favorites page"; active: root.library-sidebar-page == 1; clicked => { if !root.background-blocked { root.library-sidebar-page = 1; if root.favorites-category == 0 { root.favorites-only = true; root.all-library-requested(); } } } }
+                            folder-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/folder.svg"); label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; active: root.library-sidebar-page == 0; clicked => { if !root.background-blocked { root.library-sidebar-page = 0; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } } }
+                            library-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/collection.svg"); label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; active: root.library-sidebar-page == 2; clicked => { if !root.background-blocked { root.library-sidebar-page = 2; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } } }
+                            favorites-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/star.svg"); label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "收藏页" : "Favorites page"; active: root.library-sidebar-page == 1; clicked => { if !root.background-blocked { root.library-sidebar-page = 1; if root.favorites-category == 0 { root.favorites-only = true; root.all-library-requested(); } } } }
                         }
                     }
                     if root.library-sidebar-page != 1: Action { text-module: 1; height: 32px * Theme.ui-scale; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.favorites-only = false; root.all-library-requested(); } }
@@ -3436,10 +3453,10 @@ main-scroll := ScrollView {
                         Action { text-module: 1; height: 30px * Theme.ui-scale; active: root.favorites-category == 0; enabled: !root.background-blocked; label: root.chinese ? "单个音频" : "Audio files"; action-label: root.chinese ? "音频收藏分类" : "Audio favorites category"; clicked => { root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
                         Action { text-module: 1; height: 30px * Theme.ui-scale; active: root.favorites-category == 1; enabled: !root.background-blocked; label: root.chinese ? "搜索任务" : "Search tasks"; action-label: root.chinese ? "搜索任务收藏分类" : "Search task favorites category"; clicked => { root.favorites-category = 1; } }
                     }
-                    if root.library-sidebar-page == 1 && root.favorites-category == 0: Label { text-module: 1; height: 54px * Theme.ui-scale; text: root.chinese ? "收藏的音频显示在声音列表中。" : "Favorite audio files appear in the sound list."; wrap: word-wrap; }
+                    if root.library-sidebar-page == 1 && root.favorites-category == 0: Label { text-module: 1; height: max(54px * Theme.ui-scale, self.preferred-height); text: root.chinese ? "收藏的音频显示在声音列表中。" : "Favorite audio files appear in the sound list."; wrap: word-wrap; }
                     if root.library-sidebar-page == 1 && root.favorites-category == 1: ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
                         VerticalLayout { padding: 0px; spacing: 5px * Theme.ui-scale; alignment: start;
-                            if root.saved-search-tasks.length == 0: Label { text-module: 1; height: 70px * Theme.ui-scale; text: root.chinese ? "在任务标签上收藏搜索任务，即可在这里重新打开。" : "Save a search from its task tab to reopen it here."; wrap: word-wrap; }
+                            if root.saved-search-tasks.length == 0: Label { text-module: 1; height: max(70px * Theme.ui-scale, self.preferred-height); text: root.chinese ? "在任务标签上收藏搜索任务，即可在这里重新打开。" : "Save a search from its task tab to reopen it here."; wrap: word-wrap; }
                             for saved in root.saved-search-tasks: Rectangle { height: 58px * Theme.ui-scale; border-radius: 5px * Theme.ui-scale; background: saved-hit.has-hover ? Theme.hover : Theme.raised;
                                 accessible-role: button; accessible-label: (root.chinese ? "打开搜索任务收藏：" : "Open saved search: ") + saved.name; accessible-enabled: !root.background-blocked && !root.search-workspace-read-only;
                                 accessible-action-default => { if !root.background-blocked && !root.search-workspace-read-only { root.saved-search-opened(saved.id); } }
@@ -4264,10 +4281,10 @@ main-scroll := ScrollView {
                         StudioAction { text-module: 1; height: 30px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.favorites-category == 0; enabled: !root.background-blocked; label: root.chinese ? "单个音频" : "Audio files"; action-label: root.chinese ? "音频收藏分类" : "Audio favorites category"; clicked => { root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
                         StudioAction { text-module: 1; height: 30px * Theme.ui-scale; navigation: true; icon: @image-url("icons/details.svg"); active: root.favorites-category == 1; enabled: !root.background-blocked; label: root.chinese ? "搜索任务" : "Search tasks"; action-label: root.chinese ? "搜索任务收藏分类" : "Search task favorites category"; clicked => { root.favorites-category = 1; } }
                     }
-                    if root.library-sidebar-page == 1 && root.favorites-category == 0: Label { text-module: 1; height: 54px * Theme.ui-scale; text: root.chinese ? "收藏的音频显示在声音列表中。" : "Favorite audio files appear in the sound list."; wrap: word-wrap; }
+                    if root.library-sidebar-page == 1 && root.favorites-category == 0: Label { text-module: 1; height: max(54px * Theme.ui-scale, self.preferred-height); text: root.chinese ? "收藏的音频显示在声音列表中。" : "Favorite audio files appear in the sound list."; wrap: word-wrap; }
                     if root.library-sidebar-page == 1 && root.favorites-category == 1: ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
                         VerticalLayout { padding: 0px; spacing: 5px * Theme.ui-scale; alignment: start;
-                            if root.saved-search-tasks.length == 0: Label { text-module: 1; height: 70px * Theme.ui-scale; text: root.chinese ? "在任务标签上收藏搜索任务，即可在这里重新打开。" : "Save a search from its task tab to reopen it here."; wrap: word-wrap; }
+                            if root.saved-search-tasks.length == 0: Label { text-module: 1; height: max(70px * Theme.ui-scale, self.preferred-height); text: root.chinese ? "在任务标签上收藏搜索任务，即可在这里重新打开。" : "Save a search from its task tab to reopen it here."; wrap: word-wrap; }
                             for saved in root.saved-search-tasks: Rectangle { height: 58px * Theme.ui-scale; border-radius: 5px * Theme.ui-scale; background: studio-saved-hit.has-hover ? Theme.hover : Theme.raised;
                                 accessible-role: button; accessible-label: (root.chinese ? "打开搜索任务收藏：" : "Open saved search: ") + saved.name; accessible-enabled: !root.background-blocked && !root.search-workspace-read-only;
                                 accessible-action-default => { if !root.background-blocked && !root.search-workspace-read-only { root.saved-search-opened(saved.id); } }
