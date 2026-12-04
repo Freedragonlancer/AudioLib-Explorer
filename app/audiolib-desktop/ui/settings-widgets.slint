@@ -1,0 +1,454 @@
+// app/audiolib-desktop/ui/settings-widgets.slint
+import { Theme } from "theme.slint";
+
+// Shared surface card for Settings and Library Manager sections across every theme.
+export component SettingsCard inherits Rectangle {
+    in property <length> card-padding: 12px * Theme.ui-scale;
+    in property <length> card-spacing: 9px * Theme.ui-scale;
+    background: Theme.classic-v2 ? Theme.classic-v2-card : Theme.raised.mix(Theme.panel, 0.35);
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 8px * Theme.ui-scale;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    min-height: body.min-height;
+    preferred-height: body.preferred-height;
+    if Theme.classic-v2: Rectangle {
+        x: 1px; y: 1px;
+        width: max(0px, parent.width - 2px); height: 1px;
+        background: Theme.classic-v2-highlight;
+        accessible-role: none;
+    }
+    body := VerticalLayout {
+        padding: root.card-padding;
+        spacing: root.card-spacing;
+        alignment: start;
+        @children
+    }
+}
+
+export component SettingsBadge inherits Rectangle {
+    in property <int> text-module: 5;
+    in property <string> text;
+    in property <bool> accent: false;
+    in property <bool> warning: false;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    height: max(20px * Theme.ui-scale, label.preferred-height + 4px * Theme.ui-scale);
+    border-radius: self.height / 2;
+    background: root.warning
+        ? Theme.warning.with-alpha(0.16)
+        : root.accent
+            ? Theme.accent.with-alpha(0.16)
+            : Theme.trough;
+    border-width: 1px;
+    border-color: root.warning
+        ? Theme.warning.with-alpha(0.65)
+        : root.accent
+            ? Theme.accent.with-alpha(0.65)
+            : Theme.border;
+    HorizontalLayout {
+        padding-left: 8px * Theme.ui-scale;
+        padding-right: 8px * Theme.ui-scale;
+        label := Text {
+            text: root.text;
+            color: root.warning
+                ? Theme.text(root.text-module, 8, Theme.warning)
+                : root.accent
+                    ? Theme.text(root.text-module, 6, Theme.accent)
+                    : Theme.text(root.text-module, 1, Theme.dim);
+            font-size: Theme.font(10);
+            font-weight: root.accent || root.warning ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component SettingsPageHeader inherits VerticalLayout {
+    in property <int> text-module: 5;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> badge;
+    in property <bool> badge-accent: false;
+    spacing: 4px * Theme.ui-scale;
+    HorizontalLayout {
+        spacing: 10px * Theme.ui-scale;
+        alignment: start;
+        Text {
+            text: root.title;
+            color: Theme.text(root.text-module, 0, Theme.ink);
+            font-size: Theme.font(18);
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        if root.badge != "": VerticalLayout {
+            alignment: center;
+            SettingsBadge { text-module: root.text-module; text: root.badge; accent: root.badge-accent; }
+        }
+    }
+    if root.subtitle != "": Text {
+        text: root.subtitle;
+        color: Theme.text(root.text-module, 1, Theme.dim);
+        font-size: Theme.font(11.5);
+        wrap: word-wrap;
+    }
+}
+
+export component SettingsSectionHeader inherits VerticalLayout {
+    in property <int> text-module: 5;
+    in property <string> title;
+    in property <string> description;
+    in property <string> badge;
+    in property <bool> badge-accent: false;
+    spacing: 3px * Theme.ui-scale;
+    HorizontalLayout {
+        spacing: 8px * Theme.ui-scale;
+        Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: Theme.text(root.text-module, 0, Theme.ink);
+            font-size: Theme.font(13.5);
+            font-weight: 600;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.badge != "": VerticalLayout {
+            alignment: center;
+            SettingsBadge { text-module: root.text-module; text: root.badge; accent: root.badge-accent; }
+        }
+    }
+    if root.description != "": Text {
+        text: root.description;
+        color: Theme.text(root.text-module, 1, Theme.dim);
+        font-size: Theme.font(11);
+        wrap: word-wrap;
+    }
+}
+
+export component SettingsHint inherits Text {
+    in property <int> text-module: 5;
+    color: Theme.text(root.text-module, 1, Theme.dim);
+    font-size: Theme.font(11);
+    wrap: word-wrap;
+}
+
+export component SettingsFieldRow inherits HorizontalLayout {
+    in property <int> text-module: 5;
+    in property <string> label;
+    in property <length> label-width: min(144px * Theme.ui-scale, max(116px * Theme.ui-scale, Theme.font(11.5) * 9.5));
+    spacing: 12px * Theme.ui-scale;
+    min-height: 32px * Theme.ui-scale;
+    vertical-stretch: 0;
+    Text {
+        width: root.label-width;
+        text: root.label;
+        color: Theme.text(root.text-module, 1, Theme.dim);
+        font-size: Theme.font(11.5);
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    @children
+}
+
+// Indented helper-text row aligned with SettingsFieldRow controls without
+// forcing min-height: 0px (which would allow Slint to crush wrapped hints).
+export component SettingsFieldHintRow inherits HorizontalLayout {
+    in property <length> label-width: min(144px * Theme.ui-scale, max(116px * Theme.ui-scale, Theme.font(11.5) * 9.5));
+    spacing: 12px * Theme.ui-scale;
+    vertical-stretch: 0;
+    Rectangle { width: root.label-width; accessible-role: none; }
+    @children
+}
+
+// Themed settings button that keeps keyboard focus indicators distinct from
+// initial programmatic focus, and renders disabled primary actions neutrally.
+export component SettingsAction inherits Rectangle {
+    in property <int> text-module: 5;
+    in property <string> label;
+    in property <string> action-label: root.label;
+    in property <image> trailing-icon;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> subtle: false;
+    in property <bool> active: false;
+    in property <bool> align-left: false;
+    in property <bool> flexible: false;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: action-focus.has-focus;
+    private property <bool> focus-visible: false;
+    callback clicked;
+    horizontal-stretch: root.flexible ? 1 : 0;
+    vertical-stretch: 0;
+    preferred-width: max(64px * Theme.ui-scale, caption.preferred-width + (root.trailing-icon.width > 0 ? 44px : 24px) * Theme.ui-scale);
+    min-width: root.flexible ? 64px * Theme.ui-scale : self.preferred-width;
+    min-height: max(32px * Theme.ui-scale, caption.preferred-height + 10px * Theme.ui-scale);
+    preferred-height: self.min-height;
+    accessible-role: button;
+    accessible-label: root.action-label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: action-focus;
+    border-radius: 6px * Theme.ui-scale;
+    background: !root.enabled
+        ? (root.subtle ? transparent : Theme.raised)
+        : root.primary
+            ? (hit.pressed ? Theme.primary-button.darker(0.12) : hit.has-hover ? Theme.primary-button-hover : Theme.primary-button)
+            : root.danger
+                ? (hit.pressed ? Theme.danger-surface.darker(0.1) : hit.has-hover ? Theme.danger-surface.mix(Theme.danger, 0.78) : Theme.danger-surface)
+                : Theme.interactive-fill(root.active, hit.has-hover, hit.pressed, root.subtle ? transparent : Theme.raised);
+    border-width: root.focus-visible ? 2px : 1px;
+    border-color: root.focus-visible
+        ? Theme.ink
+        : !root.enabled
+            ? (root.subtle ? transparent : Theme.border)
+            : root.primary
+                ? Theme.primary-button
+                : root.danger
+                    ? Theme.danger
+                    : root.active && Theme.accent-controls
+                        ? Theme.accent
+                        : hit.has-hover
+                            ? Theme.strong-border
+                            : (root.subtle ? transparent : Theme.border);
+    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+    opacity: root.enabled ? 1 : 0.45;
+    if Theme.classic-v2 && root.enabled && !root.subtle && !root.primary && !root.danger: Rectangle {
+        x: 1px; y: 1px;
+        width: max(0px, parent.width - 2px); height: 1px;
+        background: Theme.classic-v2-highlight;
+        accessible-role: none;
+    }
+    HorizontalLayout {
+        padding-left: 12px * Theme.ui-scale;
+        padding-right: 12px * Theme.ui-scale;
+        spacing: 8px * Theme.ui-scale;
+        caption := Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: !root.enabled
+                ? Theme.text(root.text-module, 3, Theme.muted)
+                : root.primary
+                    ? Theme.text(root.text-module, 10, Theme.on-accent)
+                    : root.danger
+                        ? Theme.text(root.text-module, 9, Theme.danger)
+                        : Theme.text(root.text-module, hit.pressed ? 14 : hit.has-hover ? 4 : root.active ? 6 : 0, Theme.ink);
+            horizontal-alignment: root.align-left ? left : center;
+            vertical-alignment: center;
+            font-size: Theme.font(12);
+            font-weight: root.primary || root.active ? 600 : 400;
+            overflow: elide;
+        }
+        if root.trailing-icon.width > 0: VerticalLayout {
+            alignment: center;
+            Image {
+                width: 12px * Theme.ui-scale;
+                height: 12px * Theme.ui-scale;
+                source: root.trailing-icon;
+                colorize: root.enabled ? Theme.dim : Theme.muted;
+                image-fit: contain;
+                accessible-role: none;
+            }
+        }
+    }
+    action-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
+        focus-lost(reason) => { root.focus-visible = false; }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return { root.clicked(); return accept; }
+            reject
+        }
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Left-rail navigation item used consistently across all themes, with icon and dirty dot.
+export component SettingsNavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> dirty: false;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: nav-focus.has-focus;
+    private property <bool> focus-visible: false;
+    callback clicked;
+    height: max(30px * Theme.ui-scale, title.preferred-height + 8px * Theme.ui-scale);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: nav-focus;
+    border-radius: 6px * Theme.ui-scale;
+    background: root.active && !hit.pressed
+        ? (hit.has-hover ? Theme.selected : Theme.accent.with-alpha(0.14))
+        : Theme.interactive-fill(root.active, hit.has-hover, hit.pressed, transparent);
+    border-width: root.focus-visible ? 1.5px : 1px;
+    border-color: root.focus-visible
+        ? Theme.ink
+        : root.active
+            ? Theme.accent.with-alpha(0.32)
+            : transparent;
+    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+    opacity: root.enabled ? 1 : 0.45;
+    if root.active: Rectangle {
+        x: 2px * Theme.ui-scale;
+        y: 6px * Theme.ui-scale;
+        width: 3px * Theme.ui-scale;
+        height: max(0px, parent.height - 12px * Theme.ui-scale);
+        border-radius: 1.5px * Theme.ui-scale;
+        background: Theme.accent;
+        accessible-role: none;
+    }
+    HorizontalLayout {
+        padding-left: 12px * Theme.ui-scale;
+        padding-right: 10px * Theme.ui-scale;
+        spacing: 9px * Theme.ui-scale;
+        if root.icon.width > 0: VerticalLayout {
+            alignment: center;
+            Image {
+                width: 15px * Theme.ui-scale;
+                height: 15px * Theme.ui-scale;
+                source: root.icon;
+                image-fit: contain;
+                colorize: root.active ? Theme.accent : (hit.has-hover ? Theme.ink : Theme.dim);
+                accessible-role: none;
+            }
+        }
+        title := Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: !root.enabled
+                ? Theme.text(5, 3, Theme.muted)
+                : root.active
+                    ? Theme.text(5, 0, Theme.ink)
+                    : Theme.text(5, hit.has-hover ? 0 : 1, hit.has-hover ? Theme.ink : Theme.dim);
+            font-size: Theme.font(12);
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.dirty: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 7px * Theme.ui-scale;
+                height: 7px * Theme.ui-scale;
+                border-radius: 3.5px * Theme.ui-scale;
+                background: Theme.accent;
+                accessible-role: none;
+            }
+        }
+    }
+    nav-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
+        focus-lost(reason) => { root.focus-visible = false; }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return { root.clicked(); return accept; }
+            reject
+        }
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Inline destructive confirmation callout consistent across every theme.
+export component SettingsDangerConfirm inherits Rectangle {
+    in property <int> text-module: 5;
+    in property <string> message;
+    background: Theme.danger-surface;
+    border-width: 1px;
+    border-color: Theme.danger;
+    border-radius: 8px * Theme.ui-scale;
+    horizontal-stretch: 1;
+    min-height: confirm-body.min-height;
+    confirm-body := VerticalLayout {
+        padding: 12px * Theme.ui-scale;
+        spacing: 10px * Theme.ui-scale;
+        Text {
+            text: root.message;
+            color: Theme.text(root.text-module, 9, Theme.danger);
+            font-size: Theme.font(11.5);
+            wrap: word-wrap;
+        }
+        @children
+    }
+}
+
+// Segmented tab pill used for mode switchers and sub-page strips.
+export component SettingsTabButton inherits Rectangle {
+    in property <int> text-module: 5;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> attention: false;
+    in property <bool> compact: false;
+    in property <bool> flexible: false;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: tab-focus.has-focus;
+    private property <bool> focus-visible: false;
+    callback clicked;
+    horizontal-stretch: root.flexible ? 1 : 0;
+    preferred-width: max((root.compact ? 64px : 72px) * Theme.ui-scale, caption.preferred-width + (root.attention ? 32px : 24px) * Theme.ui-scale);
+    min-width: root.flexible ? 56px * Theme.ui-scale : self.preferred-width;
+    height: max((root.compact ? 26px : 28px) * Theme.ui-scale, caption.preferred-height + 8px * Theme.ui-scale);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: tab-focus;
+    border-radius: 6px * Theme.ui-scale;
+    background: !root.enabled
+        ? transparent
+        : root.active
+            ? (hit.has-hover ? Theme.selected : Theme.accent.with-alpha(0.18))
+            : (hit.pressed ? Theme.selected : hit.has-hover ? Theme.hover : transparent);
+    border-width: root.focus-visible ? 1.5px : 1px;
+    border-color: root.focus-visible
+        ? Theme.ink
+        : !root.enabled
+            ? transparent
+            : root.active
+                ? Theme.accent.with-alpha(0.55)
+                : transparent;
+    opacity: root.enabled ? 1 : 0.42;
+    HorizontalLayout {
+        padding-left: (root.compact ? 10px : 12px) * Theme.ui-scale;
+        padding-right: (root.compact ? 10px : 12px) * Theme.ui-scale;
+        spacing: 6px * Theme.ui-scale;
+        caption := Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: !root.enabled
+                ? Theme.text(root.text-module, 3, Theme.muted)
+                : root.active
+                    ? Theme.text(root.text-module, 6, Theme.accent)
+                    : Theme.text(root.text-module, hit.has-hover ? 0 : 1, hit.has-hover ? Theme.ink : Theme.dim);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: Theme.font(root.compact ? 11.5 : 12);
+            font-weight: root.active ? 600 : 400;
+            overflow: elide;
+        }
+        if root.attention: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 6px * Theme.ui-scale;
+                height: 6px * Theme.ui-scale;
+                border-radius: 3px * Theme.ui-scale;
+                background: Theme.accent;
+                accessible-role: none;
+            }
+        }
+    }
+    tab-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained(reason) => { root.focus-visible = reason == FocusReason.tab-navigation; }
+        focus-lost(reason) => { root.focus-visible = false; }
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return { root.clicked(); return accept; }
+            reject
+        }
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
