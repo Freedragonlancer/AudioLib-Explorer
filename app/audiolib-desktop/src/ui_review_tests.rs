@@ -1126,6 +1126,63 @@ fn server_address_help_fits_wrapped_lines_in_both_address_forms() {
 }
 
 #[test]
+fn domain_and_port_inputs_remain_editable_when_the_form_wraps() {
+    use crate::ui_tests::click_connection_field;
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = window();
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    ui.set_chinese(false);
+    ui.invoke_open_server_connection();
+    click_label(&ui, "Domain + port");
+    assert_eq!(ui.get_ds_address_form(), 1);
+    ui.set_ds_host("library.example.com".into());
+
+    let find_field = |id| {
+        ElementHandle::find_by_element_id(&ui, id)
+            .next()
+            .unwrap_or_else(|| panic!("missing field {id}"))
+    };
+    let host = find_field("AppWindow::domain-host-input");
+    let port = find_field("AppWindow::domain-port-input");
+    assert!(
+        (host.absolute_position().y - port.absolute_position().y).abs() <= 1.0,
+        "the domain and port share the wider row"
+    );
+
+    ui.global::<crate::Theme>().set_ui_scale(2.0);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert!(
+        port.absolute_position().y >= host.absolute_position().y + host.size().height,
+        "the port moves below the domain when the row no longer fits"
+    );
+    let edits = Rc::new(RefCell::new(0));
+    let observed = edits.clone();
+    ui.on_data_source_address_edited(move || *observed.borrow_mut() += 1);
+    click_connection_field(&ui, "Path prefix (optional)");
+    send_keys(&ui, &["/sounds".into()]);
+    assert_eq!(ui.get_ds_prefix(), "/sounds");
+    click_connection_field(&ui, "Port");
+    send_keys(&ui, &["879".into()]);
+    assert_eq!(ui.get_ds_port(), "879");
+    assert!(ui.get_ds_dirty());
+
+    ui.global::<crate::Theme>().set_ui_scale(1.0);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    send_keys(&ui, &["0".into()]);
+    assert_eq!(
+        ui.get_ds_port(),
+        "8790",
+        "the port keeps focus across resize"
+    );
+    assert_eq!(ui.get_ds_host(), "library.example.com");
+    assert_eq!(ui.get_ds_prefix(), "/sounds");
+    assert_eq!(*edits.borrow(), 3);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn scaled_server_waveform_job_controls_remain_pointer_reachable() {
     use crate::ui_tests::click_at;
     use i_slint_backend_testing::ElementHandle;
