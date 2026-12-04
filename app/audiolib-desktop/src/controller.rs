@@ -8359,7 +8359,9 @@ impl Controller {
                         .into(),
                     ),
                     Ok(paths) if audiolib_windows::primary_button_down() => {
-                        match audiolib_windows::drag_files(&paths) {
+                        let drag_result = audiolib_windows::drag_files(&paths);
+                        crate::window_repaint::finish_native_drag(ui.window());
+                        match drag_result {
                             Ok(audiolib_windows::DragOutcome::Copied) => ui.set_status(
                                 if chinese {
                                     format!("已拖出 {} 个文件（复制）", paths.len())

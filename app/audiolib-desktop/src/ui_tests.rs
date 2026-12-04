@@ -4691,6 +4691,53 @@ fn dragging_a_result_row_requests_drag_out_once_and_progress_can_be_cancelled() 
     ui.hide().unwrap();
 }
 
+#[test]
+fn wheel_scrolls_after_native_drag_consumes_mouse_release() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    ui.set_rows(ModelRc::new(VecModel::from(
+        (0..100)
+            .map(|index| AudioRow {
+                id: index.to_string().into(),
+                name: format!("Drag {index:03}.wav").into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.show().unwrap();
+    let start = result_row_position(&ui, "Drag 000.wav");
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: start });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: start,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(start.x + 20.0, start.y),
+    });
+    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::result-list")
+        .next()
+        .unwrap();
+    let origin = list.absolute_position();
+    let position = slint::LogicalPosition::new(origin.x + 40.0, origin.y + 40.0);
+    // OLE takes over and the release occurs above the DAW, outside Slint.
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.0,
+        delta_y: -120.0,
+    });
+    assert!(ui.get_task_result_scroll_y().abs() < 1.0);
+    crate::window_repaint::finish_native_drag(ui.window());
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.0,
+        delta_y: -120.0,
+    });
+    assert!(ui.get_task_result_scroll_y() < -1.0);
+    ui.hide().unwrap();
+}
+
 fn source_rows(server_active: bool) -> ModelRc<SourceRow> {
     ModelRc::new(VecModel::from(vec![
         SourceRow {

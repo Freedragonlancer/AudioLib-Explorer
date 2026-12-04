@@ -16,6 +16,12 @@ pub(crate) fn install(window: &slint::Window) {
     });
 }
 
+/// OLE's modal drag loop consumes the mouse-up outside our window. Clear
+/// Slint's retained pointer grab before the next wheel or hover event.
+pub(crate) fn finish_native_drag(window: &slint::Window) {
+    window.dispatch_event(slint::platform::WindowEvent::PointerExited);
+}
+
 thread_local! {
     /// A focus, restore or resize asked for the next frame to repaint everything.
     static FULL_REPAINT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
