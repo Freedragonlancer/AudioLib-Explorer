@@ -6922,17 +6922,47 @@ main-scroll := ScrollView {
                                             if root.ds-address-form == 0: SettingsFieldRow { text-module: 7; label: ""; height: 32px * Theme.ui-scale;
                                                 LineEdit { text-module: 7; horizontal-stretch: 1; height: 32px * Theme.ui-scale; input-label: root.chinese ? "服务器地址" : "Server URL"; enabled: !root.ds-applying; text <=> root.ds-server-url; placeholder-text: "https://audiolib.example.com:8443 · http://server.example.lan:8790"; edited => { root.ds-dirty = true; root.data-source-address-edited(); } }
                                             }
-                                            if root.ds-address-form == 1: SettingsFieldRow { text-module: 7; label: ""; height: 32px * Theme.ui-scale;
-                                                HorizontalLayout { horizontal-stretch: 1; vertical-stretch: 0; height: 32px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
-                                                    ComboBox { width: 92px * Theme.ui-scale; height: 32px * Theme.ui-scale; vertical-stretch: 0; enabled: !root.ds-applying; model: ["https://", "http://"]; current-index <=> root.ds-scheme; selected => { root.ds-dirty = true; root.data-source-address-edited(); } }
-                                                    LineEdit { text-module: 7; horizontal-stretch: 1; height: 32px * Theme.ui-scale; input-label: root.chinese ? "服务器域名或 IP" : "Server domain or IP"; enabled: !root.ds-applying; text <=> root.ds-host; placeholder-text: root.chinese ? "域名或 IP，例如 audiolib.example.com" : "Domain or IP, e.g. audiolib.example.com"; edited => { root.ds-dirty = true; root.data-source-address-edited(); } }
-                                                    Label { text-module: 7; vertical-stretch: 0; text: ":"; vertical-alignment: center; }
-                                                    LineEdit { text-module: 7; min-width: 72px * Theme.ui-scale; max-width: 72px * Theme.ui-scale; horizontal-stretch: 0; height: 32px * Theme.ui-scale; input-label: root.chinese ? "端口" : "Port"; enabled: !root.ds-applying; text <=> root.ds-port; placeholder-text: root.ds-scheme == 1 ? "80" : "443"; edited => { root.ds-dirty = true; root.data-source-address-edited(); } }
-                                                    LineEdit { text-module: 7; min-width: 130px * Theme.ui-scale; max-width: 130px * Theme.ui-scale; horizontal-stretch: 0; height: 32px * Theme.ui-scale; input-label: root.chinese ? "路径前缀（可选）" : "Path prefix (optional)"; enabled: !root.ds-applying; text <=> root.ds-prefix; placeholder-text: root.chinese ? "/路径前缀（可选）" : "/prefix (optional)"; edited => { root.ds-dirty = true; root.data-source-address-edited(); } }
+                                            if root.ds-address-form == 1: domain-fields := Rectangle {
+                                                // Move the existing inputs between rows without rebuilding their focus or draft bindings.
+                                                property <length> field-gap: 6px * Theme.ui-scale;
+                                                property <length> row-height: 32px * Theme.ui-scale;
+                                                property <length> label-indent: min(144px * Theme.ui-scale, max(116px * Theme.ui-scale, Theme.font(11.5) * 9.5)) + 12px * Theme.ui-scale;
+                                                property <length> field-left: self.width >= self.label-indent + 220px * Theme.ui-scale ? self.label-indent : 0px;
+                                                property <length> field-width: max(0px, self.width - self.field-left);
+                                                property <length> details-width: (72px + 130px) * Theme.ui-scale + 2 * self.field-gap + Theme.font(11);
+                                                property <bool> stacked: self.field-width < (92px + 160px) * Theme.ui-scale + 2 * self.field-gap + self.details-width;
+                                                horizontal-stretch: 1;
+                                                vertical-stretch: 0;
+                                                height: self.stacked ? 2 * self.row-height + self.field-gap : self.row-height;
+                                                scheme-and-host := HorizontalLayout {
+                                                    x: domain-fields.field-left;
+                                                    y: 0px;
+                                                    width: domain-fields.stacked ? domain-fields.field-width : domain-fields.field-width - domain-fields.details-width - domain-fields.field-gap;
+                                                    height: domain-fields.row-height;
+                                                    spacing: domain-fields.field-gap;
+                                                    ComboBox { width: min(92px * Theme.ui-scale, scheme-and-host.width * 0.45); height: domain-fields.row-height; vertical-stretch: 0; enabled: !root.ds-applying; model: ["https://", "http://"]; current-index <=> root.ds-scheme; selected => { root.ds-dirty = true; root.data-source-address-edited(); } }
+                                                    domain-host-input := LineEdit { text-module: 7; min-width: 0px; horizontal-stretch: 1; height: domain-fields.row-height; input-label: root.chinese ? "服务器域名或 IP" : "Server domain or IP"; enabled: !root.ds-applying; text <=> root.ds-host; placeholder-text: root.chinese ? "域名或 IP，例如 audiolib.example.com" : "Domain or IP, e.g. audiolib.example.com"; edited => { root.ds-dirty = true; root.data-source-address-edited(); } }
+                                                }
+                                                port-and-prefix := HorizontalLayout {
+                                                    x: domain-fields.stacked ? domain-fields.field-left : scheme-and-host.x + scheme-and-host.width + domain-fields.field-gap;
+                                                    y: domain-fields.stacked ? domain-fields.row-height + domain-fields.field-gap : 0px;
+                                                    width: domain-fields.stacked ? domain-fields.field-width : domain-fields.details-width;
+                                                    height: domain-fields.row-height;
+                                                    spacing: domain-fields.field-gap;
+                                                    Label { text-module: 7; width: domain-fields.stacked ? self.preferred-width : Theme.font(11); text: domain-fields.stacked ? (root.chinese ? "端口" : "Port") : ":"; accessible-role: none; }
+                                                    domain-port-input := LineEdit { text-module: 7; width: min(72px * Theme.ui-scale, port-and-prefix.width / 3); height: domain-fields.row-height; input-label: root.chinese ? "端口" : "Port"; enabled: !root.ds-applying; text <=> root.ds-port; placeholder-text: root.ds-scheme == 1 ? "80" : "443"; edited => { root.ds-dirty = true; root.data-source-address-edited(); } }
+                                                    LineEdit { text-module: 7; min-width: 0px; horizontal-stretch: 1; height: domain-fields.row-height; input-label: root.chinese ? "路径前缀（可选）" : "Path prefix (optional)"; enabled: !root.ds-applying; text <=> root.ds-prefix; placeholder-text: root.chinese ? "/路径前缀（可选）" : "/prefix (optional)"; edited => { root.ds-dirty = true; root.data-source-address-edited(); } }
                                                 }
                                             }
                                             if root.ds-address-hint != "" || root.ds-public-url != "": SettingsFieldHintRow {
-                                                Label { text-module: 7; horizontal-stretch: 1; wrap: word-wrap; font-size: Theme.font(10.5); color: root.ds-address-error ? Theme.text(7, 9, Theme.warning) : Theme.text(7, 2, Theme.muted); text: root.ds-public-url != "" ? root.ds-address-hint + (root.chinese ? "\n服务器外网地址：" : "\nServer external address: ") + root.ds-public-url : root.ds-address-hint; }
+                                                SettingsHint {
+                                                    text-module: 7;
+                                                    horizontal-stretch: 1;
+                                                    height: self.preferred-height;
+                                                    font-size: Theme.font(10.5);
+                                                    color: root.ds-address-error ? Theme.text(7, 9, Theme.warning) : Theme.text(7, 2, Theme.muted);
+                                                    text: root.ds-public-url != "" ? root.ds-address-hint + (root.chinese ? "\n服务器外网地址：" : "\nServer external address: ") + root.ds-public-url : root.ds-address-hint;
+                                                }
                                             }
                                             SettingsFieldRow { text-module: 7; label: root.chinese ? "访问令牌" : "Access token"; height: 32px * Theme.ui-scale;
                                                 HorizontalLayout { horizontal-stretch: 1; vertical-stretch: 0; height: 32px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;

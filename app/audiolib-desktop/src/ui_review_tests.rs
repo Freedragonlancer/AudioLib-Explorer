@@ -1066,6 +1066,123 @@ fn library_manager_subtabs_route_history_and_keep_sections_compact() {
 }
 
 #[test]
+fn server_address_help_fits_wrapped_lines_in_both_address_forms() {
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = window();
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    ui.global::<crate::Theme>().set_ui_scale(1.5);
+    ui.set_chinese(false);
+    ui.invoke_open_server_connection();
+
+    let one_line = "The API path is added automatically.";
+    let long_help = concat!(
+        "e.g. https://audiolib.example.com:8443 (internet) or ",
+        "http://server.example.lan:8790 (LAN); https:// is assumed without a scheme ",
+        "and /api/v1 is added automatically"
+    );
+    let public_url = "https://external.example.com:8443";
+    let find_hint = |text: &str| {
+        ElementHandle::find_by_accessible_label(&ui, text)
+            .next()
+            .expect("server address help")
+    };
+
+    for (button, mode) in [("Full URL", 0), ("Domain + port", 1)] {
+        click_label(&ui, button);
+        assert_eq!(ui.get_ds_address_form(), mode);
+        ui.set_ds_public_url("".into());
+        ui.set_ds_address_hint(one_line.into());
+        let line_height = find_hint(one_line).size().height;
+        assert!(line_height > 0.0);
+
+        ui.set_ds_address_hint(long_help.into());
+        let wrapped_height = find_hint(long_help).size().height;
+        assert!(
+            wrapped_height >= line_height * 1.9,
+            "{button}: wrapped guidance has height {wrapped_height}, single line {line_height}"
+        );
+
+        ui.set_ds_public_url(public_url.into());
+        let with_external = find_hint(&format!(
+            "{long_help}\nServer external address: {public_url}"
+        ));
+        assert!(
+            with_external.size().height >= wrapped_height + line_height * 0.9,
+            "{button}: the external address needs an additional visible line"
+        );
+        let token = ElementHandle::find_by_accessible_label(&ui, "Access token")
+            .next()
+            .expect("access token field");
+        assert!(
+            with_external.absolute_position().y + with_external.size().height
+                <= token.absolute_position().y + 1.0,
+            "{button}: address guidance must not overlap the token field"
+        );
+        ui.set_ds_public_url("".into());
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn domain_and_port_inputs_remain_editable_when_the_form_wraps() {
+    use crate::ui_tests::click_connection_field;
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = window();
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    ui.set_chinese(false);
+    ui.invoke_open_server_connection();
+    click_label(&ui, "Domain + port");
+    assert_eq!(ui.get_ds_address_form(), 1);
+    ui.set_ds_host("library.example.com".into());
+
+    let find_field = |id| {
+        ElementHandle::find_by_element_id(&ui, id)
+            .next()
+            .unwrap_or_else(|| panic!("missing field {id}"))
+    };
+    let host = find_field("AppWindow::domain-host-input");
+    let port = find_field("AppWindow::domain-port-input");
+    assert!(
+        (host.absolute_position().y - port.absolute_position().y).abs() <= 1.0,
+        "the domain and port share the wider row"
+    );
+
+    ui.global::<crate::Theme>().set_ui_scale(2.0);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert!(
+        port.absolute_position().y >= host.absolute_position().y + host.size().height,
+        "the port moves below the domain when the row no longer fits"
+    );
+    let edits = Rc::new(RefCell::new(0));
+    let observed = edits.clone();
+    ui.on_data_source_address_edited(move || *observed.borrow_mut() += 1);
+    click_connection_field(&ui, "Path prefix (optional)");
+    send_keys(&ui, &["/sounds".into()]);
+    assert_eq!(ui.get_ds_prefix(), "/sounds");
+    click_connection_field(&ui, "Port");
+    send_keys(&ui, &["879".into()]);
+    assert_eq!(ui.get_ds_port(), "879");
+    assert!(ui.get_ds_dirty());
+
+    ui.global::<crate::Theme>().set_ui_scale(1.0);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    send_keys(&ui, &["0".into()]);
+    assert_eq!(
+        ui.get_ds_port(),
+        "8790",
+        "the port keeps focus across resize"
+    );
+    assert_eq!(ui.get_ds_host(), "library.example.com");
+    assert_eq!(ui.get_ds_prefix(), "/sounds");
+    assert_eq!(*edits.borrow(), 3);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn scaled_server_waveform_job_controls_remain_pointer_reachable() {
     use crate::ui_tests::click_at;
     use i_slint_backend_testing::ElementHandle;
