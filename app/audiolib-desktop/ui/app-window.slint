@@ -6932,7 +6932,14 @@ main-scroll := ScrollView {
                                                 }
                                             }
                                             if root.ds-address-hint != "" || root.ds-public-url != "": SettingsFieldHintRow {
-                                                Label { text-module: 7; horizontal-stretch: 1; wrap: word-wrap; font-size: Theme.font(10.5); color: root.ds-address-error ? Theme.text(7, 9, Theme.warning) : Theme.text(7, 2, Theme.muted); text: root.ds-public-url != "" ? root.ds-address-hint + (root.chinese ? "\n服务器外网地址：" : "\nServer external address: ") + root.ds-public-url : root.ds-address-hint; }
+                                                SettingsHint {
+                                                    text-module: 7;
+                                                    horizontal-stretch: 1;
+                                                    height: self.preferred-height;
+                                                    font-size: Theme.font(10.5);
+                                                    color: root.ds-address-error ? Theme.text(7, 9, Theme.warning) : Theme.text(7, 2, Theme.muted);
+                                                    text: root.ds-public-url != "" ? root.ds-address-hint + (root.chinese ? "\n服务器外网地址：" : "\nServer external address: ") + root.ds-public-url : root.ds-address-hint;
+                                                }
                                             }
                                             SettingsFieldRow { text-module: 7; label: root.chinese ? "访问令牌" : "Access token"; height: 32px * Theme.ui-scale;
                                                 HorizontalLayout { horizontal-stretch: 1; vertical-stretch: 0; height: 32px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;

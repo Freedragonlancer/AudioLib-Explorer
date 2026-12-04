@@ -1066,6 +1066,66 @@ fn library_manager_subtabs_route_history_and_keep_sections_compact() {
 }
 
 #[test]
+fn server_address_help_fits_wrapped_lines_in_both_address_forms() {
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = window();
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    ui.global::<crate::Theme>().set_ui_scale(1.5);
+    ui.set_chinese(false);
+    ui.invoke_open_server_connection();
+
+    let one_line = "The API path is added automatically.";
+    let long_help = concat!(
+        "e.g. https://audiolib.example.com:8443 (internet) or ",
+        "http://server.example.lan:8790 (LAN); https:// is assumed without a scheme ",
+        "and /api/v1 is added automatically"
+    );
+    let public_url = "https://external.example.com:8443";
+    let find_hint = |text: &str| {
+        ElementHandle::find_by_accessible_label(&ui, text)
+            .next()
+            .expect("server address help")
+    };
+
+    for (button, mode) in [("Full URL", 0), ("Domain + port", 1)] {
+        click_label(&ui, button);
+        assert_eq!(ui.get_ds_address_form(), mode);
+        ui.set_ds_public_url("".into());
+        ui.set_ds_address_hint(one_line.into());
+        let line_height = find_hint(one_line).size().height;
+        assert!(line_height > 0.0);
+
+        ui.set_ds_address_hint(long_help.into());
+        let wrapped_height = find_hint(long_help).size().height;
+        assert!(
+            wrapped_height >= line_height * 1.9,
+            "{button}: wrapped guidance has height {wrapped_height}, single line {line_height}"
+        );
+
+        ui.set_ds_public_url(public_url.into());
+        let with_external = find_hint(&format!(
+            "{long_help}\nServer external address: {public_url}"
+        ));
+        assert!(
+            with_external.size().height >= wrapped_height + line_height * 0.9,
+            "{button}: the external address needs an additional visible line"
+        );
+        let token = ElementHandle::find_by_accessible_label(&ui, "Access token")
+            .next()
+            .expect("access token field");
+        assert!(
+            with_external.absolute_position().y + with_external.size().height
+                <= token.absolute_position().y + 1.0,
+            "{button}: address guidance must not overlap the token field"
+        );
+        ui.set_ds_public_url("".into());
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 fn scaled_server_waveform_job_controls_remain_pointer_reachable() {
     use crate::ui_tests::click_at;
     use i_slint_backend_testing::ElementHandle;
