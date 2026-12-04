@@ -6993,7 +6993,7 @@ main-scroll := ScrollView {
                                     SettingsAction { text-module: 7; primary: true; enabled: root.sm-pending-select == -2 && !root.ds-applying && !root.library-busy; label: root.ds-applying ? (root.chinese ? "保存中…" : "Saving…") : (root.sm-new ? (root.chinese ? "保存为新服务器" : "Save new server") : (root.chinese ? "保存" : "Save")); clicked => { root.sm-save-requested(); } }
                                 }
                             }
-                            if root.library-visible && root.sm-server && root.sm-page == 3: ScrollView { width: parent.width; height: parent.height; viewport-width: self.visible-width;
+                            if root.library-visible && root.sm-server && root.sm-page == 3: server-database-scroll := ScrollView { width: parent.width; height: parent.height; viewport-width: self.visible-width;
                                 VerticalLayout { padding-right: root.vertical-scrollbar-inset; spacing: 10px * Theme.ui-scale; alignment: start;
                                     if !root.sm-active || !root.remote-mode: SettingsCard {
                                         SettingsSectionHeader {
@@ -7066,16 +7066,17 @@ main-scroll := ScrollView {
                                                         if root.sm-wc-rate-text != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); text: root.sm-wc-rate-text; }
                                                         if root.sm-wc-job-text != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); text: root.sm-wc-job-text; }
                                                         if root.sm-wc-last-error != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); color: Theme.text(7, 9, Theme.warning); text: root.sm-wc-last-error; }
-                                                        if root.sm-wc-confirm == 0: HorizontalLayout { spacing: 6px * Theme.ui-scale;
-                                                            if root.sm-wc-jobs && root.sm-wc-offers-missing: SettingsAction { text-module: 7; enabled: root.sm-wc-ready && !root.sm-wc-job-active; label: root.chinese ? "补齐缺失" : "Fill missing"; clicked => { root.sm-wc-job-requested(0); } }
-                                                            if root.sm-wc-jobs && root.sm-wc-offers-failed: SettingsAction { text-module: 7; enabled: root.sm-wc-ready && !root.sm-wc-job-active && root.sm-wc-has-failed; label: root.chinese ? "重试失败" : "Retry failed"; clicked => { root.sm-wc-job-requested(1); } }
-                                                            if root.sm-wc-jobs && root.sm-wc-offers-rebuild: SettingsAction { text-module: 7; danger: true; enabled: root.sm-wc-ready && !root.sm-wc-job-active; label: root.chinese ? "全部重建…" : "Rebuild all…"; clicked => { root.sm-wc-confirm = 1; } }
-                                                            Rectangle { horizontal-stretch: 1; }
-                                                            SettingsAction { text-module: 7; enabled: root.sm-wc-ready && !root.sm-wc-paused && (!root.sm-wc-jobs || root.sm-wc-job-active); label: root.chinese ? "暂停" : "Pause"; clicked => { root.sm-wc-control-requested(0); } }
-                                                            SettingsAction { text-module: 7; enabled: root.sm-wc-ready && root.sm-wc-paused; label: root.chinese ? "继续" : "Resume"; clicked => { root.sm-wc-control-requested(1); } }
-                                                            if root.sm-wc-jobs: SettingsAction { text-module: 7; enabled: root.sm-wc-ready && root.sm-wc-job-active; label: root.chinese ? "停止" : "Stop"; clicked => { root.sm-wc-control-requested(2); } }
-                                                            if root.sm-wave-busy: Label { text-module: 7; vertical-alignment: center; text: root.chinese ? "处理中…" : "Working…"; }
+                                                        if root.sm-wc-confirm == 0 && root.sm-wc-jobs && (root.sm-wc-offers-missing || root.sm-wc-offers-failed || root.sm-wc-offers-rebuild): HorizontalLayout { spacing: 6px * Theme.ui-scale;
+                                                            if root.sm-wc-offers-missing: SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && !root.sm-wc-job-active; label: root.chinese ? "补齐缺失" : "Fill missing"; clicked => { root.sm-wc-job-requested(0); } }
+                                                            if root.sm-wc-offers-failed: SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && !root.sm-wc-job-active && root.sm-wc-has-failed; label: root.chinese ? "重试失败" : "Retry failed"; clicked => { root.sm-wc-job-requested(1); } }
+                                                            if root.sm-wc-offers-rebuild: SettingsAction { text-module: 7; flexible: true; min-width: 0px; danger: true; enabled: root.sm-wc-ready && !root.sm-wc-job-active; label: root.chinese ? "全部重建…" : "Rebuild all…"; clicked => { root.sm-wc-confirm = 1; } }
                                                         }
+                                                        if root.sm-wc-confirm == 0: HorizontalLayout { spacing: 6px * Theme.ui-scale;
+                                                            SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && !root.sm-wc-paused && (!root.sm-wc-jobs || root.sm-wc-job-active); label: root.chinese ? "暂停" : "Pause"; clicked => { root.sm-wc-control-requested(0); } }
+                                                            SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && root.sm-wc-paused; label: root.chinese ? "继续" : "Resume"; clicked => { root.sm-wc-control-requested(1); } }
+                                                            if root.sm-wc-jobs: SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && root.sm-wc-job-active; label: root.chinese ? "停止" : "Stop"; clicked => { root.sm-wc-control-requested(2); } }
+                                                        }
+                                                        if root.sm-wc-confirm == 0 && root.sm-wave-busy: Label { text-module: 7; wrap: word-wrap; text: root.chinese ? "处理中…" : "Working…"; }
                                                         if root.sm-wc-confirm == 1 || root.sm-wc-confirm == 2: SettingsDangerConfirm { text-module: 7;
                                                             message: root.sm-wc-confirm == 1 ? (root.chinese ? "全部重建会先清空服务器上本库的全部列表缩略波形缓存，再重新读取所有文件生成。确定要继续吗？" : "Rebuild all first clears this library's whole list thumbnail Waveform cache on the server, then reads every file again. Continue?") : (root.chinese ? "再次确认：现有缓存将被清空，服务器会重新读取所有文件，NAS 会长时间保持唤醒。" : "Confirm again: the existing cache is cleared and the server re-reads every file; the NAS stays awake for a long time.");
                                                             HorizontalLayout { spacing: 6px * Theme.ui-scale;

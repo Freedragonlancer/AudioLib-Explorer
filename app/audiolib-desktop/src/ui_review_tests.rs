@@ -1064,3 +1064,80 @@ fn library_manager_subtabs_route_history_and_keep_sections_compact() {
 
     ui.hide().unwrap();
 }
+
+#[test]
+fn scaled_server_waveform_job_controls_remain_pointer_reachable() {
+    use crate::ui_tests::click_at;
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    for (width, scale, chinese) in [(1080.0, 1.5, false), (1440.0, 2.0, true)] {
+        let ui = window();
+        ui.window().set_size(slint::LogicalSize::new(width, 900.0));
+        ui.global::<crate::Theme>().set_ui_scale(scale);
+        ui.set_chinese(chinese);
+        ui.set_remote_mode(true);
+        ui.set_sm_sources(ModelRc::new(VecModel::from(vec![SourceRow {
+            name: "Waveform fixture".into(),
+            kind: 1,
+            active: true,
+            ..Default::default()
+        }])));
+        ui.set_sm_local_count(0);
+        ui.invoke_open_library(0);
+        ui.set_sm_selected(0);
+        ui.set_sm_page(3);
+        ui.set_sm_wave_supported(true);
+        ui.set_sm_wc_visible(true);
+        ui.set_sm_wc_jobs(true);
+        ui.set_sm_wc_can_manage(true);
+        ui.set_sm_wc_offers_missing(true);
+        ui.set_sm_wc_offers_failed(true);
+        ui.set_sm_wc_offers_rebuild(true);
+        ui.set_sm_wc_job_active(true);
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let callback = observed.clone();
+        ui.on_sm_wc_control_requested(move |control| callback.borrow_mut().push(control));
+
+        let scroll = ElementHandle::find_by_element_id(&ui, "AppWindow::server-database-scroll")
+            .next()
+            .expect("server database settings");
+        scroll.scroll(0.0, -5000.0);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        let actions = if chinese {
+            ["暂停", "停止", "继续"]
+        } else {
+            ["Pause", "Stop", "Resume"]
+        };
+        for (label, control) in actions.into_iter().zip([0, 2, 1]) {
+            if control == 1 {
+                ui.set_sm_wc_paused(true);
+            }
+            let button = scroll
+                .query_descendants()
+                .match_predicate(move |element| {
+                    element
+                        .accessible_label()
+                        .is_some_and(|value| value == label)
+                })
+                .find_first()
+                .unwrap_or_else(|| panic!("missing {label} at {width}px and scale {scale}"));
+            let origin = button.absolute_position();
+            let size = button.size();
+            click_at(
+                &ui,
+                slint::LogicalPosition::new(
+                    origin.x + size.width / 2.0,
+                    origin.y + size.height / 2.0,
+                ),
+            );
+            assert_eq!(
+                observed.borrow().last().copied(),
+                Some(control),
+                "{label} at {width}px and scale {scale} must accept a pointer click"
+            );
+        }
+        assert_eq!(observed.borrow().as_slice(), &[0, 2, 1]);
+        ui.hide().unwrap();
+    }
+}
