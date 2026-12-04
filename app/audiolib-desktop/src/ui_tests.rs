@@ -25,6 +25,16 @@ fn artwork_management_actions_are_reachable_in_both_modes_and_languages() {
             let observed = actions.clone();
             ui.on_artwork_action_requested(move |action| observed.borrow_mut().push(action));
             ui.show().unwrap();
+            if !remote {
+                click_label(
+                    &ui,
+                    if chinese {
+                        "修复与封面"
+                    } else {
+                        "Repair & covers"
+                    },
+                );
+            }
             click_label(
                 &ui,
                 if chinese {
@@ -1330,22 +1340,6 @@ fn close_menu(ui: &AppWindow) {
     send_keys(ui, &[slint::platform::Key::Escape.into()]);
 }
 
-fn scroll_library_management(ui: &AppWindow, delta_y: f32) {
-    let scroll = ElementHandle::find_by_element_id(ui, "AppWindow::library-scroll")
-        .next()
-        .expect("library management scroll area");
-    let origin = scroll.absolute_position();
-    let size = scroll.size();
-    let position = slint::LogicalPosition::new(origin.x + size.width - 24.0, origin.y + 12.0);
-    ui.window()
-        .dispatch_event(WindowEvent::PointerMoved { position });
-    ui.window().dispatch_event(WindowEvent::PointerScrolled {
-        position,
-        delta_x: 0.0,
-        delta_y,
-    });
-}
-
 #[test]
 fn menu_bar_library_workflows_hide_technical_actions_in_both_languages() {
     i_slint_backend_testing::init_no_event_loop();
@@ -1473,15 +1467,20 @@ fn library_management_prioritizes_scanning_and_collapses_advanced_maintenance() 
         click_label(&ui, manage);
         assert!(ui.get_library_visible());
         assert_eq!(&*actions.borrow(), &[0]);
-        let advanced = if chinese {
-            "高级维护 ▸"
+        let scan_tab = if chinese {
+            "扫描与目录"
         } else {
-            "Advanced maintenance ▸"
+            "Scan & roots"
         };
-        let expanded = if chinese {
-            "高级维护 ▾"
+        let repair_tab = if chinese {
+            "修复与封面"
         } else {
-            "Advanced maintenance ▾"
+            "Repair & covers"
+        };
+        let advanced_tab = if chinese {
+            "高级维护"
+        } else {
+            "Maintenance"
         };
         let technical_actions = if chinese {
             [
@@ -1550,8 +1549,8 @@ fn library_management_prioritizes_scanning_and_collapses_advanced_maintenance() 
             Some(false),
             "Remove root stays disabled with an empty selection"
         );
-        // Scan-roots list sits above repair; scroll so the maintenance action stays reachable.
-        scroll_library_management(&ui, -400.0);
+        // Repair & covers is a dedicated sub-tab rather than buried below a long scroll.
+        click_label(&ui, repair_tab);
         let repair = if chinese {
             "修复文件引用"
         } else {
@@ -1560,24 +1559,23 @@ fn library_management_prioritizes_scanning_and_collapses_advanced_maintenance() 
         ElementHandle::find_by_accessible_label(&ui, repair)
             .next()
             .expect(repair);
-        scroll_library_management(&ui, -5000.0);
-        click_label(&ui, advanced);
-        scroll_library_management(&ui, -5000.0);
+        click_label(&ui, advanced_tab);
+        assert!(ui.get_advanced_maintenance_visible());
         actions.borrow_mut().clear();
         for (label, action) in technical_actions {
             click_label(&ui, label);
             assert_eq!(actions.borrow().last(), Some(&action), "{label}");
         }
-        click_label(&ui, expanded);
+        click_label(&ui, scan_tab);
+        assert!(!ui.get_advanced_maintenance_visible());
         for (label, _) in technical_actions {
             assert!(
                 ElementHandle::find_by_accessible_label(&ui, label)
                     .next()
                     .is_none(),
-                "Collapsed maintenance retains action: {label}"
+                "Leaving Maintenance tab retains technical action: {label}"
             );
         }
-        scroll_library_management(&ui, 5000.0);
         for (label, mode) in if chinese {
             [("增量扫描…", 0), ("全量扫描…", 1)]
         } else {
@@ -1641,43 +1639,28 @@ fn repair_references_shows_missing_files_across_the_library_in_both_languages() 
                         "Manage library"
                     },
                 );
+                click_label(
+                    &ui,
+                    if chinese {
+                        "修复与封面"
+                    } else {
+                        "Repair & covers"
+                    },
+                );
                 let repair = if chinese {
                     "修复文件引用"
                 } else {
                     "Repair file references"
                 };
-                // Library settings can exceed a compact window's viewport.
-                // Bring the real action into view before exercising its pointer path.
-                let scroll = ElementHandle::find_by_element_id(&ui, "AppWindow::library-scroll")
-                    .next()
-                    .expect("library settings scroll view");
-                for _ in 0..8 {
-                    if has_label(&ui, repair) {
-                        break;
-                    }
-                    scroll_library_management(&ui, -scroll.size().height * 0.6);
-                }
-                let action = ElementHandle::find_by_accessible_label(&ui, repair)
-                    .next()
-                    .expect("repair references action is reachable by scrolling");
-                let top = scroll.absolute_position().y + 4.0;
-                let bottom = scroll.absolute_position().y + scroll.size().height - 4.0;
-                let action_top = action.absolute_position().y;
-                let action_bottom = action_top + action.size().height;
-                if action_top < top {
-                    scroll.scroll(0.0, top - action_top);
-                } else if action_bottom > bottom {
-                    scroll.scroll(0.0, bottom - action_bottom);
-                }
                 click_label(&ui, repair);
             } else {
                 click_menu_item(
                     &ui,
                     if chinese { "音效库" } else { "Library" },
                     if chinese {
-                        "查看缺失文件 / 修复引用"
+                        "缺失文件与引用修复…"
                     } else {
-                        "Missing files / repair references"
+                        "Missing files and repair…"
                     },
                 );
             }
@@ -1862,7 +1845,11 @@ fn library_menu_modal_blocks_background_audition_and_wraps_dynamic_keyboard_cont
             "Initial modal focus reaches Close"
         );
         assert!(calls.borrow().is_empty());
+        let library_actions = Rc::new(RefCell::new(Vec::new()));
+        let observed = library_actions.clone();
+        ui.on_library_action(move |action| observed.borrow_mut().push(action));
         click_menu_item(&ui, menu, manage);
+        library_actions.borrow_mut().clear();
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
         send_keys(
             &ui,
@@ -1872,10 +1859,12 @@ fn library_menu_modal_blocks_background_audition_and_wraps_dynamic_keyboard_cont
             ],
         );
         send_keys(&ui, &[slint::platform::Key::Return.into()]);
-        assert!(
-            ui.get_advanced_maintenance_visible(),
-            "Reverse Tab reaches the last collapsed library control"
+        assert_eq!(
+            &*library_actions.borrow(),
+            &[13],
+            "Reverse Tab reaches the last enabled control on Scan & roots"
         );
+        assert!(calls.borrow().is_empty());
         // The expanded maintenance report is the final focusable child; returning
         // forward from there must wrap to Close instead of the background.
         click_label(&ui, if chinese { "关闭" } else { "Close" });
@@ -2795,9 +2784,7 @@ fn database_batch_and_confirmation_actions_are_reachable_in_both_languages() {
     ui.on_library_action(move |action| observed.borrow_mut().push(action));
     ui.set_library_visible(true);
     ui.show().unwrap();
-    scroll_library_management(&ui, -5000.0);
-    click_label(&ui, "Advanced maintenance ▸");
-    scroll_library_management(&ui, -5000.0);
+    click_label(&ui, "Maintenance");
     click_label(&ui, "Backup…");
     assert_eq!(&*actions.borrow(), &[1]);
     ui.set_chinese(true);

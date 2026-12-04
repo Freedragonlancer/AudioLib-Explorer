@@ -428,6 +428,114 @@ fn contrast(a: Color, b: Color) -> f64 {
 }
 
 #[test]
+fn opening_settings_keeps_programmatic_focus_distinct_from_selected_theme_card() {
+    use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
+    use slint::platform::{Key, WindowEvent};
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1280.0, 820.0));
+    ui.global::<Theme>().set_motion(0.0);
+    ui.set_chinese(true);
+    crate::theme::apply_theme(&ui, audiolib_core::config::DEFAULT_THEME);
+    ui.set_sm_cw_stats("128 个文件 · 4.2 MiB".into());
+    ui.set_artwork_cache_stats("42 个缩略图 · 3.1 MiB".into());
+    ui.set_device_info("WASAPI · 48000 Hz · 2 ch".into());
+    ui.set_slice_export_directory("C:/AudioLib/ExportedSlices".into());
+    ui.invoke_open_global_settings(1);
+    ui.show().unwrap();
+    let pixels = ui.window().take_snapshot().unwrap();
+    assert!(ui.get_settings_visible_page_focused());
+
+    let graphite = ElementHandle::find_by_accessible_label(&ui, "石墨")
+        .next()
+        .expect("Graphite theme card");
+    let default_card = ElementHandle::find_by_accessible_label(&ui, "默认")
+        .next()
+        .expect("Default theme card");
+    assert_eq!(graphite.accessible_checked(), Some(false));
+    assert_eq!(default_card.accessible_checked(), Some(true));
+
+    // Sample the top-center border pixel of both cards: only the selected Default
+    // card may use the amber selection accent; programmatic focus on Graphite must not.
+    let accent = ui.global::<Theme>().get_accent().to_argb_u8();
+    let border_rgb = |card: &ElementHandle, snap: &slint::SharedPixelBuffer<slint::Rgba8Pixel>| {
+        let origin = card.absolute_position();
+        let size = card.size();
+        let x = (origin.x + size.width / 2.0).round() as u32;
+        let y = origin.y.round() as u32;
+        let offset = ((y * snap.width() + x) * 4) as usize;
+        let p = &snap.as_bytes()[offset..offset + 4];
+        (p[0], p[1], p[2])
+    };
+    let accent_rgb = (accent.red, accent.green, accent.blue);
+    assert_ne!(
+        border_rgb(&graphite, &pixels),
+        accent_rgb,
+        "programmatic focus on an unselected theme card must not look selected"
+    );
+    assert_eq!(
+        border_rgb(&default_card, &pixels),
+        accent_rgb,
+        "the active theme card must paint its selection accent border"
+    );
+
+    // Keyboard Tab navigation must render a visible focus indicator distinct from idle.
+    let obsidian = ElementHandle::find_by_accessible_label(&ui, "护眼黑曜")
+        .next()
+        .expect("Obsidian theme card");
+    let idle_obsidian_border = border_rgb(&obsidian, &pixels);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Tab.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Tab.into(),
+    });
+    let tabbed = ui.window().take_snapshot().unwrap();
+    let focused_obsidian_border = border_rgb(&obsidian, &tabbed);
+    assert_ne!(
+        focused_obsidian_border, idle_obsidian_border,
+        "keyboard Tab navigation must show a visible focus ring"
+    );
+    assert_ne!(
+        focused_obsidian_border, accent_rgb,
+        "keyboard focus border must remain distinct from the selected theme accent"
+    );
+
+    if let Some(directory) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
+        let directory = std::path::Path::new(&directory);
+        std::fs::create_dir_all(directory).unwrap();
+        for (page, name) in [
+            (1, "settings-1x-general-cn.png"),
+            (2, "settings-1x-search-cn.png"),
+            (0, "settings-1x-audio-cn.png"),
+            (3, "settings-1x-sync-cn.png"),
+            (4, "settings-1x-cache-cn.png"),
+        ] {
+            ui.invoke_open_global_settings(page);
+            if page == 0 {
+                ui.set_output_dirty(true);
+            }
+            let snap = ui.window().take_snapshot().unwrap();
+            image::save_buffer(
+                directory.join(name),
+                snap.as_bytes(),
+                snap.width(),
+                snap.height(),
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        ui.set_output_dirty(false);
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
 #[cfg(windows)]
 fn appearance_discovers_real_system_fonts() {
     let fonts = appearance::installed_fonts();
