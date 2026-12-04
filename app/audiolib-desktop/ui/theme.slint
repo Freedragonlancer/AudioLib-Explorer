@@ -220,17 +220,20 @@ export component ThemedCheckBox inherits Rectangle {
     in property <string> text <=> native.text;
     in property <bool> enabled <=> native.enabled;
     in-out property <bool> checked <=> native.checked;
+    in property <bool> wrap: false;
     out property <bool> has-focus: native.has-focus;
     callback toggled <=> native.toggled;
     forward-focus: native;
-    in property <color> surface: Theme.panel;
+    in property <brush> surface: transparent;
     // The painted layout owns the scaled geometry. Fluent's native checkbox uses
     // an unscaled 18px indicator and 12px gap, so using its implicit layout here
     // would under-allocate both dimensions when the interface is enlarged.
-    native := CheckBox { width: parent.width; height: parent.height; }
+    // Keep the native checkbox transparent (opacity: 0) instead of painting an
+    // opaque cover rectangle so checkboxes sit cleanly on card gradients too.
+    native := CheckBox { width: parent.width; height: parent.height; opacity: 0; }
     Rectangle { background: root.surface; }
     HorizontalLayout {
-        padding: 0px; spacing: 12px * Theme.ui-scale;
+        padding: 0px; spacing: 10px * Theme.ui-scale;
         Rectangle {
             width: 18px * Theme.ui-scale; min-height: self.width;
             Rectangle {
@@ -249,7 +252,9 @@ export component ThemedCheckBox inherits Rectangle {
             }
         }
         if root.text != "": Text {
+            horizontal-stretch: root.wrap ? 1 : 0;
             text: root.text; color: Theme.text(root.text-module, root.enabled ? 0 : 3, Theme.ink); vertical-alignment: center;
+            wrap: root.wrap ? word-wrap : no-wrap;
             opacity: root.enabled ? 1 : 0.45;
         }
     }

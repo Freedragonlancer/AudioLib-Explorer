@@ -3786,9 +3786,24 @@ mod tests {
         assert!(!ui.get_ds_applying());
         assert!(!ui.get_ds_message().is_empty());
         ui.show().unwrap();
-        crate::ui_tests::click_connection_field(&ui, "Server profile name");
+        let chinese = ui.get_chinese();
+        crate::ui_tests::click_connection_field(
+            &ui,
+            if chinese {
+                "服务器配置名称"
+            } else {
+                "Server profile name"
+            },
+        );
         crate::ui_tests::send_keys(&ui, &["Saved before closing".into()]);
-        crate::ui_tests::click_connection_field(&ui, "Server URL");
+        crate::ui_tests::click_connection_field(
+            &ui,
+            if chinese {
+                "服务器地址"
+            } else {
+                "Server URL"
+            },
+        );
         crate::ui_tests::send_keys(&ui, &["http://127.0.0.1:18790".into()]);
         ui.invoke_sm_pending_save_requested(-3);
         assert!(ui.get_ds_applying() && ui.get_library_visible());

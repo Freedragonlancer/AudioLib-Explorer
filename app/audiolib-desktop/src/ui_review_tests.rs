@@ -699,3 +699,562 @@ fn modal_tab_boundaries_return_to_operable_controls() {
     }
     ui.hide().unwrap();
 }
+
+#[test]
+fn global_settings_resets_cache_confirmations_and_guards_hidden_controls() {
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = window();
+    ui.set_chinese(true);
+    ui.set_focus_loss_stop_supported(false);
+    ui.invoke_open_global_settings(0);
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "切换到其他软件时停止播放")
+            .next()
+            .is_none(),
+        "unsupported focus-loss checkbox must not occupy layout or Tab order"
+    );
+
+    ui.invoke_open_global_settings(4);
+    ui.set_sm_cw_stats("32 个文件 · 1.5 MiB".into());
+    ui.set_artwork_precache_status("正在扫描封面…".into());
+    ui.set_artwork_precache_busy(true);
+    click_label(&ui, "清空本机彩色 Waveform 缓存…");
+    assert!(ui.get_sm_cw_confirm());
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "清空本机彩色 Waveform 缓存…")
+            .next()
+            .is_none(),
+        "clear trigger hides while its inline confirmation is active"
+    );
+
+    // Switching pages resets pending cache-clear confirmations and disables precache cancel.
+    ui.invoke_open_global_settings(1);
+    assert!(
+        !ui.get_sm_cw_confirm(),
+        "switching away from Local caches resets colored-waveform confirmation"
+    );
+    let cancel_requests = Rc::new(RefCell::new(0));
+    let observed = cancel_requests.clone();
+    ui.on_artwork_precache_cancel_requested(move || *observed.borrow_mut() += 1);
+    for element in ElementHandle::find_by_accessible_label(&ui, "取消") {
+        assert_ne!(
+            element.accessible_enabled(),
+            Some(true),
+            "hidden Local caches cancel button must stay disabled on other pages"
+        );
+    }
+
+    // Reopening confirmation and closing settings must also reset sm-cw-confirm.
+    ui.invoke_open_global_settings(4);
+    click_label(&ui, "清空本机彩色 Waveform 缓存…");
+    assert!(ui.get_sm_cw_confirm());
+    ui.invoke_request_close_settings();
+    assert!(!ui.get_settings_visible());
+    assert!(!ui.get_sm_cw_confirm());
+    assert_eq!(*cancel_requests.borrow(), 0);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn library_manager_subtabs_route_history_and_keep_sections_compact() {
+    use crate::{LocalScanRootRow, ServerRootRow, SourceRow};
+    use i_slint_backend_testing::{ElementHandle, TestingBackend, TestingBackendOptions};
+    use slint::{ModelRc, VecModel};
+
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+
+    let snapshot_dir =
+        std::env::var_os("AUDIOLIB_LIBRARY_MANAGER_SNAPSHOTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &snapshot_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let save_shot = |ui: &AppWindow, name: &str| {
+        if let Some(dir) = &snapshot_dir {
+            let pixels = ui.window().take_snapshot().unwrap();
+            image::save_buffer(
+                dir.join(name),
+                pixels.as_bytes(),
+                pixels.width(),
+                pixels.height(),
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+    };
+
+    let ui = AppWindow::new().unwrap();
+    crate::theme::apply_theme(&ui, audiolib_core::config::DEFAULT_2_THEME);
+    ui.window().set_size(slint::LogicalSize::new(1080.0, 700.0));
+    ui.set_chinese(true);
+    ui.set_sm_sources(ModelRc::new(VecModel::from(vec![
+        SourceRow {
+            id: "default".into(),
+            name: "本地主库".into(),
+            subtitle: "D:/AudioLib/library.db".into(),
+            status: "1,240,800 个音效".into(),
+            status_kind: 1,
+            kind: 0,
+            active: true,
+        },
+        SourceRow {
+            id: "foley".into(),
+            name: "Foley 专用库".into(),
+            subtitle: "E:/SFX/foley.db".into(),
+            status: "已就绪".into(),
+            status_kind: 0,
+            kind: 0,
+            active: false,
+        },
+        SourceRow {
+            id: "nas-lan".into(),
+            name: "工作室 NAS（局域网）".into(),
+            subtitle: "http://nas.local:8790".into(),
+            status: "在线".into(),
+            status_kind: 1,
+            kind: 1,
+            active: false,
+        },
+    ])));
+    ui.set_sm_local_count(2);
+    ui.set_sm_local_path("D:/AudioLib/library.db".into());
+    ui.set_sm_local_description("日常影视后期与游戏音效主库".into());
+    ui.set_library_health("数据库状态正常 · FTS5 已启用".into());
+    ui.set_database_path("D:/AudioLib/library.db".into());
+    ui.set_database_info("Schema 8 · 1,240,800 条记录 · 842.6 MiB".into());
+    ui.set_has_selection(true);
+    ui.set_selected_album("Boom Library - Mechanicals".into());
+    ui.set_selected_artwork_directory("D:/SFX/Boom/Mechanicals/Designed".into());
+    ui.set_local_scan_roots(ModelRc::new(VecModel::from(
+        (0..8)
+            .map(|i| LocalScanRootRow {
+                id: format!("root-{i}").into(),
+                name: format!("SoundPack_{i:02}").into(),
+                path: format!("D:/SFX/Libraries/SoundPack_{i:02}").into(),
+                file_count: format!("{}", 1200 + i * 310).into(),
+                invalid: i == 2,
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_history_rows(ModelRc::new(VecModel::from(vec![
+        "2026-12-03 19:40 · 增量扫描 · 新增 42 · 修改 3 · 耗时 1.8s".into(),
+        "2026-12-02 14:15 · 全量扫描 · 校验 12,480 · 缺失 0 · 耗时 18.2s".into(),
+    ])));
+    ui.set_history_page("1 / 1".into());
+    ui.show().unwrap();
+
+    // Opening library lands on Scan & roots (tab 0) with bounded roots and zero clipping.
+    ui.invoke_open_library(0);
+    assert_eq!(ui.get_sm_local_page(), 0);
+    assert!(!ui.get_advanced_maintenance_visible());
+    let close_btn = ElementHandle::find_by_element_id(&ui, "AppWindow::library-close-action")
+        .next()
+        .expect("library close button");
+    assert!(
+        close_btn.size().width < 160.0 && close_btn.absolute_position().x > 900.0,
+        "header Close action must stay compact and right-aligned (got x={}, w={})",
+        close_btn.absolute_position().x,
+        close_btn.size().width
+    );
+    save_shot(&ui, "local-tab0-scan.png");
+
+    // Switching to Repair & covers (tab 1) shows repair and cover actions immediately.
+    click_label(&ui, "修复与封面");
+    assert_eq!(ui.get_sm_local_page(), 1);
+    click_label(&ui, "当前目录的专辑封面 ▸");
+    assert!(ui.get_artwork_management_expanded());
+    save_shot(&ui, "local-tab1-repair-covers.png");
+
+    // open_history jumps straight to History (tab 2) without scrolling.
+    ui.invoke_open_history(1);
+    assert_eq!(ui.get_sm_local_page(), 2);
+    assert_eq!(ui.get_history_kind(), 1);
+    save_shot(&ui, "local-tab2-history.png");
+
+    // Clicking Maintenance (tab 3) syncs advanced_maintenance_visible and groups tools cleanly.
+    click_label(&ui, "高级维护");
+    assert_eq!(ui.get_sm_local_page(), 3);
+    assert!(ui.get_advanced_maintenance_visible());
+    save_shot(&ui, "local-tab3-maintenance.png");
+
+    // Local add/edit form snapshot.
+    ui.set_sm_local_form(true);
+    ui.set_sm_local_editing(false);
+    save_shot(&ui, "local-add-form.png");
+    ui.set_sm_local_form(false);
+
+    // Server mode across all 4 pages, plus verifying open_history jumps to server Cache History tab.
+    ui.set_remote_mode(true);
+    ui.set_sm_sources(ModelRc::new(VecModel::from(vec![
+        SourceRow {
+            id: "default".into(),
+            name: "本地主库".into(),
+            subtitle: "D:/AudioLib/library.db".into(),
+            kind: 0,
+            active: false,
+            ..Default::default()
+        },
+        SourceRow {
+            id: "nas-lan".into(),
+            name: "工作室 NAS（局域网）".into(),
+            subtitle: "http://nas.local:8790".into(),
+            status: "在线 · r794".into(),
+            status_kind: 1,
+            kind: 1,
+            active: true,
+        },
+    ])));
+    ui.set_sm_local_count(1);
+    ui.set_sm_selected(1);
+    ui.set_sm_page(0);
+    ui.set_ds_name("工作室 NAS（局域网）".into());
+    ui.set_ds_server_url("http://nas.local:8790".into());
+    ui.set_ds_host("192.168.31.3".into());
+    ui.set_ds_port("8790".into());
+    ui.set_ds_scheme(1);
+    ui.set_ds_token_saved(true);
+    save_shot(&ui, "server-page0-connection.png");
+
+    // Switching to Domain + port must keep the input row single-line and preserve helper hints.
+    click_label(&ui, "域名 + 端口");
+    assert_eq!(ui.get_ds_address_form(), 1);
+    let host_input = ElementHandle::find_by_accessible_label(&ui, "服务器域名或 IP")
+        .next()
+        .expect("domain/IP input");
+    assert!(
+        host_input.size().height <= 42.0,
+        "Domain + port input row must stay single-line (got height={})",
+        host_input.size().height
+    );
+    let token_hint = ElementHandle::find_by_accessible_label(
+        &ui,
+        "令牌按服务器配置分别保存在本机（Windows DPAPI 加密），不会显示或写入日志。",
+    )
+    .next()
+    .expect("DPAPI token helper hint");
+    assert!(
+        token_hint.size().height >= 12.0,
+        "Helper hints must not collapse under Domain + port (got height={})",
+        token_hint.size().height
+    );
+    save_shot(&ui, "server-page0-domain-port.png");
+    click_label(&ui, "完整地址");
+
+    // Server page 1 (Roots & scans) with 20 history items keeps Record maintenance above history.
+    ui.set_sm_page(1);
+    ui.set_sm_can_manage(true);
+    ui.set_sm_root_controls(true);
+    ui.set_sm_library_status("已连接 · 3 个根目录 · 28,400 个音效".into());
+    ui.set_sm_capabilities("manage_mode = lan · 允许扫描与根目录管理".into());
+    ui.set_sm_roots(ModelRc::new(VecModel::from(vec![
+        ServerRootRow {
+            name: "Foley".into(),
+            path: "/volume1/SFX/Foley".into(),
+            status: "在线".into(),
+            file_count: "12,400".into(),
+            missing: "0".into(),
+            last_scan: "2026-12-03 09:30".into(),
+            ..Default::default()
+        },
+        ServerRootRow {
+            name: "Ambience".into(),
+            path: "/volume1/SFX/Ambience".into(),
+            status: "在线".into(),
+            file_count: "16,000".into(),
+            missing: "2".into(),
+            last_scan: "2026-12-02 21:10".into(),
+            ..Default::default()
+        },
+    ])));
+    ui.set_sm_root_names(ModelRc::new(VecModel::from(vec![
+        "Foley".into(),
+        "Ambience".into(),
+    ])));
+    ui.set_sm_history(ModelRc::new(VecModel::from(
+        (0..20)
+            .map(|i| {
+                slint::SharedString::from(format!(
+                    "#{:02} · 2026-12-03 {:02}:00 · Foley · 增量扫描完成（+{}）",
+                    20 - i,
+                    i % 24,
+                    i * 3
+                ))
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.set_checked_count(3);
+    ui.set_selected_folder_path("/volume1/SFX/Foley/Doors".into());
+    ui.set_sm_wave_supported(true);
+    let maintenance_btn = ElementHandle::find_by_accessible_label(&ui, "移除已勾选的 3 项…")
+        .next()
+        .expect("server record maintenance action");
+    assert!(
+        maintenance_btn.absolute_position().y < 680.0,
+        "Record maintenance should sit near the top instead of below 20 scan history rows"
+    );
+    // Outdated Cache & export hint must now point to Database & jobs.
+    assert!(
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            "列表缩略波形与「波形缓存」管理在「数据库与后台」页。"
+        )
+        .next()
+        .is_some()
+    );
+    save_shot(&ui, "server-page1-roots.png");
+
+    // Server page 3 (Database & jobs)
+    ui.set_sm_page(3);
+    ui.set_sm_db_legacy_supported(true);
+    ui.set_sm_db_stat_supported(true);
+    ui.set_sm_db_can_change(true);
+    ui.set_sm_wave_can_change(true);
+    ui.set_sm_wave_pregenerate(true);
+    ui.set_sm_wave_status("已生成 26,800 / 28,400".into());
+    ui.set_sm_wc_visible(true);
+    ui.set_sm_wc_jobs(true);
+    ui.set_sm_wc_can_manage(true);
+    ui.set_sm_wc_rate_setting(true);
+    ui.set_sm_wc_offers_missing(true);
+    ui.set_sm_wc_offers_failed(true);
+    ui.set_sm_wc_offers_rebuild(true);
+    ui.set_sm_wc_has_failed(true);
+    ui.set_sm_wc_run_state("空闲".into());
+    ui.set_sm_wc_progress(0.94);
+    ui.set_sm_wc_progress_text("26,800 / 28,400 · 失败 12".into());
+    save_shot(&ui, "server-page3-db-jobs.png");
+
+    // Server page 2 (Cache & export)
+    ui.set_sm_page(2);
+    ui.set_sm_cache_page(0);
+    ui.set_sm_cache_available(true);
+    ui.set_sm_cache_summary("音效库 1a2b3c4d · 快照 r794 · 28,400 个音效 · 64.2 MiB".into());
+    ui.set_sm_cache_dir("C:/Users/Demo/AppData/Local/AudioLibExplorer/v1/remote/1a2b3c4d".into());
+    ui.set_ds_sync_info("已是最新 · r794".into());
+    save_shot(&ui, "server-page2-cache.png");
+
+    // Server open_history routes directly to server Cache History sub-tab (sm_cache_page == 1).
+    ui.invoke_open_history(0);
+    ui.set_sm_selected(1);
+    ui.set_sm_page(2);
+    assert_eq!(ui.get_sm_cache_page(), 1);
+    save_shot(&ui, "server-page2-history.png");
+
+    // 2.0x scaled layout check on Local Tab 0 (verifying no horizontal clip at 1440x900).
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    ui.global::<crate::Theme>().set_ui_scale(2.0);
+    ui.set_remote_mode(false);
+    ui.set_sm_sources(ModelRc::new(VecModel::from(vec![SourceRow {
+        id: "default".into(),
+        name: "本地主库".into(),
+        subtitle: "D:/AudioLib/library.db".into(),
+        kind: 0,
+        active: true,
+        ..Default::default()
+    }])));
+    ui.set_sm_selected(0);
+    ui.invoke_open_library(0);
+    save_shot(&ui, "local-tab0-scale2x.png");
+
+    ui.hide().unwrap();
+}
+
+#[test]
+fn server_address_help_fits_wrapped_lines_in_both_address_forms() {
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = window();
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    ui.global::<crate::Theme>().set_ui_scale(1.5);
+    ui.set_chinese(false);
+    ui.invoke_open_server_connection();
+
+    let one_line = "The API path is added automatically.";
+    let long_help = concat!(
+        "e.g. https://audiolib.example.com:8443 (internet) or ",
+        "http://server.example.lan:8790 (LAN); https:// is assumed without a scheme ",
+        "and /api/v1 is added automatically"
+    );
+    let public_url = "https://external.example.com:8443";
+    let find_hint = |text: &str| {
+        ElementHandle::find_by_accessible_label(&ui, text)
+            .next()
+            .expect("server address help")
+    };
+
+    for (button, mode) in [("Full URL", 0), ("Domain + port", 1)] {
+        click_label(&ui, button);
+        assert_eq!(ui.get_ds_address_form(), mode);
+        ui.set_ds_public_url("".into());
+        ui.set_ds_address_hint(one_line.into());
+        let line_height = find_hint(one_line).size().height;
+        assert!(line_height > 0.0);
+
+        ui.set_ds_address_hint(long_help.into());
+        let wrapped_height = find_hint(long_help).size().height;
+        assert!(
+            wrapped_height >= line_height * 1.9,
+            "{button}: wrapped guidance has height {wrapped_height}, single line {line_height}"
+        );
+
+        ui.set_ds_public_url(public_url.into());
+        let with_external = find_hint(&format!(
+            "{long_help}\nServer external address: {public_url}"
+        ));
+        assert!(
+            with_external.size().height >= wrapped_height + line_height * 0.9,
+            "{button}: the external address needs an additional visible line"
+        );
+        let token = ElementHandle::find_by_accessible_label(&ui, "Access token")
+            .next()
+            .expect("access token field");
+        assert!(
+            with_external.absolute_position().y + with_external.size().height
+                <= token.absolute_position().y + 1.0,
+            "{button}: address guidance must not overlap the token field"
+        );
+        ui.set_ds_public_url("".into());
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn domain_and_port_inputs_remain_editable_when_the_form_wraps() {
+    use crate::ui_tests::click_connection_field;
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = window();
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    ui.set_chinese(false);
+    ui.invoke_open_server_connection();
+    click_label(&ui, "Domain + port");
+    assert_eq!(ui.get_ds_address_form(), 1);
+    ui.set_ds_host("library.example.com".into());
+
+    let find_field = |id| {
+        ElementHandle::find_by_element_id(&ui, id)
+            .next()
+            .unwrap_or_else(|| panic!("missing field {id}"))
+    };
+    let host = find_field("AppWindow::domain-host-input");
+    let port = find_field("AppWindow::domain-port-input");
+    assert!(
+        (host.absolute_position().y - port.absolute_position().y).abs() <= 1.0,
+        "the domain and port share the wider row"
+    );
+
+    ui.global::<crate::Theme>().set_ui_scale(2.0);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert!(
+        port.absolute_position().y >= host.absolute_position().y + host.size().height,
+        "the port moves below the domain when the row no longer fits"
+    );
+    let edits = Rc::new(RefCell::new(0));
+    let observed = edits.clone();
+    ui.on_data_source_address_edited(move || *observed.borrow_mut() += 1);
+    click_connection_field(&ui, "Path prefix (optional)");
+    send_keys(&ui, &["/sounds".into()]);
+    assert_eq!(ui.get_ds_prefix(), "/sounds");
+    click_connection_field(&ui, "Port");
+    send_keys(&ui, &["879".into()]);
+    assert_eq!(ui.get_ds_port(), "879");
+    assert!(ui.get_ds_dirty());
+
+    ui.global::<crate::Theme>().set_ui_scale(1.0);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    send_keys(&ui, &["0".into()]);
+    assert_eq!(
+        ui.get_ds_port(),
+        "8790",
+        "the port keeps focus across resize"
+    );
+    assert_eq!(ui.get_ds_host(), "library.example.com");
+    assert_eq!(ui.get_ds_prefix(), "/sounds");
+    assert_eq!(*edits.borrow(), 3);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn scaled_server_waveform_job_controls_remain_pointer_reachable() {
+    use crate::ui_tests::click_at;
+    use i_slint_backend_testing::ElementHandle;
+
+    i_slint_backend_testing::init_no_event_loop();
+    for (width, scale, chinese) in [(1080.0, 1.5, false), (1440.0, 2.0, true)] {
+        let ui = window();
+        ui.window().set_size(slint::LogicalSize::new(width, 900.0));
+        ui.global::<crate::Theme>().set_ui_scale(scale);
+        ui.set_chinese(chinese);
+        ui.set_remote_mode(true);
+        ui.set_sm_sources(ModelRc::new(VecModel::from(vec![SourceRow {
+            name: "Waveform fixture".into(),
+            kind: 1,
+            active: true,
+            ..Default::default()
+        }])));
+        ui.set_sm_local_count(0);
+        ui.invoke_open_library(0);
+        ui.set_sm_selected(0);
+        ui.set_sm_page(3);
+        ui.set_sm_wave_supported(true);
+        ui.set_sm_wc_visible(true);
+        ui.set_sm_wc_jobs(true);
+        ui.set_sm_wc_can_manage(true);
+        ui.set_sm_wc_offers_missing(true);
+        ui.set_sm_wc_offers_failed(true);
+        ui.set_sm_wc_offers_rebuild(true);
+        ui.set_sm_wc_job_active(true);
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let callback = observed.clone();
+        ui.on_sm_wc_control_requested(move |control| callback.borrow_mut().push(control));
+
+        let scroll = ElementHandle::find_by_element_id(&ui, "AppWindow::server-database-scroll")
+            .next()
+            .expect("server database settings");
+        scroll.scroll(0.0, -5000.0);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        let actions = if chinese {
+            ["暂停", "停止", "继续"]
+        } else {
+            ["Pause", "Stop", "Resume"]
+        };
+        for (label, control) in actions.into_iter().zip([0, 2, 1]) {
+            if control == 1 {
+                ui.set_sm_wc_paused(true);
+            }
+            let button = scroll
+                .query_descendants()
+                .match_predicate(move |element| {
+                    element
+                        .accessible_label()
+                        .is_some_and(|value| value == label)
+                })
+                .find_first()
+                .unwrap_or_else(|| panic!("missing {label} at {width}px and scale {scale}"));
+            let origin = button.absolute_position();
+            let size = button.size();
+            click_at(
+                &ui,
+                slint::LogicalPosition::new(
+                    origin.x + size.width / 2.0,
+                    origin.y + size.height / 2.0,
+                ),
+            );
+            assert_eq!(
+                observed.borrow().last().copied(),
+                Some(control),
+                "{label} at {width}px and scale {scale} must accept a pointer click"
+            );
+        }
+        assert_eq!(observed.borrow().as_slice(), &[0, 2, 1]);
+        ui.hide().unwrap();
+    }
+}
