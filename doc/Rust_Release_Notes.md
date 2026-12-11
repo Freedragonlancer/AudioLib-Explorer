@@ -6,6 +6,8 @@
 - **列表列选项集中管理。** 「列选项」集中提供 Waveform 列、单击播放、定位试听、全选、列宽和排序。定位试听可独立开关，并记住上次选择。
 - **Docker 发布清理。** 每次镜像构建清理专用 BuildKit 缓存，导出校验后移除临时 tar 和构建上下文。
 
+已于2026-12-11 17:52:25 UTC（北京时间 2026-12-12 01:52:25）正式发布。 [1.1.11 正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.11) [1.1.11 发布记录](Rust_Release_1.1.11.md)
+
 # 1.1.10 全局设置与音效库管理
 
 程序 1.1.10 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
