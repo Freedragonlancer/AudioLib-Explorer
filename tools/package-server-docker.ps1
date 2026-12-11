@@ -18,6 +18,7 @@ param(
     [switch]$ValidateInputsOnly
 )
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version Latest
 if ($PSVersionTable.PSVersion -lt [version]'7.3') { throw 'Docker packaging requires PowerShell 7.3 or newer.' }
 Add-Type -AssemblyName System.Formats.Tar
@@ -58,9 +59,54 @@ function Assert-Relative([string]$Path) {
 function Invoke-Docker([string[]]$Arguments, [switch]$AllowFailure) {
     $output = @(& $DockerCommand @Arguments 2>&1)
     $code = $LASTEXITCODE
-    if ($code -ne 0 -and !$AllowFailure) { throw "Docker command failed ($($Arguments[0])); output retained only in the private build log." }
-    if ($Arguments[0] -in @('buildx', 'save')) { $output | Set-Content -LiteralPath (Join-Path $ownedRoot ($Arguments[0] + '.log')) -Encoding utf8NoBOM }
+    if ($Arguments[0] -ceq 'buildx' -and $Arguments[1] -ceq 'build') {
+        $output | Set-Content -LiteralPath (Join-Path $ownedRoot 'buildx.log') -Encoding utf8NoBOM
+    } elseif ($Arguments[0] -ceq 'buildx' -and $Arguments[1] -ceq 'create') {
+        if ($code -ne 0) { $output | Set-Content -LiteralPath (Join-Path $ownedRoot 'builder-create.log') -Encoding utf8NoBOM }
+    } elseif ($Arguments[0] -ceq 'save') {
+        $output | Set-Content -LiteralPath (Join-Path $ownedRoot 'save.log') -Encoding utf8NoBOM
+    }
+    if ($code -ne 0 -and !$AllowFailure) { throw "Docker command failed ($($Arguments[0]) $($Arguments[1])); inspect the private packaging evidence." }
     return [pscustomobject]@{ ExitCode=$code; Text=($output -join "`n") }
+}
+
+function Build-ReleaseImage([string]$Ffmpeg) {
+    # Each attempt owns its builder and cache volume. Do not switch the
+    # operator's selected builder or prune the daemon's shared caches.
+    $builder = 'audiolib-release-' + [IO.Path]::GetFileName($ownedRoot)
+    Set-Content -LiteralPath (Join-Path $ownedRoot 'builder-name.txt') -Value $builder -Encoding utf8NoBOM
+    $null = Invoke-Docker @('buildx','create','--name',$builder,'--driver','docker-container')
+    $built = $false
+    try {
+        $null = Invoke-Docker @('buildx','build','--builder',$builder,'--platform',$Platform,'--load',
+            '--build-arg',"VERSION=$fullVersion",'--build-arg',"REVISION=$ExpectedCommit",
+            '--build-arg',"WITH_FFMPEG=$Ffmpeg",'--tag',$imageTag,$context)
+        $built = $true
+    } finally {
+        try {
+            $removed = Invoke-Docker @('buildx','rm',$builder) -AllowFailure
+            if ($removed.ExitCode -ne 0) {
+                $removed.Text | Set-Content -LiteralPath (Join-Path $ownedRoot 'builder-cleanup.log') -Encoding utf8NoBOM
+                throw "Docker exited with $($removed.ExitCode)."
+            }
+        } catch {
+            $message = "Could not remove owned Docker builder '$builder'. Inspect its private build evidence in $ownedRoot. $($_.Exception.Message)"
+            if ($built) { throw $message }
+            Write-Warning $message
+        }
+    }
+}
+function Remove-PackageScratch([string[]]$Paths) {
+    foreach ($item in $Paths) {
+        $absolute = [IO.Path]::GetFullPath($item)
+        if ([IO.Path]::GetDirectoryName($absolute) -cne $ownedRoot) { throw 'Docker scratch path is outside this packaging attempt.' }
+        Assert-Unlinked $absolute
+        if (Test-Path -LiteralPath $absolute -PathType Container) {
+            Remove-Item -LiteralPath $absolute -Recurse -Force
+        } else {
+            Remove-Item -LiteralPath $absolute -Force
+        }
+    }
 }
 function Assert-DockerSaveArchive([string]$Path, [string]$ExpectedImageId, [string]$ExpectedTag, [switch]$Uncompressed) {
     # Accept the classic docker-save format only. Containerd prefers OCI index.json
@@ -290,10 +336,12 @@ Copy-Item -LiteralPath (Join-Path $taskRoot 'server/deploy/docker/Dockerfile.rel
 Copy-Item -LiteralPath (Join-Path $taskRoot 'server/deploy/docker/config.docker.toml') -Destination (Join-Path $context 'config.docker.toml')
 Set-Content -LiteralPath (Join-Path $context '.dockerignore') -Encoding utf8NoBOM -Value @('*', '!Dockerfile', '!config.docker.toml', '!payload/', '!payload/**')
 if ($ValidateInputsOnly) {
+    Remove-PackageScratch @($context)
     [ordered]@{ success=$true; tag=$Tag; commit=$ExpectedCommit; platform=$Platform; native_archive_sha256=$archiveHash; checks=@('native package and runtime proofs','safe public payload extraction'); runtime_validation='not-run'; docker_build='not-run' } | ConvertTo-Json
     return
 }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+Assert-Unlinked $OutputDirectory
 $null = New-Item -ItemType Directory -Path $OutputDirectory -Force
 $published = Join-Path $OutputDirectory $archiveName
 if ((Test-Path -LiteralPath $published) -or (Test-Path -LiteralPath ($published + '.sha256'))) { throw 'Refusing to replace an existing Docker delivery artifact.' }
@@ -302,7 +350,7 @@ if ($ExistingImageId) {
     if ($null -eq $prior -or $prior[0] -cne $ExistingImageId) { throw 'Resume image ID does not match the existing expected tag.' }
 } elseif ($null -ne $prior) { throw 'Expected image tag already exists; use a clean owned Docker image store or explicitly resolve the collision first.' }
 $ffmpeg = if ($WithoutFfmpeg) { 'false' } else { 'true' }
-if (!$ExistingImageId) { $null = Invoke-Docker @('buildx','build','--platform',$Platform,'--load','--build-arg',"VERSION=$fullVersion",'--build-arg',"REVISION=$ExpectedCommit",'--build-arg',"WITH_FFMPEG=$ffmpeg",'--tag',$imageTag,$context) }
+if (!$ExistingImageId) { Build-ReleaseImage $ffmpeg }
 $image = Get-Image $imageTag
 if ($null -eq $image -or ($ExistingImageId -and $image[0] -cne $ExistingImageId) -or $image[0] -cnotmatch '^sha256:[0-9a-f]{64}$' -or $image[1] -cne 'linux' -or $image[2] -cne $arch -or
     $image[3] -cne '10001:10001' -or $image[4] -cne $fullVersion -or $image[5] -cne $ExpectedCommit -or
@@ -334,5 +382,11 @@ $privateReport = Join-Path $ownedRoot 'package-report.json'
     runtime_validation='not-run'
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $privateReport -Encoding utf8NoBOM
 Copy-Item -LiteralPath $staged -Destination $published
+if ((Get-Hash $published) -cne $hash) { throw 'Copied Docker archive differs from the verified staging archive.' }
 Set-Content -LiteralPath ($published + '.sha256') -Value "$hash  $archiveName" -Encoding utf8NoBOM
+try {
+    Remove-PackageScratch @($originalTar, $rawTar, $staged, $context)
+} catch {
+    throw "Docker archive and checksum were saved, but scratch cleanup failed in $ownedRoot. $($_.Exception.Message)"
+}
 [ordered]@{ success=$true; archive=$published; sha256=$hash; report=$privateReport; runtime_validation='not-run' } | ConvertTo-Json

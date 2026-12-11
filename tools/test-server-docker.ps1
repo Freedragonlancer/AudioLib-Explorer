@@ -206,6 +206,182 @@ foreach ($case in @('checksum','unaccepted','target','commit','runtime-proof')) 
     if (!$caught -or (Test-Path -LiteralPath $sentinel) -or $caught -notmatch 'checksum mismatch|acceptance proof identity mismatch') { throw "Pre-Docker proof rejection failed: $case ($caught)" }
     $passed++; Write-Host "PASS pre-Docker proof: $case"
 }
+# Drive the normal packaging entry point with the accepted synthetic native
+# archive, a synthetic docker-save stream and a daemon substitute.
+$packCommit = & git -C $taskRoot rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $packCommit -cnotmatch '^[a-f0-9]{40}$') { throw 'Could not identify the package test checkout.' }
+$packNativeArchive = $archive
+$packNativeProof = [ordered]@{
+    success=$true; tag=$Tag; version=$fullVersion; commit=$packCommit; target=$target; archive_sha256=(Get-Hash $archive)
+    binary_sha256=(Get-Hash (Join-Path $root 'native-valid/payload/audiolib-server'))
+    migrator_sha256=(Get-Hash (Join-Path $root 'native-valid/payload/audiolib-migrate'))
+    layout_revision=2; automatic_upgrade_compatible=$false; manual_bootstrap_required=$true
+    minimum_updater_version='0.9.0'; old_updater_policy='refused'
+}
+$packRuntimeProof = [ordered]@{}
+foreach ($key in $packNativeProof.Keys) { $packRuntimeProof[$key] = $packNativeProof[$key] }
+$packRuntimeProof.checks = @('owned migrator status/start/status/rollback/status 8/9/8')
+$packNativeProof.checks = @{version=$true;allowlist=$true;unlinked_paths=$true;privacy=$true;archive_contents=$true;executable_mode=$true}
+$packNativeProof | ConvertTo-Json | Set-Content -LiteralPath $reportPath -Encoding utf8NoBOM
+$packRuntimeProof | ConvertTo-Json | Set-Content -LiteralPath $runtimePath -Encoding utf8NoBOM
+Set-Content -LiteralPath ($archive + '.sha256') -Value ($packNativeProof.archive_sha256 + '  ' + [IO.Path]::GetFileName($archive)) -Encoding utf8NoBOM
+
+$packConfig = ConvertTo-Json -InputObject @{architecture='amd64';os='linux';rootfs=@{type='layers';diff_ids=@($diffId)}} -Depth 5 -Compress
+$packConfigHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($packConfig))).ToLowerInvariant()
+$packImageId = 'sha256:' + $packConfigHash
+$packManifest = @(@{Config=($packConfigHash+'.json');RepoTags=@($expectedTag);Layers=@('test-layer.tar')})
+$producerTar = Join-Path $root 'packaging-producer.tar'
+$packEntries = [ordered]@{'manifest.json'=(ConvertTo-Json -InputObject $packManifest -Depth 5 -Compress);'test-layer.tar'=$layerBytes}
+$packEntries[$packConfigHash+'.json'] = $packConfig
+Write-Tar $producerTar $packEntries -Raw
+
+function Invoke-FakePackagingDocker {
+    $global:LASTEXITCODE = 0
+    $operation = "$($args[0]) $($args[1])"
+    switch ($operation) {
+        'image inspect' {
+            if ($args[-1] -cne $expectedTag) { break }
+            if (!$packFake.imagePresent) { $global:LASTEXITCODE = 1; return }
+            return ('"{0}"|"linux"|"amd64"|"10001:10001"|"{1}"|"{2}"|["/opt/audiolibserver/audiolib-server"]|disabled' -f $packImageId,$fullVersion,$packCommit)
+        }
+        'buildx create' {
+            if ($args.Count -ne 6 -or $args[2] -cne '--name' -or $args[3] -cnotmatch '^audiolib-release-[a-f0-9]{32}$' -or
+                $args[4] -cne '--driver' -or $args[5] -cne 'docker-container' -or $packFake.builder) { break }
+            $packFake.builder = $args[3]
+            $packFake.buildx.Add('create')
+            return $packFake.builder
+        }
+        'buildx build' {
+            $builderOption = [array]::IndexOf($args,'--builder')
+            $platformOption = [array]::IndexOf($args,'--platform')
+            $tagOption = [array]::IndexOf($args,'--tag')
+            $packFake.scratch = Split-Path -Parent $args[-1]
+            if (!$packFake.builder -or $builderOption -lt 0 -or $args[$builderOption+1] -cne $packFake.builder -or
+                $platformOption -lt 0 -or $args[$platformOption+1] -cne 'linux/amd64' -or
+                $tagOption -lt 0 -or $args[$tagOption+1] -cne $expectedTag -or $args -cnotcontains '--load' -or
+                $packFake.builder -cne ('audiolib-release-' + (Split-Path -Leaf $packFake.scratch))) { break }
+            $packFake.buildx.Add('build')
+            if ($packFake.case -ceq 'build-failure') { $global:LASTEXITCODE = 27; return 'simulated build failure' }
+            $packFake.imagePresent = $true
+            return 'simulated build'
+        }
+        'buildx rm' {
+            if (!$packFake.builder -or $args.Count -ne 3 -or $args[-1] -cne $packFake.builder) { break }
+            $packFake.buildx.Add('rm')
+            if ($packFake.case -ceq 'cleanup-failure') { $global:LASTEXITCODE = 28; return 'simulated cleanup failure' }
+            $packFake.builder = $null
+            return
+        }
+        'run --rm' {
+            if ($args -cnotcontains $packImageId -or $args -cnotcontains '/usr/bin/sha256sum') { break }
+            switch ($args[-1]) {
+                '/opt/audiolibserver/audiolib-server' { return "$($packNativeProof.binary_sha256)  $($args[-1])" }
+                '/opt/audiolibserver/audiolib-migrate' { return "$($packNativeProof.migrator_sha256)  $($args[-1])" }
+            }
+        }
+        'save --output' {
+            if ($args.Count -ne 4 -or $args[-1] -cne $expectedTag) { break }
+            $packFake.scratch = Split-Path -Parent $args[2]
+            if ((Split-Path -Leaf $args[2]) -cne 'image-original.tar' -or (Split-Path -Leaf $packFake.scratch) -cnotmatch '^[a-f0-9]{32}$') { break }
+            if ($packFake.case -ceq 'export-failure') { $global:LASTEXITCODE = 29; return 'simulated export failure' }
+            Copy-Item -LiteralPath $producerTar -Destination $args[2]
+            return 'simulated export'
+        }
+    }
+    $packFake.unexpected = $operation
+    throw "Unexpected fake packaging Docker command: $operation"
+}
+
+$packageScratchBase = Join-Path $taskRoot '.rust-validation/server-docker-package'
+$otherScratch = Join-Path $packageScratchBase ([guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $otherScratch -Force
+$otherTar = Join-Path $otherScratch 'image-original.tar'
+[IO.File]::WriteAllText($otherTar, 'independent attempt')
+$packager = Join-Path $PSScriptRoot 'package-server-docker.ps1'
+Import-TestFunctions $packager @('Remove-PackageScratch')
+$ownedRoot = Join-Path $packageScratchBase ([guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $ownedRoot
+$scopeError = $null
+try { Remove-PackageScratch @($otherTar) } catch { $scopeError = $_.Exception.Message }
+if ($scopeError -cnotmatch 'outside this packaging attempt' -or (Get-Content -LiteralPath $otherTar -Raw) -cne 'independent attempt') {
+    throw 'Scratch cleanup did not reject a path in another packaging attempt.'
+}
+$passed++; Write-Host 'PASS Docker scratch cleanup: other attempt refused'
+$packArguments = @{
+    Tag=$Tag; ExpectedCommit=$packCommit; Platform='linux/amd64'; ServerArchive=$packNativeArchive
+    ServerReport=$reportPath; ServerValidation=$runtimePath
+}
+foreach ($case in @('success','build-failure','cleanup-failure','export-failure','resume','inputs-only')) {
+    $packFake = @{
+        case=$case; builder=$null; scratch=$null; imagePresent=($case -ceq 'resume'); unexpected=$null
+        buildx=[Collections.Generic.List[string]]::new()
+    }
+    $packArguments.OutputDirectory = Join-Path $root ('package-' + $case)
+    $packArguments.DockerCommand = 'Invoke-FakePackagingDocker'
+    if ($case -ceq 'resume') { $packArguments.ExistingImageId = $packImageId }
+    if ($case -ceq 'inputs-only') {
+        $packArguments.ValidateInputsOnly = $true
+        $packArguments.DockerCommand = $dockerStub
+        $previousAttempts = @(Get-ChildItem -LiteralPath $packageScratchBase -Directory -Name)
+    }
+    $failure = $null
+    $packResult = $null
+    try { $packResult = & $packager @packArguments | ConvertFrom-Json -AsHashtable } catch { $failure = $_.Exception.Message }
+    $null = $packArguments.Remove('ExistingImageId')
+    $null = $packArguments.Remove('ValidateInputsOnly')
+    $expectedSequence = if ($case -cin @('resume','inputs-only')) { '' } else { 'create,build,rm' }
+    if ($packFake.unexpected -or ($packFake.buildx -join ',') -cne $expectedSequence -or
+        [bool]$packFake.builder -ne ($case -ceq 'cleanup-failure') -or
+        (Get-Content -LiteralPath $otherTar -Raw) -cne 'independent attempt') {
+        throw "Unexpected release builder lifecycle or cross-attempt mutation: $case ($failure / $($packFake.unexpected))"
+    }
+    if ($case -ceq 'inputs-only') {
+        $newAttempts = @(Get-ChildItem -LiteralPath $packageScratchBase -Directory -Name | Where-Object { $_ -cnotin $previousAttempts })
+        if ($failure -or !$packResult.success -or (Test-Path -LiteralPath $sentinel) -or
+            (Test-Path -LiteralPath $packArguments.OutputDirectory) -or
+            @($newAttempts | Where-Object { Test-Path -LiteralPath (Join-Path $packageScratchBase "$_/context") }).Count) {
+            throw "Inputs-only packaging retained scratch or accessed Docker: $failure"
+        }
+    } elseif ($case -cin @('success','resume')) {
+        if ($failure -or !$packResult -or !$packResult.success) { throw "Simulated packaging did not succeed: $case ($failure)" }
+        $receipt = Get-Content -LiteralPath $packResult.report -Raw | ConvertFrom-Json -AsHashtable
+        $published = $packResult.archive
+        if ($failure -or !$packResult.success -or $receipt.image_id -cne $packImageId -or
+            (Get-Hash $published) -cne $packResult.sha256 -or
+            (Get-Content -LiteralPath ($published + '.sha256') -Raw).TrimEnd() -cne ($packResult.sha256 + '  ' + [IO.Path]::GetFileName($published)) -or
+            @('context','image-original.tar','image.tar',[IO.Path]::GetFileName($published) |
+                Where-Object { Test-Path -LiteralPath (Join-Path $packFake.scratch $_) }).Count -or
+            !(Test-Path -LiteralPath (Join-Path $packFake.scratch 'save.log') -PathType Leaf)) {
+            throw "Successful packaging did not preserve output/evidence or clear owned scratch: $case ($failure)"
+        }
+        if ($case -ceq 'success' -and
+            (Get-Content -LiteralPath (Join-Path $packFake.scratch 'buildx.log') -Raw).TrimEnd() -cne 'simulated build') {
+            throw 'Removal overwrote or lost the package build log.'
+        }
+        Assert-DockerSaveArchive $published $packImageId $expectedTag
+    } else {
+        if (!$failure -or (Get-ChildItem -LiteralPath $packArguments.OutputDirectory -File -ErrorAction SilentlyContinue) -or
+            !(Test-Path -LiteralPath (Join-Path $packFake.scratch 'context') -PathType Container) -or
+            !(Test-Path -LiteralPath (Join-Path $packFake.scratch 'buildx.log') -PathType Leaf)) {
+            throw "Package failure was not signalled or lost diagnostic evidence: $case ($failure)"
+        }
+        if ($case -ceq 'build-failure' -and
+            (Get-Content -LiteralPath (Join-Path $packFake.scratch 'buildx.log') -Raw).TrimEnd() -cne 'simulated build failure') {
+            throw 'Failed build output was not kept in the private log.'
+        }
+        if ($case -ceq 'cleanup-failure' -and
+            ((Get-Content -LiteralPath (Join-Path $packFake.scratch 'builder-cleanup.log') -Raw).TrimEnd() -cne 'simulated cleanup failure' -or
+             (Get-Content -LiteralPath (Join-Path $packFake.scratch 'builder-name.txt') -Raw).TrimEnd() -cne $packFake.builder)) {
+            throw 'Retained builder identity and cleanup evidence were not recorded.'
+        }
+        if ($case -ceq 'export-failure' -and
+            (Get-Content -LiteralPath (Join-Path $packFake.scratch 'save.log') -Raw).TrimEnd() -cne 'simulated export failure') {
+            throw 'Failed export output was not kept in the private log.'
+        }
+    }
+    $passed++; Write-Host "PASS simulated Docker packaging lifecycle: $case"
+}
+
 $archive = Join-Path $root 'AudioLibServer-v0.8.4-docker-linux-amd64.tar.gz'
 Copy-Item -LiteralPath (Join-Path $root 'validate-server-docker.ps1-valid.tar.gz') -Destination $archive
 $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
