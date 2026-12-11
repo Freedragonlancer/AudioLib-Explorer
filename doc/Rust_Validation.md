@@ -1,5 +1,11 @@
 # Rust 验证报告
 
+## 1.1.11 Beta 与平台验收
+
+冻结 Beta `e042316` 与正式 `v1.1.11` 的 `727c2bb` 源码树一致。Windows ASIO 的 11 项 Waveform 和列选项定向回归、隔离播放 IPC，以及 Beta portable 8/8 通过。冻结 Beta 原生 Classic 确认列表与三个开关，指针试听和 Studio 交互由下方的开发回归覆盖。Windows 远端 Beta 冒烟 10/10，配置根内音频读取 20/20。macOS Beta 服务端原生验收 9/9，资料库身份、修订和配置根实读通过。
+
+Windows 与 Mac 正式客户端复用各自的 Beta 编译，Windows 两份 EXE 与 Mac 签名前两份二进制 SHA256 分别匹配各自的 Beta。Windows 正式客户端 portable 8/8、服务端 9/9，macOS 正式客户端 10/10、服务端 9/9。Windows 正式包的固定安装核对了 908 项文件、两份 EXE SHA256、CLI 版本和隔离启动。 [1.1.11 发布记录](Rust_Release_1.1.11.md)
+
 ## 列表 Waveform 定位试听与列选项（2026-12-11）
 
 Windows x64 MSVC 开发构建启用 ASIO。工作区格式及 audiolib-desktop、audiolib-core 的全目标严格 Clippy 通过。Classic 和 Studio 的渲染及输入回归覆盖悬停位置、非选中行的 25%／75% 定位、开关关闭后的普通点击、缺失文件、收藏与拖出。中英文菜单测试覆盖全选、独立试听开关、列宽恢复、升降序及相关度排序恢复。设置往返和桌面关闭回归覆盖新偏好。
