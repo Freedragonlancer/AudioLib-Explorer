@@ -187,14 +187,23 @@ function Export-LegacyDockerSave([string]$Path, [string]$Destination, [string]$E
     if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($configBytes)).ToLowerInvariant() -cne $ExpectedImageId.Substring(7)) { throw 'Producer image config digest mismatch.' }
     $config = [Text.Encoding]::UTF8.GetString($configBytes) | ConvertFrom-Json -AsHashtable
     if ($config.rootfs.type -cne 'layers' -or $config.rootfs.diff_ids -isnot [array] -or $config.rootfs.diff_ids.Count -ne $manifest[0].Layers.Count) { throw 'Producer image layer DiffIDs are incomplete.' }
-    $layerIndexes = [Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
+    $layerIndexes = [Collections.Generic.Dictionary[string,Collections.Generic.List[int]]]::new([StringComparer]::Ordinal)
     $canonicalLayers = [Collections.Generic.List[string]]::new()
     for ($index=0; $index -lt $manifest[0].Layers.Count; $index++) {
         $name = $manifest[0].Layers[$index]; Assert-Relative $name
         if (!$regular.Contains($name) -or $name -ceq 'manifest.json' -or $name -ceq $manifest[0].Config -or
-            $name -in @('oci-layout','index.json','repositories') -or $layerIndexes.ContainsKey($name) -or
-            $config.rootfs.diff_ids[$index] -cnotmatch '^sha256:[0-9a-f]{64}$') { throw 'Producer manifest references an unsafe/missing/duplicate layer.' }
-        $layerIndexes.Add($name,$index); $canonicalLayers.Add(('layers/{0:D4}.tar' -f $index))
+            $name -in @('oci-layout','index.json','repositories') -or
+            $config.rootfs.diff_ids[$index] -cnotmatch '^sha256:[0-9a-f]{64}$') { throw 'Producer manifest references an unsafe or missing layer, or an invalid DiffID.' }
+        if (!$layerIndexes.ContainsKey($name)) {
+            $layerIndexes.Add($name,[Collections.Generic.List[int]]::new())
+        }
+        $positions = $layerIndexes[$name]
+        # Docker can store identical ordered layers as one blob.
+        if ($positions.Count -and $config.rootfs.diff_ids[$positions[0]] -cne $config.rootfs.diff_ids[$index]) {
+            throw 'Producer manifest references one layer blob with conflicting DiffIDs.'
+        }
+        $positions.Add($index)
+        $canonicalLayers.Add(('layers/{0:D4}.tar' -f $index))
     }
     $canonical = @([ordered]@{Config=($ExpectedImageId.Substring(7)+'.json');RepoTags=@($ExpectedTag);Layers=@($canonicalLayers)})
     $canonicalBytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $canonical -Depth 5 -Compress))
@@ -212,7 +221,7 @@ function Export-LegacyDockerSave([string]$Path, [string]$Destination, [string]$E
             while ($null -ne ($entry = $reader.GetNextEntry())) {
                 $name=$entry.Name; if ($name.StartsWith('./')) { $name=$name.Substring(2) }
                 if (!$layerIndexes.ContainsKey($name)) { continue }
-                $index=$layerIndexes[$name]; $data=$entry.DataStream
+                $positions=$layerIndexes[$name]; $data=$entry.DataStream
                 if (!$data.CanSeek) { throw 'Producer layer stream must be seekable.' }
                 $position=$data.Position; $first=$data.ReadByte(); $second=$data.ReadByte(); $data.Position=$position
                 $sha=[Security.Cryptography.SHA256]::Create(); $decoded=$null
@@ -220,10 +229,14 @@ function Export-LegacyDockerSave([string]$Path, [string]$Destination, [string]$E
                     if ($first -eq 31 -and $second -eq 139) { $decoded=[IO.Compression.GZipStream]::new($data,[IO.Compression.CompressionMode]::Decompress,$true); $digest=$sha.ComputeHash($decoded) }
                     else { $digest=$sha.ComputeHash($data) }
                 } finally { if ($null -ne $decoded) { $decoded.Dispose() }; $sha.Dispose() }
-                $data.Position=$position
-                if (('sha256:'+ [Convert]::ToHexString($digest).ToLowerInvariant()) -cne $config.rootfs.diff_ids[$index]) { throw 'Producer layer content does not match its config DiffID.' }
-                $copy=[Formats.Tar.PaxTarEntry]::new([Formats.Tar.TarEntryType]::RegularFile,$canonicalLayers[$index]); $copy.Mode=[IO.UnixFileMode]420
-                $copy.DataStream=$data; $writer.WriteEntry($copy)
+                if (('sha256:'+ [Convert]::ToHexString($digest).ToLowerInvariant()) -cne $config.rootfs.diff_ids[$positions[0]]) { throw 'Producer layer content does not match its config DiffID.' }
+                foreach ($index in $positions) {
+                    $data.Position=$position
+                    $copy=[Formats.Tar.PaxTarEntry]::new([Formats.Tar.TarEntryType]::RegularFile,$canonicalLayers[$index])
+                    $copy.Mode=[IO.UnixFileMode]420
+                    $copy.DataStream=$data
+                    $writer.WriteEntry($copy)
+                }
             }
         } finally { $reader.Dispose(); $inputFile.Dispose() }
     } finally { $writer.Dispose(); $outputFile.Dispose() }
