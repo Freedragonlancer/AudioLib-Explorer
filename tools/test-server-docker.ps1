@@ -147,19 +147,29 @@ $innerLayer = Join-Path $root 'synthetic-layer.tar'
 Write-Tar $innerLayer ([ordered]@{'etc/public-fixture'='public synthetic layer'}) -Raw
 $layerBytes = [IO.File]::ReadAllBytes($innerLayer)
 $diffId = 'sha256:' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($layerBytes)).ToLowerInvariant()
-foreach ($case in @('hybrid','gzip-layer','foreign-legacy-tag','extra-legacy-image','config-digest','layer-diffid','missing-layer','symlink')) {
-    $config = @{architecture='amd64';os='linux';rootfs=@{type='layers';diff_ids=@($(if ($case -ceq 'layer-diffid') {'sha256:'+('0'*64)} else {$diffId}))}}
+$positive = @('hybrid','gzip-layer','shared-layer','shared-gzip-layer')
+$shared = @('shared-layer','shared-gzip-layer','shared-layer-conflicting-diffid')
+$invalidDiffId = 'sha256:'+('0'*64)
+foreach ($case in $positive + @('foreign-legacy-tag','extra-legacy-image','config-digest','layer-diffid','missing-layer','symlink','shared-layer-conflicting-diffid','duplicate','traversal','unsafe-layer-reference')) {
+    $diffIds = @(if ($case -ceq 'layer-diffid') { $invalidDiffId } else { $diffId })
+    if ($case -in $shared) {
+        $diffIds += if ($case -ceq 'shared-layer-conflicting-diffid') { $invalidDiffId } else { $diffId }
+    }
+    $config = @{architecture='amd64';os='linux';rootfs=@{type='layers';diff_ids=$diffIds}}
     $configBytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $config -Depth 5 -Compress))
     $configId = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($configBytes)).ToLowerInvariant()
     $configName='blobs/sha256/'+$configId; $layerName='blobs/sha256/'+$diffId.Substring(7)
     $manifest=@(@{Config=$configName;RepoTags=@($expectedTag);Layers=@($layerName)})
     if ($case -ceq 'foreign-legacy-tag') { $manifest[0].RepoTags=@('foreign:existing') }
     if ($case -ceq 'extra-legacy-image') { $manifest+=@{Config=$configName;RepoTags=@('foreign:existing');Layers=@($layerName)} }
+    if ($case -in $shared) { $manifest[0].Layers += $layerName }
+    if ($case -ceq 'unsafe-layer-reference') { $manifest[0].Layers[0] = '../escape' }
     $files=[ordered]@{'manifest.json'=ConvertTo-Json -InputObject $manifest -Depth 5 -Compress; 'oci-layout'='{"imageLayoutVersion":"1.0.0"}';'index.json'='{"schemaVersion":2,"manifests":[{"annotations":{"io.containerd.image.name":"foreign:existing"}}]}';'repositories'='{"foreign":{"existing":"hidden"}}'}
     $files[$configName] = if ($case -ceq 'config-digest') { [Text.Encoding]::UTF8.GetBytes('{}') } else { $configBytes }
     $files['blobs/sha256/'+('c'*64)]='private unreferenced build metadata'
     if ($case -cne 'missing-layer') { $files[$layerName]=$layerBytes }
-    if ($case -ceq 'gzip-layer') {
+    if ($case -ceq 'traversal') { $files['../escape']='escape' }
+    if ($case -in @('gzip-layer','shared-gzip-layer')) {
         $memory=[IO.MemoryStream]::new();$gzip=[IO.Compression.GZipStream]::new($memory,[IO.Compression.CompressionLevel]::Optimal,$true)
         try{$gzip.Write($layerBytes)}finally{$gzip.Dispose()}
         $files[$layerName]=$memory.ToArray();$memory.Dispose()
@@ -168,13 +178,37 @@ foreach ($case in @('hybrid','gzip-layer','foreign-legacy-tag','extra-legacy-ima
     Write-Tar $raw $files $case -Raw
     $caught=$null
     try{Export-LegacyDockerSave $raw $normalized ('sha256:'+$configId) $expectedTag}catch{$caught=$_.Exception.Message}
-    if ($case -in @('hybrid','gzip-layer')) {
+    if ($case -in $positive) {
         if ($caught) { throw "Producer normalization failed: $case ($caught)" }
         Assert-DockerSaveArchive $normalized ('sha256:'+$configId) $expectedTag -Uncompressed
-        $file=[IO.File]::OpenRead($normalized);$reader=[Formats.Tar.TarReader]::new($file);$names=@()
-        try{while($null-ne($entry=$reader.GetNextEntry())){if([string]$entry.EntryType-cne'GlobalExtendedAttributes'){$names+=,$entry.Name}}}finally{$reader.Dispose();$file.Dispose()}
-        if ($names.Count-ne3 -or @($names|Where-Object{$_-cnotin@('manifest.json',($configId+'.json'),'layers/0000.tar')}).Count) { throw 'Normalization exported an unreferenced/private image entry.' }
-    } elseif (!$caught) { throw "Unsafe producer archive was normalized: $case" }
+        $expectedLayers = @('layers/0000.tar')
+        if ($case -in $shared) { $expectedLayers += 'layers/0001.tar' }
+        $expectedNames = @('manifest.json',($configId+'.json')) + $expectedLayers
+        $expectedBlobHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$files[$layerName]))
+        $file = [IO.File]::OpenRead($normalized)
+        $reader = [Formats.Tar.TarReader]::new($file)
+        $names = @()
+        try {
+            while ($null -ne ($entry = $reader.GetNextEntry())) {
+                if ([string]$entry.EntryType -ceq 'GlobalExtendedAttributes') { continue }
+                $names += $entry.Name
+                if ($entry.Name -ceq 'manifest.json') {
+                    $json = [IO.StreamReader]::new($entry.DataStream,[Text.Encoding]::UTF8,$false,4096,$true)
+                    try { $normalizedManifest = ConvertFrom-Json -InputObject $json.ReadToEnd() -NoEnumerate } finally { $json.Dispose() }
+                    if (($normalizedManifest[0].Layers -join ',') -cne ($expectedLayers -join ',')) { throw 'Normalization changed the ordered layer positions.' }
+                }
+                if ($entry.Name -cin $expectedLayers) {
+                    $blobHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($entry.DataStream))
+                    if ($blobHash -cne $expectedBlobHash) { throw "Normalization changed the layer bytes for $($entry.Name)." }
+                }
+            }
+        } finally { $reader.Dispose(); $file.Dispose() }
+        if ($names.Count -ne $expectedNames.Count -or @($names | Where-Object { $_ -cnotin $expectedNames }).Count) {
+            throw 'Normalization exported an unreferenced/private image entry.'
+        }
+    } elseif (!$caught -or ($case -ceq 'shared-layer-conflicting-diffid' -and $caught -cnotmatch 'conflicting DiffIDs')) {
+        throw "Unsafe producer archive was normalized or rejected for the wrong reason: $case ($caught)"
+    }
     $passed++;Write-Host "PASS closed producer normalization: $case"
 }
 # Invoke the real packaging entry point for proof/checksum failures, with a sentinel
