@@ -358,6 +358,12 @@ if ($LASTEXITCODE) { throw "Linux AMD64 release job exited with code $LASTEXITCO
 
 `pwsh -NoProfile -File tools/test-release-container.ps1` 模拟容器自动删除、命令失败、启动残留及 Docker 自动清理的并发情况。`tools/test-server-docker.ps1` 覆盖 Docker 发布归档边界和验收清理。
 
+### Mac 上 Docker 发布完成后的清理
+
+AMD64 和 ARM64 分别在容器内完成 Cargo 中间产物维护，退回宿主后核对对应运行的 `build-cache-cleanup` 收据。AMD64 固定 target 沿用配置的 `BuildCacheLimitGiB`，默认 8 GiB，磁盘吃紧时可在下一轮为该 target 指定更低的预算。ARM64 独立 target 用 `Intermediate` 和 0 GiB 预算。原生包、运行收据、Cargo registry 和 Rust 工具链继续供打包、续跑或者下轮复用。若某个计划为同 target 的后续阶段延后了维护，最后一个消费该 target 的计划成功后负责执行一次。
+
+`package-server-docker.ps1` 每次新建镜像时使用自己命名的 Buildx builder，进程结束即移除该 builder 及其缓存。导出 Docker 归档并核对交付副本后，删除本次导出的原始和规范化 tar、压缩临时副本及构建上下文。归档、SHA256、私有日志和报告仍用于验收和上传。发布收尾时分别记录 Cargo 逻辑清理量与宿主系统盘的实际变化。清理异常时从原日志定位本次资源，保留已验证产物并复核清理结果。详见[Docker 构建与验证](Rust_Linux_Docker_Release.md#构建与验证)。
+
 ### 发布流程模拟测试
 
 修改执行器时运行 `pwsh tools/test-release-pipeline.ps1`，只使用自有 Git/文件夹/伪命令验证续跑、输出边界、参数、环境与产物失效，不编译应用或访问真实库。安装器使用 `tools/test-local-release-install.ps1` 验证拒绝不完整包；提供 `-RuntimePayload <已验收包>` 时在自有临时 checkout 中验证安装、重复执行、启动与数据保留，不更新工作区的真实安装。计划路由变化还需预览对应 `Plan`；本机脚本语法通过不代表 Mac、Linux 或硬件验收通过。

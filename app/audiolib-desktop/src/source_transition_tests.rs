@@ -785,7 +785,7 @@ fn published_selection_stop_fixture(fail_old_load: bool) {
         + 1;
     *controller.latest_selection.lock().unwrap() = Some(SelectionJob {
         id: wind.id,
-        play: fail_old_load,
+        playback: fail_old_load.into(),
         generation,
         barrier: 0,
         provider,
@@ -795,7 +795,7 @@ fn published_selection_stop_fixture(fail_old_load: bool) {
     // Use the actual bounded worker: its A Load waits while B can be published.
     *controller.selection_audio_job.lock().unwrap() = Some(SelectionAudioJob {
         file: wind,
-        play: fail_old_load,
+        playback: fail_old_load.into(),
         // Exercise the remote ACK error branch with the same owned bytes, no HTTP.
         remote: fail_old_load,
         generation,
@@ -871,7 +871,7 @@ fn published_selection_stop_fixture(fail_old_load: bool) {
                 // Stopped engine state below separately proves A and Stop finished.
                 *c.selection_audio_job.lock().unwrap() = Some(SelectionAudioJob {
                     file: metal.clone(),
-                    play: false,
+                    playback: SelectionPlayback::Silent,
                     remote: false,
                     generation,
                     cancel: Arc::new(AtomicBool::new(true)),
@@ -1165,7 +1165,7 @@ fn child_stop_during_acknowledged_load() {
         + 1;
     *controller.latest_selection.lock().unwrap() = Some(SelectionJob {
         id: file.id,
-        play: true,
+        playback: SelectionPlayback::Play,
         generation,
         barrier: 0,
         provider,
@@ -1178,7 +1178,7 @@ fn child_stop_during_acknowledged_load() {
     let worker = std::thread::spawn(move || {
         loading.load_selection_audio(SelectionAudioJob {
             file,
-            play: true,
+            playback: SelectionPlayback::Play,
             remote: false,
             generation,
             cancel,

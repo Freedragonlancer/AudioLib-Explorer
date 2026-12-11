@@ -13,6 +13,7 @@
   "hold_list_waveform_batches_after_audition": false,
   "max_search_tasks": 30,
   "audio_table": {
+    "waveform_seek_enabled": true,
     "name_width": 360.0,
     "duration_width": 80.0,
     "format_width": 100.0,
