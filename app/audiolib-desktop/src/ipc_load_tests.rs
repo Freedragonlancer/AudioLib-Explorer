@@ -126,7 +126,7 @@ fn ipc_load_cancels_a_waiting_old_gui_load_and_stop_keeps_the_new_source() {
     *controller.remote_audio_cancel.lock().unwrap() = cancel.clone();
     *controller.latest_selection.lock().unwrap() = Some(SelectionJob {
         id: a.id,
-        play: true,
+        playback: SelectionPlayback::Play,
         generation,
         barrier: 0,
         provider: controller.provider(),
@@ -138,7 +138,7 @@ fn ipc_load_cancels_a_waiting_old_gui_load_and_stop_keeps_the_new_source() {
         started.send(()).unwrap();
         old.load_selection_audio(SelectionAudioJob {
             file: a,
-            play: true,
+            playback: SelectionPlayback::Play,
             remote: false,
             generation,
             cancel,
@@ -251,7 +251,7 @@ fn child_ipc_load_during_metadata_capture() {
     let generation = controller.selection_generation.load(Ordering::Acquire);
     let stale = SelectionJob {
         id: a.id,
-        play: true,
+        playback: SelectionPlayback::Play,
         generation,
         barrier: 0,
         provider: provider.clone(),

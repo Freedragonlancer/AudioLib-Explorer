@@ -976,7 +976,7 @@ impl Controller {
         }));
     }
 
-    fn clear_wave_selection(&self) {
+    pub(super) fn clear_wave_selection(&self) {
         let _admission = self.latest_selection.lock().unwrap();
         self.selection_generation.fetch_add(1, Ordering::AcqRel);
         let mut state = self.slice.lock().unwrap();

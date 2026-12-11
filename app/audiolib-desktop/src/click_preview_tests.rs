@@ -1,8 +1,7 @@
 // app/audiolib-desktop/src/click_preview_tests.rs
 //! Exercise both click-preview modes through the real Controller, event loop and muted output.
 use super::*;
-use crate::ui_tests::{click_at, try_result_row_position};
-use i_slint_backend_testing::ElementHandle;
+use crate::ui_tests::{choose_list_option, click_at, try_result_row_position};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -61,6 +60,8 @@ enum Phase {
     FinalRefresh,
     FinalSecondClick,
     FinalPlaying,
+    SeekInPlace,
+    SeekLoaded,
     Complete,
 }
 
@@ -69,6 +70,7 @@ struct Progress {
     stage_started: Instant,
     first_release: Option<Instant>,
     first_position: Option<slint::LogicalPosition>,
+    playing_generation: u64,
     first_model: Option<ModelRc<AudioRow>>,
     refresh_generation: Option<u64>,
     refresh_row_id: Option<String>,
@@ -89,6 +91,8 @@ fn child_real_pointer_preview_modes() {
     std::fs::create_dir_all(&sounds).unwrap();
     let source = sounds.join(WAV_NAME);
     write_silent_wav(&source);
+    let second_source = sounds.join("Wooden gate.wav");
+    write_silent_wav(&second_source);
     let playback = PlaybackConfig {
         volume: 0.0,
         ..Default::default()
@@ -141,7 +145,17 @@ fn child_real_pointer_preview_modes() {
     // Audition from a prepared library; the index setup dialog owns clicks otherwise.
     provider.rebuild_directory_search().unwrap();
     let records = provider.search(&SearchRequest::default()).unwrap().results;
-    assert_eq!(records.len(), 1);
+    assert_eq!(records.len(), 2);
+    // Thumbnail decoding is independent of this transport timing regression.
+    // Populate the owned cache before either of the two rows is auditioned.
+    for record in &records {
+        assert!(matches!(
+            provider
+                .compute_list_waveform(record.id, Arc::new(AtomicBool::new(false)))
+                .unwrap(),
+            audiolib_core::ListWaveformState::Ready { .. }
+        ));
+    }
     let target = PathBuf::from(&records[0].file_path);
     assert_eq!(
         target.canonicalize().unwrap(),
@@ -184,6 +198,7 @@ fn child_real_pointer_preview_modes() {
         stage_started: started,
         first_release: None,
         first_position: None,
+        playing_generation: 0,
         first_model: None,
         refresh_generation: None,
         refresh_row_id: None,
@@ -232,7 +247,7 @@ fn child_real_pointer_preview_modes() {
                 && status.volume == 0.0;
             let result = (|| -> Result<(), String> {
                 match state.phase {
-                    Phase::Search if !ui.get_searching() && ui.get_rows().row_count() == 1 => {
+                    Phase::Search if !ui.get_searching() && ui.get_rows().row_count() == 2 && ui.get_rows().iter().all(|row| row.wave_state == 1) => {
                         if ui.get_audition_play_on_single_click() || ui.get_selected_row() != -1 {
                             return Err("The first double-click must target an unselected row in off mode".into());
                         }
@@ -264,9 +279,9 @@ fn child_real_pointer_preview_modes() {
                         state.phase = Phase::EnableAfterStop;
                     }
                     Phase::EnableAfterStop if status.state == PlaybackState::Stopped => {
-                        click_checkbox(&ui)?;
+                        choose_list_option(&ui, "Single-click play");
                         if !ui.get_audition_play_on_single_click() {
-                            return Err("Real checkbox click did not enable single-click preview".into());
+                            return Err("List menu did not enable single-click preview".into());
                         }
                         click_at(&ui, try_result_row_position(&ui, WAV_NAME)?);
                         state.phase = Phase::SinglePlaying;
@@ -277,9 +292,9 @@ fn child_real_pointer_preview_modes() {
                         state.phase = Phase::DisableAfterStop;
                     }
                     Phase::DisableAfterStop if status.state == PlaybackState::Stopped => {
-                        click_checkbox(&ui)?;
+                        choose_list_option(&ui, "Single-click play");
                         if ui.get_audition_play_on_single_click() {
-                            return Err("Real checkbox click did not disable single-click preview".into());
+                            return Err("List menu did not disable single-click preview".into());
                         }
                         let position = try_result_row_position(&ui, WAV_NAME)?;
                         state.first_model = Some(ui.get_rows());
@@ -314,7 +329,7 @@ fn child_real_pointer_preview_modes() {
                             if rows != *state.first_model.as_ref().expect("Original model identity") {
                                 return Err("Same-record refresh replaced the native click target".into());
                             }
-                            if rows.row_count() != 1 {
+                            if rows.row_count() != 2 {
                                 return Err("Same-record refresh changed fixture row count".into());
                             }
                             let row = rows.row_data(0).expect("Refreshed fixture row");
@@ -337,6 +352,25 @@ fn child_real_pointer_preview_modes() {
                         }
                     }
                     Phase::FinalPlaying if playing => {
+                        state.playing_generation = status.generation;
+                        state.stage_started = Instant::now();
+                        click_waveform(&ui, 0, 0.65)?;
+                        state.phase = Phase::SeekInPlace;
+                    }
+                    Phase::SeekInPlace if playing && status.position >= 1.94 => {
+                        assert_eq!(status.generation, state.playing_generation);
+                        if state.stage_started.elapsed() >= Duration::from_millis(1700) {
+                            return Err("First audition did not seek ahead of normal playback".into());
+                        }
+                        state.stage_started = Instant::now();
+                        click_waveform(&ui, 1, 0.7)?;
+                        state.phase = Phase::SeekLoaded;
+                    }
+                    Phase::SeekLoaded if status.state == PlaybackState::Playing && status.generation > state.playing_generation
+                        && status.file_path.as_ref().is_some_and(|path| path == Path::new(&records[1].file_path)) => {
+                        if status.position < 2.09 || ui.get_selected_id() != records[1].id.to_string() {
+                            return Err(format!("Second result started at the wrong position or identity: {status:?}"));
+                        }
                         state.phase = Phase::Complete;
                         slint::quit_event_loop().ok();
                     }
@@ -377,15 +411,29 @@ fn owned_test_root(root: &Path) -> bool {
         })
 }
 
-fn click_checkbox(ui: &AppWindow) -> Result<(), String> {
-    let checkbox = ElementHandle::find_by_accessible_label(ui, "Single-click play")
-        .next()
-        .ok_or_else(|| "Missing single-click preview checkbox".to_owned())?;
-    let origin = checkbox.absolute_position();
-    let size = checkbox.size();
+fn click_waveform(ui: &AppWindow, index: usize, fraction: f32) -> Result<(), String> {
+    use i_slint_backend_testing::ElementHandle;
+    let row = ui
+        .get_rows()
+        .row_data(index)
+        .ok_or("Missing Waveform row")?;
+    if row.wave_state != 1 {
+        return Err(format!(
+            "Fixture thumbnail unavailable for {} (state {})",
+            row.name, row.wave_state
+        ));
+    }
+    let cell = ElementHandle::find_by_element_id(ui, "AppWindow::table-wave-cell")
+        .nth(index)
+        .ok_or("Missing fixture thumbnail")?;
+    let origin = cell.absolute_position();
+    let size = cell.size();
     click_at(
         ui,
-        slint::LogicalPosition::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0),
+        slint::LogicalPosition::new(
+            origin.x + fraction * size.width,
+            origin.y + size.height * 0.5,
+        ),
     );
     Ok(())
 }

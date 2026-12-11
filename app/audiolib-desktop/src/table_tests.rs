@@ -239,10 +239,9 @@ fn resized_table_cells_follow_headers_during_horizontal_scroll_and_menu_reset() 
     assert_cell_alignment(&ui);
 
     // The column menu restores every width and returns the viewport to the first column.
-    let customize =
-        ElementHandle::find_by_accessible_label(&ui, "Column widths, Waveforms and sorting")
-            .next()
-            .unwrap();
+    let customize = ElementHandle::find_by_accessible_label(&ui, "List options")
+        .next()
+        .unwrap();
     click(&ui, midpoint(&customize));
     settle();
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(350));
@@ -520,6 +519,7 @@ fn child_table_controller_preferences() {
     config.audition_play_on_single_click = true;
     config.pregenerate_list_waveforms = false;
     config.audio_table = AudioTablePreferences {
+        waveform_seek_enabled: false,
         name_width: 280.0,
         duration_width: 70.0,
         format_width: 90.0,
@@ -555,6 +555,7 @@ fn child_table_controller_preferences() {
     let controller = Controller::new(&ui, provider, engine.handle(), config, playback);
     assert!(ui.get_chinese());
     assert!(ui.get_audition_play_on_single_click());
+    assert!(!ui.get_list_waveform_seek_enabled());
     near(ui.get_table_name_width(), 280.0);
     near(ui.get_table_duration_width(), 70.0);
     assert_eq!(ui.get_sort_index(), 1);
@@ -822,6 +823,7 @@ fn child_table_controller_preferences() {
     controller.shutdown();
     slow_writer.join().unwrap();
     let saved = AppConfig::load_in(preferences).unwrap();
+    assert!(!saved.audio_table.waveform_seek_enabled);
     assert_eq!(saved.audio_table.tags_width, 280.0);
     assert_eq!(saved.audio_table.duration_width, 110.0);
     assert_eq!(saved.audio_table.order_by, SortOrder::Filename);

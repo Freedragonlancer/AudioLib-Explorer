@@ -213,9 +213,113 @@ component SearchHistoryNavigation inherits Rectangle {
     }
 }
 
+// The Waveform and the rest of the row share one pointer owner. Modified clicks,
+// drag-out and the file context menu keep their ordinary row semantics.
+component ResultRowHit inherits TouchArea {
+    in property <AudioRow> record;
+    in property <bool> single-click-play;
+    in property <bool> waveform-seek;
+    in property <length> wave-left;
+    in property <length> wave-width;
+    callback row-click(bool, bool, bool);
+    callback audition();
+    callback seek(float);
+    callback context(Point);
+    callback drag();
+    private property <bool> toggle-selection;
+    private property <bool> range-selection;
+    private property <bool> drag-sent;
+    private property <string> pressed-id;
+    private property <bool> pressed-wave;
+    private property <length> wave-offset: self.mouse-x - root.wave-left;
+    private property <bool> over-wave: root.waveform-seek && !root.record.missing && root.record.wave-state == 1
+        && root.wave-width > 0px && root.wave-offset >= 0px && root.wave-offset <= root.wave-width;
+    out property <bool> seek-hover: self.has-hover && root.over-wave && (!self.pressed || (!root.toggle-selection && !root.range-selection && !root.drag-sent));
+    mouse-cursor: root.seek-hover ? none : pointer;
+    if root.seek-hover: seek-highlight := Rectangle {
+        x: root.wave-left; y: 2px; width: root.wave-offset; height: parent.height - 4px;
+        background: Theme.accent.with-alpha(0.16);
+        Rectangle { x: max(0px, parent.width - 1px); width: 1px; height: parent.height; background: Theme.accent; }
+    }
+    pointer-event(event) => {
+        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+            root.toggle-selection = event.modifiers.control;
+            root.range-selection = event.modifiers.shift;
+            root.pressed-id = root.record.id;
+            root.pressed-wave = root.over-wave;
+            root.drag-sent = false;
+        }
+        if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+            root.context({x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y});
+        }
+    }
+    moved => {
+        if self.pressed && !root.drag-sent && !root.record.missing && !root.toggle-selection && !root.range-selection
+            && root.pressed-id == root.record.id && (abs(self.mouse-x - self.pressed-x) > 6px * Theme.ui-scale || abs(self.mouse-y - self.pressed-y) > 6px * Theme.ui-scale) {
+            root.drag-sent = true;
+            root.drag();
+        }
+    }
+    clicked => {
+        if root.pressed-id != root.record.id { return; }
+        if root.pressed-wave && root.over-wave && !root.toggle-selection && !root.range-selection && !root.drag-sent {
+            root.seek(clamp(root.wave-offset / root.wave-width, 0, 1));
+        } else {
+            root.row-click(root.toggle-selection, root.range-selection, root.single-click-play && !root.record.missing && !root.toggle-selection && !root.range-selection && !root.drag-sent);
+        }
+    }
+    double-clicked => {
+        if !root.single-click-play && !(root.pressed-wave && root.over-wave) && !root.record.missing
+            && !root.toggle-selection && !root.range-selection && !root.drag-sent && root.pressed-id == root.record.id { root.audition(); }
+    }
+}
+
+// The indicators belong to the one menu button and reflect its current toggles.
+component ListOptionsButton inherits Action {
+    in property <bool> chinese;
+    in property <bool> show-wave;
+    in property <bool> single-play;
+    in property <bool> seek-play;
+    action-label: root.chinese ? "列选项" : "List options";
+    dropdown: true;
+    width: indicators.preferred-width + 28px * Theme.ui-scale;
+    indicators := HorizontalLayout {
+        x: 8px * Theme.ui-scale; width: self.preferred-width; height: parent.height;
+        spacing: 5px * Theme.ui-scale;
+        Text { text: root.action-label; font-size: Theme.font(12); color: Theme.ink; vertical-alignment: center; }
+        for item in [
+            { icon: @image-url("icons/peaks.svg"), label: root.chinese ? "波形列" : "Waveform column", on: root.show-wave },
+            { icon: @image-url("icons/play.svg"), label: root.chinese ? "单击播放" : "Single-click play", on: root.single-play },
+            { icon: @image-url("icons/wave-cursor-seek.svg"), label: root.chinese ? "波形定位试听" : "Waveform seek", on: root.show-wave && root.seek-play }
+        ]: Image {
+            width: 13px * Theme.ui-scale; height: self.width; y: (parent.height - self.height) / 2;
+            source: item.icon; colorize: item.on ? Theme.accent : Theme.dim;
+            opacity: item.on ? 1 : 0.55; accessible-role: none;
+            private property <string> state-label: item.label + " · " + (item.on ? (root.chinese ? "开启" : "On") : (root.chinese ? "关闭" : "Off"));
+            Tooltip { text: @markdown("\{parent.state-label}"); }
+        }
+    }
+}
 // Result shortcuts act immediately, but a held key must never repeatedly toggle
 // playback or restart audition. Keep this separate from repeatable navigation.
 component ResultShortcutScope inherits FocusScope {
+    in property <[AudioRow]> records;
+    in property <length> row-height;
+    in property <length> viewport-y;
+    private property <int> pointed-row: floor((pointer.mouse-y - root.viewport-y) / max(1px, root.row-height));
+    private property <int> seek-row: -1;
+    public function report-seek-hover(index: int, hovered: bool) {
+        if hovered { root.seek-row = index; }
+        else if root.seek-row == index { root.seek-row = -1; }
+    }
+    // Observe pointer coordinates outside the virtualized delegates. Only the
+    // row that owns the seek gesture may show this input-transparent foreground.
+    pointer := TouchArea { @children }
+    if root.enabled && pointer.has-hover && root.seek-row >= 0 && root.seek-row < root.records.length
+        && root.seek-row == root.pointed-row && root.records[root.seek-row].wave-state == 1 && !root.records[root.seek-row].missing: seek-cursor := Image {
+        x: pointer.mouse-x - 3px; y: pointer.mouse-y - 2px; width: 20px; height: 20px;
+        source: @image-url("icons/wave-cursor-seek.svg"); accessible-role: none;
+    }
     private property <bool> space-held: false;
     private property <bool> return-held: false;
     function clear-activation() { root.space-held = false; root.return-held = false; }
@@ -1704,6 +1808,8 @@ export component AppWindow inherits Window {
     // List thumbnail Waveforms (local mode; hidden in server mode until the server batch
     // client is available). Rust reports the visible row window for on-demand loading.
     in-out property <bool> list-waveforms-enabled: true;
+    in-out property <bool> list-waveform-seek-enabled: true;
+    callback list-waveform-seek-requested(string, float);
     // Server mode: the server offers usable list Waveforms (`/capabilities`).
     in property <bool> list-waveforms-server: false;
     private property <bool> list-waveforms-visible: root.list-waveforms-enabled && (!root.remote-mode || root.list-waveforms-server);
@@ -3223,7 +3329,7 @@ export component AppWindow inherits Window {
             MenuItem { title: root.chinese ? "保存 Metadata" : "Save Metadata"; enabled: root.menu-ready && root.has-selection && root.metadata-dirty; shortcut: @keys(Control + S); activated => { root.save-metadata-requested(); } }
             MenuItem { title: root.checked-count > 0 ? (root.chinese ? "批量标注已勾选项 (" + root.checked-count + ")…" : "Batch edit checked (" + root.checked-count + ")…") : (root.chinese ? "批量标注已勾选项…" : "Batch edit checked…"); enabled: root.menu-ready && root.checked-count > 0 && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.open-batch(); } }
             MenuSeparator { }
-            MenuItem { title: root.chinese ? "勾选已加载结果" : "Check loaded results"; enabled: root.menu-ready; activated => { root.check-current-page(); } }
+            MenuItem { title: root.chinese ? "全选" : "Select all"; enabled: root.menu-ready; activated => { root.check-current-page(); } }
             MenuItem { title: root.chinese ? "取消全部勾选" : "Clear checked"; enabled: root.menu-ready && root.checked-count > 0; activated => { root.check-page-requested(false); } }
             MenuItem { title: root.edit-favorite ? (root.chinese ? "取消收藏" : "Remove from favorites") : (root.chinese ? "添加到收藏" : "Add to favorites"); enabled: root.menu-ready && root.has-selection && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.file-action-requested(root.selected-id, 5); } }
             MenuSeparator { }
@@ -3278,7 +3384,7 @@ export component AppWindow inherits Window {
             MenuItem { title: root.chinese ? "重置筛选" : "Reset filters"; enabled: root.menu-ready; activated => { root.reset-filters(); } }
         }
         Menu { title: root.chinese ? "试听" : "Audition"; enabled: root.menu-ready;
-            MenuItem { title: root.chinese ? "单击即播" : "Single-click audition"; enabled: root.menu-ready; checkable: true; checked: root.audition-play-on-single-click; activated => { root.audition-play-on-single-click = !root.audition-play-on-single-click; root.single-click-play-requested(root.audition-play-on-single-click); } }
+            MenuItem { title: root.chinese ? "单击即播" : "Single-click audition"; enabled: root.menu-ready; checkable: true; checked <=> root.audition-play-on-single-click; activated => { root.single-click-play-requested(self.checked); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "试听所选声音" : "Audition selected sound"; enabled: root.menu-ready && root.has-selection && !root.selected-missing; activated => { root.file-action-requested(root.selected-id, 0); } }
             MenuItem { title: root.chinese ? "播放" : "Play"; enabled: root.menu-ready && root.audio-ready && !root.selected-missing; activated => { root.start-requested(); } }
@@ -3824,6 +3930,7 @@ main-scroll := ScrollView {
                             }
                         }
                         results-focus := ResultShortcutScope { vertical-stretch: 1; min-height: 0px; focus-on-click: false; enabled: !root.background-blocked;
+                            records: root.rows; row-height: root.classic-result-row-height; viewport-y: result-list.viewport-y;
                             key-pressed(event) => {
                                 if event.text == Key.DownArrow || event.text == Key.UpArrow {
                                     let step = event.text == Key.DownArrow ? 1 : -1;
@@ -3918,31 +4025,21 @@ main-scroll := ScrollView {
                                         table-tags-cell := Text { width: root.table-tags-size - 24px * Theme.ui-scale; text: row.tags; color: Theme.text(2, 1, Theme.dim); vertical-alignment: center; overflow: elide; font-size: Theme.list-font(10); }
                                         table-album-cell := Text { width: root.table-album-size - 24px * Theme.ui-scale; text: row.album; color: Theme.text(2, 1, Theme.dim); vertical-alignment: center; overflow: elide; font-size: Theme.list-font(10); }
                                     }
-                                    result-hit := TouchArea { x: root.table-state-size; width: parent.width - root.table-state-size; mouse-cursor: pointer;
-                                        property <bool> toggle-selection;
-                                        property <bool> range-selection;
-                                        // One drag-out request per press, after a small movement threshold.
-                                        property <bool> drag-sent;
-                                        moved => {
-                                            if self.pressed && !self.drag-sent && !row.missing && !self.toggle-selection && !self.range-selection && (abs(self.mouse-x - self.pressed-x) > 6px * Theme.ui-scale || abs(self.mouse-y - self.pressed-y) > 6px * Theme.ui-scale) {
-                                                self.drag-sent = true;
-                                                root.drag-out-requested(row.id);
-                                            }
-                                        }
-                                        clicked => {
+                                    result-hit := ResultRowHit {
+                                        changed seek-hover => { results-focus.report-seek-hover(index, self.seek-hover); }
+                                        x: root.table-state-size; width: parent.width - self.x; record: row;
+                                        single-click-play: root.audition-play-on-single-click;
+                                        waveform-seek: root.list-waveforms-visible && root.list-waveform-seek-enabled && !root.background-blocked;
+                                        wave-left: root.table-wave-x + 12px * Theme.ui-scale - self.x;
+                                        wave-width: root.table-wave-size - 24px * Theme.ui-scale;
+                                        drag => { root.drag-out-requested(row.id); }
+                                        context(position) => { results-focus.focus(); root.show-file-menu(row, position); }
+                                        row-click(toggle, range, play) => { results-focus.focus(); root.user-row-clicked(index, toggle, range, play); }
+                                        audition => { root.selected-row = index; root.audition-requested(index); }
+                                        seek(fraction) => {
                                             results-focus.focus();
-                                            root.user-row-clicked(index, self.toggle-selection, self.range-selection, root.audition-play-on-single-click && !row.missing && !self.toggle-selection && !self.range-selection && !self.drag-sent);
-                                        }
-                                        // Slint also emits clicked on the second release. In single-click
-                                        // mode that click already owns playback, so do not request it again.
-                                        double-clicked => { if !root.audition-play-on-single-click && !row.missing && !self.toggle-selection && !self.range-selection && !self.drag-sent { root.selected-row = index; root.audition-requested(index); } }
-                                        pointer-event(event) => {
-                                            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
-                                                self.toggle-selection = event.modifiers.control;
-                                                self.range-selection = event.modifiers.shift;
-                                                self.drag-sent = false;
-                                            }
-                                            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { results-focus.focus(); root.show-file-menu(row, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); }
+                                            root.cancel-workbench-switch();
+                                            root.list-waveform-seek-requested(row.id, fraction);
                                         }
                                     }
                                     IconSegment { x: 2px * Theme.ui-scale; y: (parent.height - self.height) / 2;
@@ -3973,12 +4070,9 @@ main-scroll := ScrollView {
                         Rectangle { height: 34px * Theme.ui-scale; background: Theme.raised;
                             if Theme.classic-v2: Rectangle { y: 0px; width: parent.width; height: 1px; background: Theme.border; accessible-role: none; }
                             HorizontalLayout { padding-left: 10px * Theme.ui-scale; padding-right: 5px * Theme.ui-scale; spacing: 5px * Theme.ui-scale;
-                                Action { text-module: 2; width: 96px * Theme.ui-scale; subtle: true; enabled: root.rows.length > 0; label: root.chinese ? "勾选已加载" : "Check loaded"; clicked => { root.check-page-requested(true); } }
-                                CheckBox { text-module: 2; width: root.chinese ? 104px * Theme.ui-scale : 142px * Theme.ui-scale; enabled: !root.background-blocked; surface: Theme.raised; text: root.chinese ? "单击播放" : "Single-click play"; checked <=> root.audition-play-on-single-click; toggled => { root.single-click-play-requested(self.checked); } }
-                                table-columns-action := Action { text-module: 2;
-                                    width: root.chinese ? 54px * Theme.ui-scale : 78px * Theme.ui-scale; subtle: true; dropdown: true; enabled: !root.background-blocked;
-                                    label: root.chinese ? "列" : "Columns";
-                                    action-label: root.chinese ? "列宽、波形与排序设置" : "Column widths, Waveforms and sorting";
+                                table-columns-action := ListOptionsButton {
+                                    chinese: root.chinese; enabled: !root.background-blocked;
+                                    show-wave: root.list-waveforms-visible; single-play: root.audition-play-on-single-click; seek-play: root.list-waveform-seek-enabled;
                                     clicked => { root.show-table-menu({x: self.absolute-position.x, y: self.absolute-position.y + self.height}); }
                                 }
                                 if root.visibility-index != 0: ScopeHint {
@@ -4600,12 +4694,6 @@ main-scroll := ScrollView {
                         if root.checked-count > 1 && root.wide-layout: StudioAction { text-module: 2; width: 64px * Theme.ui-scale; subtle: true; enabled: !root.background-blocked && root.removal-allowed; label: root.chinese ? "移除" : "Remove"; clicked => { root.library-action(11); } }
                         if root.checked-count > 1 && root.crumbs.length == 0: Rectangle { horizontal-stretch: 1; }
                         if root.checked-count <= 1: Label { text-module: 2; width: min(self.preferred-width, (root.wide-layout ? 225px : 190px) * Theme.ui-scale); text: root.result-heading; font-size: Theme.font(11); overflow: elide; Tooltip { text: @markdown("\{root.result-heading}"); } }
-                        studio-table-columns-action := StudioAction { text-module: 2;
-                            width: (root.wide-layout ? (root.chinese ? 92px : 120px) : (root.chinese ? 54px : 78px)) * Theme.ui-scale; subtle: true; dropdown: true; enabled: !root.background-blocked;
-                            label: root.wide-layout ? (root.chinese ? "列 / 排序" : "Columns / Sort") : (root.chinese ? "列" : "Columns");
-                            action-label: root.chinese ? "列宽、波形与排序设置" : "Column widths, Waveforms and sorting";
-                            clicked => { root.show-table-menu({x: self.absolute-position.x, y: self.absolute-position.y + self.height}); }
-                        }
                         // File status lives in the View menu and sorting in the table headers;
 
                         Rectangle { y: (parent.height - self.height) / 2; height: 30px * Theme.ui-scale; background: Theme.trough; border-radius: 7px * Theme.ui-scale; border-width: 1px; border-color: Theme.border;
@@ -4722,6 +4810,7 @@ main-scroll := ScrollView {
                             }
                         }
                         studio-results-focus := ResultShortcutScope { vertical-stretch: 1; min-height: 0px; focus-on-click: false; enabled: !root.background-blocked;
+                            records: root.rows; row-height: root.studio-result-row-height; viewport-y: studio-result-list.viewport-y;
                             key-pressed(event) => {
                                 if event.text == Key.DownArrow || event.text == Key.UpArrow {
                                     let step = event.text == Key.DownArrow ? 1 : -1;
@@ -4803,31 +4892,21 @@ main-scroll := ScrollView {
                                     }
                                     Tooltip { text: @markdown("\{row.name}\n\{row.file-path}"); }
 
-                                    studio-result-hit := TouchArea { x: root.table-state-size; width: parent.width - root.table-state-size; mouse-cursor: pointer;
-                                        property <bool> toggle-selection;
-                                        property <bool> range-selection;
-                                        // One drag-out request per press, after a small movement threshold.
-                                        property <bool> drag-sent;
-                                        moved => {
-                                            if self.pressed && !self.drag-sent && !row.missing && !self.toggle-selection && !self.range-selection && (abs(self.mouse-x - self.pressed-x) > 6px * Theme.ui-scale || abs(self.mouse-y - self.pressed-y) > 6px * Theme.ui-scale) {
-                                                self.drag-sent = true;
-                                                root.drag-out-requested(row.id);
-                                            }
-                                        }
-                                        clicked => {
+                                    studio-result-hit := ResultRowHit {
+                                        changed seek-hover => { studio-results-focus.report-seek-hover(index, self.seek-hover); }
+                                        x: root.table-state-size; width: parent.width - self.x; record: row;
+                                        single-click-play: root.audition-play-on-single-click;
+                                        waveform-seek: root.list-waveforms-visible && root.list-waveform-seek-enabled && !root.background-blocked;
+                                        wave-left: root.table-wave-x + 12px * Theme.ui-scale - self.x;
+                                        wave-width: root.table-wave-size - 24px * Theme.ui-scale;
+                                        drag => { root.drag-out-requested(row.id); }
+                                        context(position) => { studio-results-focus.focus(); root.show-file-menu(row, position); }
+                                        row-click(toggle, range, play) => { studio-results-focus.focus(); root.user-row-clicked(index, toggle, range, play); }
+                                        audition => { root.selected-row = index; root.audition-requested(index); }
+                                        seek(fraction) => {
                                             studio-results-focus.focus();
-                                            root.user-row-clicked(index, self.toggle-selection, self.range-selection, root.audition-play-on-single-click && !row.missing && !self.toggle-selection && !self.range-selection && !self.drag-sent);
-                                        }
-                                        // Slint also emits clicked on the second release. In single-click
-                                        // mode that click already owns playback, so do not request it again.
-                                        double-clicked => { if !root.audition-play-on-single-click && !row.missing && !self.toggle-selection && !self.range-selection && !self.drag-sent { root.selected-row = index; root.audition-requested(index); } }
-                                        pointer-event(event) => {
-                                            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
-                                                self.toggle-selection = event.modifiers.control;
-                                                self.range-selection = event.modifiers.shift;
-                                                self.drag-sent = false;
-                                            }
-                                            if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { studio-results-focus.focus(); root.show-file-menu(row, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); }
+                                            root.cancel-workbench-switch();
+                                            root.list-waveform-seek-requested(row.id, fraction);
                                         }
                                     }
                                     StudioIconSegment { x: 2px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 30px * Theme.ui-scale; height: 28px * Theme.ui-scale;
@@ -4866,6 +4945,11 @@ main-scroll := ScrollView {
                         Rectangle { height: 36px * Theme.ui-scale; background: Theme.table-footer-surface;
                             HorizontalLayout { padding-left: 10px * Theme.ui-scale; padding-right: 5px * Theme.ui-scale; spacing: 5px * Theme.ui-scale;
 
+                                studio-table-columns-action := ListOptionsButton {
+                                    chinese: root.chinese; enabled: !root.background-blocked;
+                                    show-wave: root.list-waveforms-visible; single-play: root.audition-play-on-single-click; seek-play: root.list-waveform-seek-enabled;
+                                    clicked => { root.show-table-menu({x: self.absolute-position.x, y: self.absolute-position.y + self.height}); }
+                                }
                                 if root.visibility-index != 0: ScopeHint {
                                     y: (parent.height - self.height) / 2; enabled: !root.background-blocked;
                                     label: root.visibility-index == 1 ? (root.chinese ? "仅缺失文件" : "Missing only") : (root.chinese ? "含缺失文件" : "Incl. missing");
@@ -5214,12 +5298,28 @@ main-scroll := ScrollView {
     }
     table-menu := ContextMenuArea { x: 0px; y: 0px; width: 0px; height: 0px;
         Menu {
-            MenuItem { title: root.chinese ? "显示波形列" : "Show Waveform column"; enabled: !root.background-blocked; checkable: true; checked <=> root.list-waveforms-enabled; }
-            MenuItem { title: root.chinese ? "恢复默认列宽" : "Reset column widths"; enabled: !root.background-blocked; activated => { root.reset-table-widths(); } }
+            MenuItem { title: root.chinese ? "显示波形列" : "Show Waveform column"; enabled: !root.background-blocked; checkable: true; checked <=> root.list-waveforms-enabled; icon: root.list-waveforms-enabled ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); }
+            MenuItem { title: root.chinese ? "恢复默认列宽" : "Reset column widths"; icon: @image-url("icons/menu-column-width.svg"); enabled: !root.background-blocked; activated => { root.reset-table-widths(); } }
             MenuSeparator { }
-            MenuItem { title: root.chinese ? "升序 ↑" : "Ascending ↑"; enabled: !root.background-blocked && root.sort-index != 0; activated => { root.sort-descending = false; root.filter-requested(); root.table-layout-changed(); } }
-            MenuItem { title: root.chinese ? "降序 ↓" : "Descending ↓"; enabled: !root.background-blocked && root.sort-index != 0; activated => { root.sort-descending = true; root.filter-requested(); root.table-layout-changed(); } }
-            MenuItem { title: root.chinese ? "恢复相关度排序" : "Reset to relevance sort"; enabled: !root.background-blocked; activated => { root.sort-table(0); } }
+            MenuItem { title: root.chinese ? "单击播放" : "Single-click play"; enabled: !root.background-blocked; checkable: true; checked <=> root.audition-play-on-single-click; icon: root.audition-play-on-single-click ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); activated => { root.single-click-play-requested(self.checked); } }
+            MenuItem { title: root.chinese ? "波形定位试听" : "Click Waveform to seek and play"; enabled: !root.background-blocked && root.list-waveforms-visible; checkable: true; checked <=> root.list-waveform-seek-enabled; icon: root.list-waveform-seek-enabled ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); activated => { root.table-layout-changed(); } }
+            MenuSeparator { }
+            MenuItem { title: root.chinese ? "全选" : "Select all"; icon: @image-url("icons/menu-select-all.svg"); enabled: !root.background-blocked && root.rows.length > 0; activated => { root.check-current-page(); } }
+            MenuSeparator { }
+            for descending in [false, true]: MenuItem {
+                private property <bool> current-direction: root.sort-index != 0 && root.sort-descending == descending;
+                title: descending ? (root.chinese ? "降序 ↓" : "Descending ↓") : (root.chinese ? "升序 ↑" : "Ascending ↑");
+                enabled: !root.background-blocked && root.sort-index != 0; checkable: true; checked: self.current-direction;
+                changed current-direction => { self.checked = self.current-direction; }
+                activated => {
+                    self.checked = true;
+                    if !self.current-direction {
+                        root.sort-descending = descending;
+                        root.filter-requested(); root.table-layout-changed();
+                    }
+                }
+            }
+            MenuItem { title: root.chinese ? "恢复相关度排序" : "Reset to relevance sort"; icon: @image-url("icons/menu-reset-sort.svg"); enabled: !root.background-blocked && root.sort-index != 0; activated => { root.sort-table(0); } }
         }
     }
     selection-menu := ContextMenuArea { x: 0px; y: 0px; width: 0px; height: 0px;

@@ -4400,7 +4400,7 @@ mod tests {
             + 1;
         let job = SelectionJob {
             id: file.id,
-            play: true,
+            playback: SelectionPlayback::Play,
             generation,
             barrier: 0,
             provider,
@@ -4424,7 +4424,7 @@ mod tests {
             .unwrap()
             .as_mut()
             .unwrap()
-            .play = false;
+            .playback = SelectionPlayback::Silent;
         assert!(!controller.stop_on_focus_loss(Some(true), false).unwrap());
         *controller.latest_selection.lock().unwrap() = Some(SelectionJob {
             generation: generation - 1,
@@ -4467,7 +4467,7 @@ mod tests {
             std::thread::spawn(move || {
                 controller.load_selection_audio(SelectionAudioJob {
                     file,
-                    play: true,
+                    playback: SelectionPlayback::Play,
                     remote: true,
                     generation,
                     cancel,

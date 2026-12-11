@@ -738,48 +738,240 @@ fn audition_buttons_have_distinct_transport_actions_and_submit_transform_setting
 }
 
 #[test]
-fn single_click_play_checkbox_is_visible_and_clickable_in_both_languages_and_layouts() {
-    i_slint_backend_testing::init_no_event_loop();
-    for chinese in [false, true] {
-        for (width, height) in [(1080.0, 700.0), (1440.0, 900.0)] {
+fn list_options_control_selection_and_both_audition_modes() {
+    crate::ui_scale_tests::init_software_backend();
+    for (theme, chinese) in [("default", true), ("studio", false)] {
+        for width in [1080.0, 1440.0] {
             let ui = AppWindow::new().unwrap();
-            ui.window().set_size(slint::LogicalSize::new(width, height));
+            crate::theme::apply_theme(&ui, theme);
+            ui.window().set_size(slint::LogicalSize::new(width, 800.0));
             ui.set_chinese(chinese);
-            assert!(!ui.get_audition_play_on_single_click());
+            ui.set_rows(ModelRc::new(VecModel::from(vec![AudioRow::default()])));
+            ui.set_menu_has_page_rows(true);
             let changes = Rc::new(RefCell::new(Vec::new()));
             let observed = changes.clone();
-            ui.on_single_click_play_requested(move |enabled| {
-                observed.borrow_mut().push(enabled);
-            });
+            ui.on_single_click_play_requested(move |enabled| observed.borrow_mut().push(enabled));
+            let selected = Rc::new(std::cell::Cell::new(false));
+            let observed = selected.clone();
+            ui.on_check_page_requested(move |all| observed.set(all));
             ui.show().unwrap();
-            let label = if chinese {
-                "单击播放"
-            } else {
-                "Single-click play"
-            };
-            let checkbox = ElementHandle::find_by_accessible_label(&ui, label)
-                .next()
-                .unwrap_or_else(|| panic!("Missing checkbox: {label}"));
-            let origin = checkbox.absolute_position();
-            let size = checkbox.size();
-            assert!(size.width > 0.0 && size.height > 0.0, "{label} is hidden");
-            assert!(
-                origin.x >= 0.0 && origin.x + size.width <= width,
-                "{label} is horizontally clipped at {width}x{height}"
+            for expected in [true, false] {
+                choose_list_option(
+                    &ui,
+                    if chinese {
+                        "单击播放"
+                    } else {
+                        "Single-click play"
+                    },
+                );
+                assert_eq!(ui.get_audition_play_on_single_click(), expected);
+                assert_eq!(changes.borrow().last(), Some(&expected));
+                choose_list_option(
+                    &ui,
+                    if chinese {
+                        "波形定位试听"
+                    } else {
+                        "Click Waveform to seek and play"
+                    },
+                );
+                assert_eq!(ui.get_list_waveform_seek_enabled(), !expected);
+            }
+            choose_list_option(&ui, if chinese { "全选" } else { "Select all" });
+            assert!(selected.get());
+            ui.set_sort_index(2);
+            for (descending, label) in [
+                (
+                    true,
+                    if chinese {
+                        "降序 ↓"
+                    } else {
+                        "Descending ↓"
+                    },
+                ),
+                (
+                    false,
+                    if chinese {
+                        "升序 ↑"
+                    } else {
+                        "Ascending ↑"
+                    },
+                ),
+            ] {
+                choose_list_option(&ui, label);
+                assert_eq!(ui.get_sort_descending(), descending);
+                assert_eq!(ui.get_sort_index(), 2);
+            }
+            choose_list_option(
+                &ui,
+                if chinese {
+                    "恢复相关度排序"
+                } else {
+                    "Reset to relevance sort"
+                },
             );
-            assert!(
-                origin.y >= 0.0 && origin.y + size.height <= height,
-                "{label} is vertically clipped at {width}x{height}"
-            );
-            click_label(&ui, label);
-            assert!(ui.get_audition_play_on_single_click());
-            assert_eq!(&*changes.borrow(), &[true]);
-            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
-            click_label(&ui, label);
-            assert!(!ui.get_audition_play_on_single_click());
-            assert_eq!(&*changes.borrow(), &[true, false]);
+            assert_eq!(ui.get_sort_index(), 0);
+            if width == 1440.0 {
+                open_list_options(&ui);
+                crate::ui_scale_tests::save_snapshot(&ui, &format!("list-options-{theme}.png"));
+            }
             ui.hide().unwrap();
         }
+    }
+}
+
+fn open_list_options(ui: &AppWindow) -> slint::LogicalPosition {
+    let id = if ui.global::<crate::Theme>().get_modern_style() {
+        "AppWindow::studio-table-columns-action"
+    } else {
+        "AppWindow::table-columns-action"
+    };
+    let button = ElementHandle::find_by_element_id(ui, id)
+        .next()
+        .expect("List options button");
+    let pos = button.absolute_position();
+    let size = button.size();
+    click_at(
+        ui,
+        slint::LogicalPosition::new(pos.x + size.width * 0.5, pos.y + size.height * 0.5),
+    );
+    slint::LogicalPosition::new(pos.x, pos.y + size.height)
+}
+
+// The test backend draws the popup inside the window and reports its entries'
+// positions relative to the popup. Account for the footer popup shifting upward.
+pub(crate) fn choose_list_option(ui: &AppWindow, label: &str) {
+    let anchor = open_list_options(ui);
+    let frame = ElementHandle::find_by_element_type_name(ui, "MenuFrame")
+        .next()
+        .expect("open list options");
+    let window = ui.window().size().to_logical(ui.window().scale_factor());
+    let x = anchor.x.min(window.width - frame.size().width).max(0.0);
+    let y = anchor.y.min(window.height - frame.size().height).max(0.0);
+    let label = label.to_owned();
+    let item = frame
+        .query_descendants()
+        .match_predicate(move |el| el.accessible_label().as_deref() == Some(label.as_str()))
+        .find_first()
+        .expect("list menu entry");
+    let pos = item.absolute_position();
+    let size = item.size();
+    click_at(
+        ui,
+        slint::LogicalPosition::new(x + pos.x + size.width / 2.0, y + pos.y + size.height / 2.0),
+    );
+}
+
+#[test]
+fn list_waveform_seek_uses_pointed_row_and_preserves_regular_clicks() {
+    crate::ui_scale_tests::init_software_backend();
+    let peaks = (0..128)
+        .flat_map(|i| {
+            let amplitude = 1800 + (i * 3119 % 23000) as i16;
+            [-amplitude, amplitude]
+        })
+        .collect();
+    let waveform = audiolib_core::ListWaveform::new(512, peaks).unwrap();
+    let wave = slint::Image::from_rgba8(
+        crate::list_waveforms::render_list_waveform(&waveform, 1.0).unwrap(),
+    );
+    for (theme, cell_id) in [
+        ("default", "AppWindow::table-wave-cell"),
+        ("studio", "AppWindow::studio-table-wave-cell"),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        crate::theme::apply_theme(&ui, theme);
+        ui.window().set_size(slint::LogicalSize::new(1600.0, 900.0));
+        let model = Rc::new(VecModel::from(vec![
+            AudioRow {
+                id: "41".into(),
+                name: "Garden footsteps.wav".into(),
+                wave: wave.clone(),
+                wave_state: 1,
+                ..Default::default()
+            },
+            AudioRow {
+                id: "42".into(),
+                name: "Forest wind.wav".into(),
+                wave: wave.clone(),
+                wave_state: 1,
+                ..Default::default()
+            },
+        ]));
+        ui.set_rows(model.clone().into());
+        ui.set_selected_row(0);
+        let seeks = Rc::new(RefCell::new(Vec::new()));
+        let observed = seeks.clone();
+        ui.on_list_waveform_seek_requested(move |id, fraction| {
+            observed.borrow_mut().push((id.to_string(), fraction))
+        });
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let observed = clicks.clone();
+        ui.on_row_clicked(move |index, _, _, play| observed.borrow_mut().push((index, play)));
+        ui.show().unwrap();
+        let cell = ElementHandle::find_by_element_id(&ui, cell_id)
+            .nth(1)
+            .unwrap();
+        let origin = cell.absolute_position();
+        let size = cell.size();
+        let point = |fraction: f32| {
+            slint::LogicalPosition::new(
+                origin.x + fraction * size.width,
+                origin.y + size.height * 0.5,
+            )
+        };
+        // The hotspot is still in the first row, but the cursor tail covers the
+        // second thumbnail. Compare those pixels with the same row hovered at
+        // another x so a row highlight cannot be mistaken for the cursor.
+        let edge = slint::LogicalPosition::new(point(0.5).x.round(), origin.y.ceil() - 2.0);
+        let move_pointer = |position| {
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        };
+        move_pointer(slint::LogicalPosition::new(point(0.2).x, edge.y));
+        let before = ui.window().take_snapshot().unwrap();
+        move_pointer(edge);
+        let after = ui.window().take_snapshot().unwrap();
+        let stride = after.width() as usize;
+        let tail_pixels = (origin.y.ceil() as usize..edge.y as usize + 16)
+            .flat_map(|y| (edge.x as usize..edge.x as usize + 12).map(move |x| y * stride + x))
+            .filter(|&i| before.as_slice()[i] != after.as_slice()[i])
+            .count();
+        assert!(tail_pixels > 15, "{theme}: cursor tail is obscured");
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("list-waveform-edge-{theme}.png"));
+        for (mode, fraction) in [(false, 0.25), (true, 0.75)] {
+            ui.set_audition_play_on_single_click(mode);
+            ui.window().dispatch_event(WindowEvent::PointerMoved {
+                position: point(fraction),
+            });
+            let highlight = ElementHandle::find_by_element_id(&ui, "ResultRowHit::seek-highlight")
+                .next()
+                .expect("visible hover progress");
+            assert!((highlight.size().width / size.width - fraction).abs() < 0.02);
+            if mode {
+                crate::ui_scale_tests::save_snapshot(
+                    &ui,
+                    &format!("list-waveform-seek-{theme}.png"),
+                );
+            }
+            click_at(&ui, point(fraction));
+            let requests = seeks.borrow();
+            let (id, actual) = requests.last().unwrap();
+            assert_eq!(id, "42");
+            assert!((actual - fraction).abs() < 0.01);
+            assert!(clicks.borrow().is_empty());
+        }
+        ui.set_list_waveform_seek_enabled(false);
+        click_at(&ui, point(0.5));
+        assert_eq!(clicks.borrow().last(), Some(&(1, true)));
+        ui.set_list_waveform_seek_enabled(true);
+        let mut missing = model.row_data(1).unwrap();
+        missing.missing = true;
+        model.set_row_data(1, missing);
+        click_at(&ui, point(0.5));
+        assert_eq!(clicks.borrow().last(), Some(&(1, false)));
+        assert_eq!(seeks.borrow().len(), 2);
+        ui.hide().unwrap();
     }
 }
 
