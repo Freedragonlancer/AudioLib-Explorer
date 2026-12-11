@@ -200,6 +200,7 @@ fn table_preferences(ui: &AppWindow) -> AudioTablePreferences {
         format_width: ui.get_table_format_width(),
         channels_width: ui.get_table_channels_width(),
         tags_width: ui.get_table_tags_width(),
+        waveform_seek_enabled: ui.get_list_waveform_seek_enabled(),
         order_by: table_sort_order(ui.get_sort_index()),
         descending: ui.get_sort_descending(),
         pagination_enabled: ui.get_pagination_enabled(),
@@ -540,10 +541,23 @@ struct SearchPublication {
     viewport_anchor: Option<(i64, f32)>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SelectionPlayback {
+    Silent,
+    Play,
+    FromFraction(f64),
+}
+
+impl From<bool> for SelectionPlayback {
+    fn from(play: bool) -> Self {
+        if play { Self::Play } else { Self::Silent }
+    }
+}
+
 #[derive(Clone)]
 struct SelectionJob {
     id: i64,
-    play: bool,
+    playback: SelectionPlayback,
     generation: u64,
     barrier: u64,
     provider: Arc<SqliteProvider>,
@@ -551,7 +565,7 @@ struct SelectionJob {
 
 struct SelectionAudioJob {
     file: AudioFile,
-    play: bool,
+    playback: SelectionPlayback,
     remote: bool,
     generation: u64,
     cancel: Arc<AtomicBool>,
@@ -1120,6 +1134,8 @@ pub struct Controller {
     /// cancellation may leave the previous record in the engine, so Play reloads
     /// the selection until a current Load succeeds.
     audio_reload: Mutex<Option<i64>>,
+    // Row ID and both generations of the last confirmed result Load. Only that source can seek in place.
+    confirmed_row_audio: Mutex<Option<(i64, u64, u64)>>,
     /// Server-mode in-memory stream of the selected record, registered as its playback
     /// source.
     remote_stream: Mutex<Option<remote_mode::RemotePlayback>>,
@@ -1284,6 +1300,7 @@ impl Controller {
         ui.set_table_format_width(table.format_width);
         ui.set_table_channels_width(table.channels_width);
         ui.set_table_tags_width(table.tags_width);
+        ui.set_list_waveform_seek_enabled(table.waveform_seek_enabled);
         ui.set_sort_index(sort_index(table.order_by));
         ui.set_sort_descending(table.descending);
         ui.set_pagination_enabled(table.pagination_enabled);
@@ -1452,6 +1469,7 @@ impl Controller {
             remote_audio_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             remote_audition_status_epoch: Arc::new(AtomicU64::new(0)),
             audio_reload: Mutex::new(None),
+            confirmed_row_audio: Mutex::new(None),
             remote_stream: Mutex::new(None),
             remote_retained_stream: Mutex::new(None),
             poll_signal: Mutex::new(0),
@@ -1811,6 +1829,31 @@ impl Controller {
         ui.on_select_requested(move |index| c.select_row(index, false, false, false));
         let c = self.clone();
         ui.on_audition_requested(move |index| c.select(index, true));
+        let c = self.clone();
+        ui.on_list_waveform_seek_requested(move |id, fraction| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            if !c.available()
+                || !ui.get_list_waveform_seek_enabled()
+                || ui.get_background_blocked()
+                || !fraction.is_finite()
+            {
+                return;
+            }
+            if let Ok(id) = id.parse::<i64>()
+                && let Some(index) = c.result_row_index(id)
+            {
+                c.wave_follow_paused.store(false, Ordering::Release);
+                if ui.get_wave_selection_active() {
+                    c.clear_wave_selection();
+                }
+                c.select_row_with_playback(
+                    index as i32,
+                    false,
+                    false,
+                    SelectionPlayback::FromFraction(f64::from(fraction.clamp(0.0, 1.0))),
+                );
+            }
+        });
         let c = self.clone();
         ui.on_selection_step_requested(move |delta| {
             if let Some(ui) = c.ui.upgrade() {
@@ -2202,6 +2245,16 @@ impl Controller {
     }
 
     fn select_row(self: &Arc<Self>, index: i32, toggle: bool, range: bool, play: bool) {
+        self.select_row_with_playback(index, toggle, range, (play && !toggle && !range).into());
+    }
+
+    fn select_row_with_playback(
+        self: &Arc<Self>,
+        index: i32,
+        toggle: bool,
+        range: bool,
+        playback: SelectionPlayback,
+    ) {
         if !self.available() {
             return;
         }
@@ -2219,7 +2272,7 @@ impl Controller {
         if let Some(id) = id {
             ui.set_preserve_result_scroll(false);
             ui.set_selected_row(index);
-            self.select_id(id, play && !toggle && !range);
+            self.select_id_guarded(id, playback, None);
         }
     }
 
@@ -5790,11 +5843,16 @@ impl Controller {
 
     // Resolve by immutable library ID so a search refresh cannot retarget a menu action.
     fn select_id(self: &Arc<Self>, id: i64, play: bool) {
-        self.select_id_guarded(id, play, None);
+        self.select_id_guarded(id, play.into(), None);
     }
 
     /// Admit a deferred IPC audition only while its original selection remains current.
-    fn select_id_guarded(self: &Arc<Self>, id: i64, play: bool, expected_generation: Option<u64>) {
+    fn select_id_guarded(
+        self: &Arc<Self>,
+        id: i64,
+        playback: SelectionPlayback,
+        expected_generation: Option<u64>,
+    ) {
         if !self.available()
             || expected_generation.is_some_and(|expected| {
                 self.selection_generation.load(Ordering::Acquire) != expected
@@ -5818,6 +5876,20 @@ impl Controller {
         {
             return;
         }
+        if matches!(playback, SelectionPlayback::FromFraction(_)) {
+            let status = self.audio.status();
+            let current = self.selection_generation.load(Ordering::Acquire);
+            if *self.confirmed_row_audio.lock().unwrap() == Some((id, current, status.generation))
+                && remembered.is_none()
+                && self.audio_reload.lock().unwrap().is_none()
+                && status.playback_range.is_none()
+            {
+                if let Err(error) = self.enqueue_selection_play_locked(playback, &status) {
+                    self.status(error.to_string());
+                }
+                return;
+            }
+        }
         // Explicit selection may reveal its row; range publication only reindexes it.
         ui.set_preserve_result_scroll(false);
         let generation = self.selection_generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -5829,7 +5901,7 @@ impl Controller {
             .store(true, Ordering::Release);
         let job = SelectionJob {
             id,
-            play,
+            playback,
             generation,
             barrier,
             provider: self.provider(),
@@ -5909,7 +5981,7 @@ impl Controller {
     fn load_selection(self: &Arc<Self>, job: SelectionJob) {
         let SelectionJob {
             id,
-            play,
+            playback,
             generation,
             barrier,
             provider,
@@ -6000,7 +6072,7 @@ impl Controller {
                     }
                     .into(),
                 );
-                if play {
+                if playback != SelectionPlayback::Silent {
                     ui.set_status(
                         if c2.chinese.load(Ordering::Acquire) {
                             "缺失记录无法试听"
@@ -6027,7 +6099,7 @@ impl Controller {
             .store(true, Ordering::Release);
             *c2.selection_audio_job.lock().unwrap() = Some(SelectionAudioJob {
                 file: displayed,
-                play,
+                playback,
                 remote,
                 generation,
                 cancel: download_cancel,
@@ -6045,13 +6117,13 @@ impl Controller {
         let _prepare = self.remote_audio_prepare.lock().unwrap();
         let SelectionAudioJob {
             file: displayed,
-            play,
+            playback,
             remote,
             generation,
             cancel: download_cancel,
         } = job;
         let loading = self.clone();
-        if remote && !play {
+        if remote && playback == SelectionPlayback::Silent {
             // Arrowing through rows: only a selection that rests opens a server
             // request (and an engine Load); passed-over rows cost nothing.
             let settle = Instant::now() + remote_mode::SELECTION_SETTLE;
@@ -6111,7 +6183,7 @@ impl Controller {
                 |_| true,
             )
         }) {
-            Ok(_) => {
+            Ok(status) => {
                 // Hold the remembered-request lock through dispatch: recovery cannot
                 // observe a consumed Play before it has actually entered the queue.
                 let mut remembered = loading.latest_selection.lock().unwrap();
@@ -6122,6 +6194,8 @@ impl Controller {
                     return;
                 }
                 loading.clear_audio_reload(displayed.id);
+                *loading.confirmed_row_audio.lock().unwrap() =
+                    Some((displayed.id, generation, status.generation));
                 if remembered
                     .as_ref()
                     .is_some_and(|job| job.generation == generation)
@@ -6131,9 +6205,8 @@ impl Controller {
                 // Keep the actual Play acknowledgment after consuming the selection:
                 // focus loss can cancel a queued Play while the engine is still Ready,
                 // and source recovery must not replay that already-dispatched Play.
-                if play
-                    && !download_cancel.load(Ordering::Acquire)
-                    && let Err(error) = loading.enqueue_selection_play_locked()
+                if !download_cancel.load(Ordering::Acquire)
+                    && let Err(error) = loading.enqueue_selection_play_locked(playback, &status)
                 {
                     loading.status(error.to_string());
                 }
@@ -6183,10 +6256,24 @@ impl Controller {
     }
 
     /// Dispatch under `latest_selection`; source recovery still sees a consumed job.
-    fn enqueue_selection_play_locked(&self) -> audiolib_core::Result<()> {
+    fn enqueue_selection_play_locked(
+        &self,
+        playback: SelectionPlayback,
+        status: &audiolib_audio::PlaybackStatus,
+    ) -> audiolib_core::Result<()> {
+        let command = match playback {
+            SelectionPlayback::Silent => return Ok(()),
+            SelectionPlayback::Play => AudioCommand::Play,
+            SelectionPlayback::FromFraction(fraction) => {
+                // The right edge is the last playable frame, including after EOF.
+                let last_frame =
+                    (status.duration - 1.0 / f64::from(status.sample_rate.max(1))).max(0.0);
+                AudioCommand::SeekAndPlay((fraction * status.duration).min(last_frame))
+            }
+        };
         self.prune_pending_selection_plays();
         self.list_waveforms.note_audition_start();
-        let completion = self.audio.enqueue_with_ack(AudioCommand::Play)?;
+        let completion = self.audio.enqueue_with_ack(command)?;
         self.pending_selection_plays
             .lock()
             .unwrap()
@@ -7930,9 +8017,9 @@ impl Controller {
         let generation = self.selection_generation.load(Ordering::Acquire);
         let queued_play = self.prune_pending_selection_plays();
         let pending_play = queued_play
-            || remembered
-                .as_ref()
-                .is_some_and(|job| job.play && job.generation == generation);
+            || remembered.as_ref().is_some_and(|job| {
+                job.playback != SelectionPlayback::Silent && job.generation == generation
+            });
         if !should_stop_on_focus_loss(
             was_foreground,
             foreground,
@@ -8569,7 +8656,7 @@ impl Controller {
                     // The engine still holds an earlier record: load the selection first.
                     let c = self.clone();
                     post(self.ui.clone(), move |_| {
-                        c.select_id_guarded(id, true, Some(generation));
+                        c.select_id_guarded(id, SelectionPlayback::Play, Some(generation));
                     });
                     return audiolib_core::success(serde_json::json!(self.audio.status()));
                 }

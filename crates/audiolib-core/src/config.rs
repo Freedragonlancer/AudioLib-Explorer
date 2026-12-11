@@ -280,6 +280,8 @@ pub struct AudioTablePreferences {
     /// Tags column width, at least 80 logical pixels.
     #[serde(deserialize_with = "deserialize_tags_width")]
     pub tags_width: f32,
+    /// Clicking the result Waveform auditions from the pointer's relative position.
+    pub waveform_seek_enabled: bool,
     /// Search ordering; this includes the existing Modified ordering.
     pub order_by: SortOrder,
     /// Reverse the selected ordering when true.
@@ -301,6 +303,7 @@ impl Default for AudioTablePreferences {
             format_width: 100.0,
             channels_width: 64.0,
             tags_width: 160.0,
+            waveform_seek_enabled: true,
             order_by: SortOrder::Relevance,
             descending: false,
             pagination_enabled: false,
@@ -328,6 +331,7 @@ impl AudioTablePreferences {
                 defaults.channels_width,
             ),
             tags_width: normalize_table_width(self.tags_width, 80.0, defaults.tags_width),
+            waveform_seek_enabled: self.waveform_seek_enabled,
             order_by: self.order_by,
             descending: self.descending,
             pagination_enabled: self.pagination_enabled,
@@ -1639,6 +1643,7 @@ mod tests {
             format_width: 115.5,
             channels_width: 72.0,
             tags_width: 245.0,
+            waveform_seek_enabled: false,
             order_by: SortOrder::Modified,
             descending: true,
             pagination_enabled: true,
