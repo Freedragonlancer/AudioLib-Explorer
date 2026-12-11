@@ -176,11 +176,16 @@ FAKE_GIT
 cat > "$test_root/bin/pwsh" <<'FAKE_PWSH'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "${4##*/}" = verify-release-amd64-cleanup.ps1 ]; then
+  exec "$AUDIOLIB_RELEASE_CREATE_REAL_PWSH" "$@"
+fi
 [ "$#" = 7 ] && [ "$1" = -NoLogo ] && [ "$2" = -NoProfile ] && [ "$3" = -File ] && [ "$5" = -Tag ] && [ "$7" = -ListExpectedAssets ] || exit 97
 [ "${AUDIOLIB_RESUME_EXPECTED_FAIL:-0}" = 0 ] || exit 13
 cat "$AUDIOLIB_RELEASE_CREATE_STATE/expected"
 FAKE_PWSH
 chmod +x "$test_root/bin/gh" "$test_root/bin/git" "$test_root/bin/pwsh"
+AUDIOLIB_RELEASE_CREATE_REAL_PWSH=$(command -v pwsh) || { echo 'PowerShell 7 is needed for the AMD64 cleanup receipt test' >&2; exit 1; }
+export AUDIOLIB_RELEASE_CREATE_REAL_PWSH
 export PATH="$test_root/bin:$PATH"
 export AUDIOLIB_RELEASE_CREATE_CAPTURE="$test_root/gh.argv"
 export AUDIOLIB_RELEASE_CREATE_STATE="$test_root/state"
@@ -294,6 +299,7 @@ reject 'unknown option: --latest' "v$v" --latest
 reject 'does not match Cargo.toml' v0.0.1 --draft
 reject 'must be vX.Y.Z' 0.1.0 --draft
 reject 'usage:'
+reject 'requires --amd64-cleanup-receipt' "v$v" -- "AudioLibServer-v$v-docker-linux-amd64.tar.gz#Docker AMD64"
 
 export AUDIOLIB_RELEASE_CREATE_EXIT=23
 if "$here/release-create.sh" "v$v" --draft; then fail "gh failure was hidden"; else status=$?; fi
@@ -302,6 +308,7 @@ export AUDIOLIB_RELEASE_CREATE_EXIT=0
 
 state=$AUDIOLIB_RELEASE_CREATE_STATE
 payload="$test_root/accepted payload"
+cleanup_receipt="$test_root/AMD64 cache cleanup.json"
 mkdir "$payload"
 hash_file() {
   local hash
@@ -324,6 +331,8 @@ reset_draft() {
     printf '%s\n%s\n' "$archive" "$archive.sha256" >> "$state/expected"
     all_assets+=("$payload/$archive" "$payload/$archive.sha256")
   done
+  printf '{"schema_version":1,"status":"passed","tag":"%s","commit":"1111111111111111111111111111111111111111","archive_sha256":"%s","cleanup_stage_status":"passed","cache_budget_gib":8,"cache_remaining_bytes":12,"budget_met":true}\n' \
+    "$tag" "$(hash_file "$payload/AudioLibServer-$tag-linux-x64.tar.gz")" > "$cleanup_receipt"
 }
 seed_remote() {
   local count=$1 index name hash bytes
@@ -372,14 +381,14 @@ before=$(mutation_count); resume_command >/dev/null
 
 for suffix in '' '-beta.3' '-rc.2'; do
   reset_draft "$suffix"; seed_remote 14
-  resume_command --publish >/dev/null
+  resume_command --publish --amd64-cleanup-receipt "$cleanup_receipt" >/dev/null
   [ "$(mutation_count)" = 1 ] && [ "$(cat "$state/draft")" = false ] || fail 'explicit publish did not finalize once'
   assert_mutation 0 edit
   if [ -n "$suffix" ]; then [ "${mutation[4]}" = --latest=false ] || fail 'prerelease became Latest'; else [ "${mutation[4]}" = --latest=true ] || fail 'stable release lost Latest'; fi
 done
 
 reset_draft; seed_remote 12
-out=$(resume_command --publish --dry-run)
+out=$(resume_command --publish --amd64-cleanup-receipt "$cleanup_receipt" --dry-run)
 [[ $out == *'gh release upload'* && $out == *'gh release edit'* && $out == *'no mutations performed'* ]] || fail 'resume preview incomplete'
 [ "$(mutation_count)" = 0 ] || fail 'resume preview mutated draft'
 
@@ -430,13 +439,13 @@ assert_mutation 1 upload; [ "${mutation[4]}" = "${all_assets[13]}" ] || fail 're
 
 # A concurrent metadata change prevents final publication after the upload.
 reset_draft; seed_remote 12; export AUDIOLIB_RESUME_NOTES_RACE=1
-if resume_command --publish >/dev/null 2>&1; then fail 'concurrent notes change published'; fi
+if resume_command --publish --amd64-cleanup-receipt "$cleanup_receipt" >/dev/null 2>&1; then fail 'concurrent notes change published'; fi
 [ "$(mutation_count)" = 2 ] && [ "$(cat "$state/draft")" = true ] || fail 'changed notes reached publication'
 unset AUDIOLIB_RESUME_NOTES_RACE
 reset_draft; seed_remote 14
 original_notes=$(cat "$notes")
 export AUDIOLIB_RESUME_NOTES_FILE_RACE=1 AUDIOLIB_RESUME_NOTES_PATH="$notes"
-if resume_command --publish >/dev/null 2>&1; then fail 'concurrent matching local/remote notes change published'; fi
+if resume_command --publish --amd64-cleanup-receipt "$cleanup_receipt" >/dev/null 2>&1; then fail 'concurrent matching local/remote notes change published'; fi
 [ "$(mutation_count)" = 0 ] && [ "$(cat "$state/draft")" = true ] || fail 'changed reviewed notes reached publication'
 unset AUDIOLIB_RESUME_NOTES_FILE_RACE AUDIOLIB_RESUME_NOTES_PATH
 printf '%s\n' "$original_notes" > "$notes"
@@ -463,7 +472,7 @@ reject_draft 'complete expected local asset set' "$here/release-create.sh" "$tag
 stage_command -- "${all_assets[@]}" >/dev/null
 [ "$(mutation_count)" = 14 ] && [ "$(wc -l < "$state/assets" | tr -d '[:space:]')" = 14 ] && [ "$(cat "$state/draft")" = true ] || fail 'complete staged set did not remain a draft'
 assert_mutation 4 upload; [ "${mutation[4]}" = "${all_assets[4]}" ] || fail 'staging complete set retransmitted an earlier batch'
-resume_command --publish >/dev/null
+resume_command --publish --amd64-cleanup-receipt "$cleanup_receipt" >/dev/null
 [ "$(mutation_count)" = 15 ] && [ "$(cat "$state/draft")" = false ] || fail 'finalization of a complete draft did more than publish once'
 assert_mutation 14 edit; [ "${mutation[4]}" = --latest=true ] || fail 'staged stable release lost Latest'
 
@@ -589,6 +598,25 @@ assert_upload_timing() {
   fi
 }
 
+assert_post_window() {
+  local log=$1 phase=$2 expected_status=$3 line stamp started finished
+  line=$(grep '^RELEASE_UPLOAD_TIMING ' "$log")
+  if [ "$expected_status" = null ]; then
+    [[ $line == *"\"${phase}_started_utc\":null"* &&
+       $line == *"\"${phase}_finished_utc\":null"* &&
+       $line == *"\"${phase}_exit_code\":null"* ]] || fail "unexpected $phase window without a POST"
+    return
+  fi
+  stamp='([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{9})?Z)'
+  local start_pattern="\"${phase}_started_utc\":\"$stamp\"" finish_pattern="\"${phase}_finished_utc\":\"$stamp\""
+  [[ $line =~ $start_pattern ]] || fail "missing UTC start for $phase"
+  started=${BASH_REMATCH[1]}
+  [[ $line =~ $finish_pattern ]] || fail "missing UTC finish for $phase"
+  finished=${BASH_REMATCH[1]}
+  [[ $started < $finished || $started = "$finished" ]] || fail "reversed UTC window for $phase"
+  [[ $line == *"\"${phase}_exit_code\":$expected_status,"* ]] || fail "wrong exit code for $phase"
+}
+
 reject '--timings requires --stage-independent' "v$v" --resume-draft --timings
 reject 'requires an integer number of milliseconds' "v$v" --resume-draft --stage-independent --draft-id 12345 --timings --intake-read-hash-ms -1
 reject '--intake-read-hash-ms requires --timings' "v$v" --resume-draft --stage-independent --draft-id 12345 --intake-read-hash-ms 14
@@ -646,6 +674,10 @@ assert_independent_upload 2 "$amd64.sha256"
 assert_independent_upload 3 "$arm64.sha256"
 assert_upload_timing "$test_root/amd64.log" "$amd_name" 2 1 0 0
 assert_upload_timing "$test_root/arm64.log" "$arm_name" 2 0 0 0
+assert_post_window "$test_root/amd64.log" post_archive 43
+assert_post_window "$test_root/amd64.log" post_checksum 0
+assert_post_window "$test_root/arm64.log" post_archive 0
+assert_post_window "$test_root/arm64.log" post_checksum 0
 
 # The archive POST reports an error after GitHub stores it. The later checksum
 # POST fails before storage. The existing ARM64 pair and AMD64 archive survive.
@@ -659,12 +691,16 @@ AUDIOLIB_INDEPENDENT_FAIL_AFTER="$amd_name" AUDIOLIB_INDEPENDENT_FAIL_BEFORE="$a
 assert_independent_upload 2 "$amd64"
 assert_independent_upload 3 "$amd64.sha256"
 assert_upload_timing "$test_root/interrupted.log" "$amd_name" 2 2 41 0 "$amd_name.sha256"
+assert_post_window "$test_root/interrupted.log" post_archive 43
+assert_post_window "$test_root/interrupted.log" post_checksum 41
 trace_pair_hashes assert_pair_status 1 --accepted-sha256 "$amd_accepted" -- "$amd64" "$amd64.sha256"
 assert_sidecar_hash_only
 cp "$state/assets" "$state/before-retry"
 reject_draft 'complete verified draft' publish_staged_command -- "${all_assets[@]}"
 independent_command --timings --intake-read-hash-ms 123 -- "$amd64" "$amd64.sha256" > "$test_root/retry.log"
 assert_upload_timing "$test_root/retry.log" "$amd_name" 1 0 0 123
+assert_post_window "$test_root/retry.log" post_archive null
+assert_post_window "$test_root/retry.log" post_checksum 0
 grep -q '"post_archive_ms":0,' "$test_root/retry.log" || fail 'timing charged an archive upload on checksum-only retry'
 [ "$(mutation_count)" = 5 ] && [ "$(cat "$state/draft")" = true ] || fail 'independent retry retransmitted or published'
 assert_independent_upload 4 "$amd64.sha256"
@@ -673,6 +709,8 @@ while IFS= read -r row; do
 done < "$state/before-retry"
 independent_command --timings -- "$amd64" "$amd64.sha256" > "$test_root/complete.log"
 assert_upload_timing "$test_root/complete.log" "$amd_name" 0 0 0 0
+assert_post_window "$test_root/complete.log" post_archive null
+assert_post_window "$test_root/complete.log" post_checksum null
 grep -q '"post_ms":0,' "$test_root/complete.log" || fail 'timing charged a POST for verified existing assets'
 [ "$(mutation_count)" = 5 ] || fail 'complete independent pair was retransmitted'
 trace_pair_hashes assert_pair_status 0 --accepted-sha256 "$amd_accepted" -- "$amd64" "$amd64.sha256"
@@ -710,12 +748,24 @@ for suffix in '' '-rc.2'; do
     awk 'BEGIN { FS=OFS="\t" } NR == 1 { $4="starter"; $5=0; $6="" } { print }' "$state/all-uploaded" > "$state/assets"
     reject_draft 'Remote asset is incomplete' publish_staged_command -- "${all_assets[@]}"
     mv "$state/all-uploaded" "$state/assets"
+    reject_draft 'requires --amd64-cleanup-receipt' publish_staged_command -- "${all_assets[@]}"
+    for change in 's/"cleanup_stage_status":"passed"/"cleanup_stage_status":"failed"/' \
+                  's/"budget_met":true/"budget_met":"true"/' \
+                  's/"cache_remaining_bytes":12/"cache_remaining_bytes":8589934593/' \
+                  's/"commit":"1/"commit":"2/' \
+                  's/"archive_sha256":"[0-9a-f]*"/"archive_sha256":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"/'; do
+      sed "$change" "$cleanup_receipt" > "$test_root/invalid-cleanup.json"
+      reject_draft 'AMD64 cache cleanup verification failed' publish_staged_command \
+        --amd64-cleanup-receipt "$test_root/invalid-cleanup.json" -- "${all_assets[@]}"
+    done
+    sed 's/"cleanup_stage_status":"passed"/"cleanup_stage_status":"reused"/' "$cleanup_receipt" > "$test_root/reused-cleanup.json"
+    publish_staged_command --amd64-cleanup-receipt "$test_root/reused-cleanup.json" --dry-run -- "${all_assets[@]}" >/dev/null
   fi
-  out=$(publish_staged_command --dry-run -- "${all_assets[@]}")
+  out=$(publish_staged_command --amd64-cleanup-receipt "$cleanup_receipt" --dry-run -- "${all_assets[@]}")
   [[ $out == *'gh api --hostname github.com --method PATCH'* && $out != *' --method POST '* && $out == *'no mutations performed'* ]] ||
     fail 'staged publication preview did not verify without uploading'
   [ "$(mutation_count)" = 0 ] || fail 'staged publication preview mutated the draft'
-  publish_staged_command -- "${all_assets[@]}" >/dev/null
+  publish_staged_command --amd64-cleanup-receipt "$cleanup_receipt" -- "${all_assets[@]}" >/dev/null
   [ "$(cat "$state/draft")" = false ] && [ "$(mutation_count)" = 1 ] &&
     [ -f "$state/published-snapshot" ] || fail 'finalization did not publish and reverify the existing draft exactly once'
   read_mutation 0

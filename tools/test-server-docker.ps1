@@ -13,6 +13,7 @@ $null = New-Item -ItemType Directory -Path $root -Force
 $Tag = 'v0.8.4'; $fullVersion = '0.8.4'; $passed = 0
 . (Join-Path $PSScriptRoot 'dependency-licenses.ps1')
 . (Join-Path $PSScriptRoot 'server-package-layout.ps1')
+. (Join-Path $PSScriptRoot 'server-docker-cleanup-space.ps1')
 $publicFiles = @(Get-ServerPublicDocuments)
 $target = 'x86_64-unknown-linux-gnu'
 $fixtureSource = Join-Path $root 'license-source'
@@ -278,6 +279,10 @@ function Invoke-FakePackagingDocker {
             if (!$packFake.imagePresent) { $global:LASTEXITCODE = 1; return }
             return ('"{0}"|"linux"|"amd64"|"10001:10001"|"{1}"|"{2}"|["/opt/audiolibserver/audiolib-server"]|disabled' -f $packImageId,$fullVersion,$packCommit)
         }
+        'context inspect' {
+            if ($args.Count -ne 4 -or $args[2] -cne '--format') { break }
+            return 'ssh://synthetic-remote'
+        }
         'buildx create' {
             if ($args.Count -ne 6 -or $args[2] -cne '--name' -or $args[3] -cnotmatch '^audiolib-release-[a-f0-9]{32}$' -or
                 $args[4] -cne '--driver' -or $args[5] -cne 'docker-container' -or $packFake.builder) { break }
@@ -308,15 +313,32 @@ function Invoke-FakePackagingDocker {
         }
         'run --rm' {
             if ($args -cnotcontains $packImageId -or $args -cnotcontains '/usr/bin/sha256sum') { break }
+            $packFake.checkedBinaries.Add([IO.Path]::GetFileName($args[-1]))
             switch ($args[-1]) {
                 '/opt/audiolibserver/audiolib-server' { return "$($packNativeProof.binary_sha256)  $($args[-1])" }
-                '/opt/audiolibserver/audiolib-migrate' { return "$($packNativeProof.migrator_sha256)  $($args[-1])" }
+                '/opt/audiolibserver/audiolib-migrate' {
+                    $hash = if ($packFake.case -ceq 'image-binary-mismatch') { '0' * 64 } else { $packNativeProof.migrator_sha256 }
+                    return "$hash  $($args[-1])"
+                }
             }
         }
         'save --output' {
             if ($args.Count -ne 4 -or $args[-1] -cne $expectedTag) { break }
             $packFake.scratch = Split-Path -Parent $args[2]
             if ((Split-Path -Leaf $args[2]) -cne 'image-original.tar' -or (Split-Path -Leaf $packFake.scratch) -cnotmatch '^[a-f0-9]{32}$') { break }
+            $checkpointPath = Join-Path $packFake.scratch 'image-checkpoint.private.json'
+            $packFake.checkpoint = Get-Content -LiteralPath $checkpointPath -Raw | ConvertFrom-Json -AsHashtable
+            if (($packFake.checkedBinaries -join ',') -cne 'audiolib-server,audiolib-migrate' -or
+                (Test-Path -LiteralPath ($checkpointPath + '.pending')) -or
+                $packFake.checkpoint.status -cne 'image-verified' -or
+                $packFake.checkpoint.image_id -cne $packImageId -or $packFake.checkpoint.image_tag -cne $expectedTag -or
+                $packFake.checkpoint.tag -cne $Tag -or $packFake.checkpoint.commit -cne $packCommit -or
+                $packFake.checkpoint.platform -cne 'linux/amd64' -or
+                $packFake.checkpoint.native_archive_sha256 -cne $packNativeProof.archive_sha256 -or
+                $packFake.checkpoint.binary_sha256 -cne $packNativeProof.binary_sha256 -or
+                $packFake.checkpoint.migrator_sha256 -cne $packNativeProof.migrator_sha256) {
+                throw 'Verified image checkpoint was not atomically recorded before export.'
+            }
             if ($packFake.case -ceq 'export-failure') { $global:LASTEXITCODE = 29; return 'simulated export failure' }
             Copy-Item -LiteralPath $producerTar -Destination $args[2]
             return 'simulated export'
@@ -332,7 +354,7 @@ $null = New-Item -ItemType Directory -Path $otherScratch -Force
 $otherTar = Join-Path $otherScratch 'image-original.tar'
 [IO.File]::WriteAllText($otherTar, 'independent attempt')
 $packager = Join-Path $PSScriptRoot 'package-server-docker.ps1'
-Import-TestFunctions $packager @('Remove-PackageScratch')
+Import-TestFunctions $packager @('Remove-PackageScratch','Write-DockerPrivateReceipt','Write-CleanupSpace')
 $ownedRoot = Join-Path $packageScratchBase ([guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $ownedRoot
 $scopeError = $null
@@ -341,18 +363,69 @@ if ($scopeError -cnotmatch 'outside this packaging attempt' -or (Get-Content -Li
     throw 'Scratch cleanup did not reject a path in another packaging attempt.'
 }
 $passed++; Write-Host 'PASS Docker scratch cleanup: other attempt refused'
+
+$volumeFree = ConvertFrom-MacDataVolumeDf '/dev/disk1s1 1600 1200 400 75% /System/Volumes/Data'
+$diskAllocation = ConvertFrom-MacDockerDiskStat '1234 5678 16'
+if ($volumeFree -ne 409600 -or $diskAllocation.allocated_bytes -ne 8192 -or
+    $null -ne (ConvertFrom-MacDataVolumeDf '/dev/disk7 800 600 200 75% /Volumes/External') -or
+    $null -ne (ConvertFrom-MacDockerDiskStat '1234 5678 invalid') -or
+    $null -ne (Get-MacDockerDiskImage 'ssh://synthetic-remote')) {
+    throw 'Mac storage probes did not use allocated blocks and the Data mount.'
+}
+$passed++; Write-Host 'PASS Mac cleanup storage units and unsupported endpoint'
+
+$cleanupBefore = @{
+    sampled_at_utc='2026-01-01T00:00:00Z'
+    data_volume=@{device='1234'; available_bytes=$volumeFree}
+    docker_disk=@{device='1234'; inode='5678'; backend='orbstack'; allocated_bytes=$diskAllocation.allocated_bytes}
+}
+$cleanupAfter = @{
+    sampled_at_utc='2026-01-01T00:00:01Z'
+    data_volume=@{device='1234'; available_bytes=($volumeFree + 4096)}
+    docker_disk=@{device='1234'; inode='5678'; backend='orbstack'; allocated_bytes=($diskAllocation.allocated_bytes - 512)}
+}
+& {
+    # Substitute only the second host observation. Exercise the real private receipt writer.
+    function Get-MacDockerCleanupSample([string]$DockerExecutable) {
+        if ($DockerExecutable -cne 'simulated-docker') { throw 'Unexpected Docker cleanup observer.' }
+        return $cleanupAfter
+    }
+    $DockerCommand = 'simulated-docker'
+    Write-CleanupSpace 'builder' $cleanupBefore $true
+}
+$spacePath = Join-Path $ownedRoot 'builder-cleanup-space.private.json'
+$space = Get-Content -LiteralPath $spacePath -Raw | ConvertFrom-Json -AsHashtable
+if (!$space.cleanup_succeeded -or $space.data_volume_status -cne 'measured' -or
+    $space.docker_disk_status -cne 'measured' -or $space.data_available_delta_bytes -ne 4096 -or
+    $space.docker_disk_allocated_delta_bytes -ne -512 -or (Test-Path -LiteralPath ($spacePath + '.pending'))) {
+    throw 'Paired Mac cleanup samples did not record signed physical and available-byte deltas.'
+}
+$passed++; Write-Host 'PASS private paired Mac cleanup receipt'
+
+$cleanupAfter.docker_disk.inode = '5679'
+$cleanupAfter.data_volume = $null
+$space = New-MacDockerCleanupSpaceReceipt 'scratch' $cleanupBefore $cleanupAfter $false
+if ($space.cleanup_succeeded -or $space.data_volume_status -cne 'unavailable' -or
+    $space.docker_disk_status -cne 'identity-changed' -or $null -ne $space.data_available_delta_bytes -or
+    $null -ne $space.docker_disk_allocated_delta_bytes) {
+    throw 'Unavailable or replaced Mac disk samples produced a misleading cleanup delta.'
+}
+$passed++; Write-Host 'PASS unavailable and replaced Mac cleanup sample rejection'
+
 $packArguments = @{
     Tag=$Tag; ExpectedCommit=$packCommit; Platform='linux/amd64'; ServerArchive=$packNativeArchive
     ServerReport=$reportPath; ServerValidation=$runtimePath
 }
-foreach ($case in @('success','build-failure','cleanup-failure','export-failure','resume','inputs-only')) {
+$resumeCheckpoint = $null
+foreach ($case in @('success','build-failure','cleanup-failure','image-binary-mismatch','export-failure','resume','inputs-only')) {
     $packFake = @{
         case=$case; builder=$null; scratch=$null; imagePresent=($case -ceq 'resume'); unexpected=$null
-        buildx=[Collections.Generic.List[string]]::new()
+        buildx=[Collections.Generic.List[string]]::new(); checkedBinaries=[Collections.Generic.List[string]]::new()
+        checkpoint=$null
     }
     $packArguments.OutputDirectory = Join-Path $root ('package-' + $case)
     $packArguments.DockerCommand = 'Invoke-FakePackagingDocker'
-    if ($case -ceq 'resume') { $packArguments.ExistingImageId = $packImageId }
+    if ($case -ceq 'resume') { $packArguments.ExistingImageId = $resumeCheckpoint.image_id }
     if ($case -ceq 'inputs-only') {
         $packArguments.ValidateInputsOnly = $true
         $packArguments.DockerCommand = $dockerStub
@@ -411,6 +484,16 @@ foreach ($case in @('success','build-failure','cleanup-failure','export-failure'
         if ($case -ceq 'export-failure' -and
             (Get-Content -LiteralPath (Join-Path $packFake.scratch 'save.log') -Raw).TrimEnd() -cne 'simulated export failure') {
             throw 'Failed export output was not kept in the private log.'
+        }
+    }
+    if ($case -ceq 'export-failure') {
+        $resumeCheckpoint = Get-Content -LiteralPath (Join-Path $packFake.scratch 'image-checkpoint.private.json') -Raw | ConvertFrom-Json -AsHashtable
+        if ($resumeCheckpoint.image_id -cne $packImageId -or !$packFake.checkpoint) {
+            throw 'Export failure did not leave the verified checkpoint available for resume.'
+        }
+    } elseif ($case -cin @('build-failure','cleanup-failure','image-binary-mismatch')) {
+        if (Test-Path -LiteralPath (Join-Path $packFake.scratch 'image-checkpoint.private.json')) {
+            throw 'Checkpoint was written before successful image verification.'
         }
     }
     $passed++; Write-Host "PASS simulated Docker packaging lifecycle: $case"
