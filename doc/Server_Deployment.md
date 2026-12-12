@@ -109,7 +109,7 @@ Drain scans and requested Metadata writes, then stop the service (systemd stop, 
 
 Native Windows x64, macOS arm64 and Linux x64 packages can install a newer release from the admin page after the 0.9 layout is already in place. That layout places `audiolib-migrate` next to `audiolib-server`. A pre-0.9 updater rejects that extra binary, so the first move onto a 0.9 package is a manual extract while the old process is stopped. Docker upgrades replace the image.
 
-In 1.2.0 the server upgrades supported older libraries to schema 8 and then runs the schema 9 migration before readiness. Local writers stay on schema 8. Back up the data first, upgrade clients and allow time for both migrations. Set `AUDIOLIB_DEFER_SCHEMA9=1` in the server environment to postpone the second step. Remove it and restart or start the migration explicitly when ready. Check the status before a manual start.
+The published v1.2.0 server requires an explicit schema 8 to 9 migration. In this branch, the server automatically upgrades supported older libraries to schema 8 and then runs the schema 9 migration before readiness. Local writers stay on schema 8. Back up the data first, upgrade clients and allow time for both migrations. Set `AUDIOLIB_DEFER_SCHEMA9=1` in the server environment to postpone the second step. Remove it and restart or start the migration explicitly when ready. Check the status before a manual start.
 
 ```sh
 audiolib-migrate status --db /path/to/library.db

@@ -1,7 +1,7 @@
 # Rust Architecture
 
 The Search Metadata v2 candidate retains schema 8 for ordinary local writers and
-admits completed schema-9 server snapshots read-only. The 1.2.0 server runs [startup migration](Rust_Schema9_Migration.md) before readiness.
+admits completed schema-9 server snapshots read-only. The server in this branch runs [startup migration](Rust_Schema9_Migration.md) before readiness.
 Building a local directory index keeps its actual schema and format. See the
 [candidate migration and release plan](https://github.com/Freedragonlancer/AudioLib-Explorer/blob/codex/release-090-prepare/doc/Rust_Release_0.9.0.md).
 The published-version baseline below is separate from this unreleased candidate.
