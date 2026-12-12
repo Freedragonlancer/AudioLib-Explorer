@@ -2995,6 +2995,8 @@ fn child_ready_preview_viewport() {
     server.join().unwrap();
 
     let source_token = controller.waveform_cancel.lock().unwrap().clone();
+    ui.global::<crate::Theme>().set_motion(1.0);
+    let saw_transition = std::rc::Rc::new(std::cell::Cell::new(false));
     for (factor, wheel) in [(2.0, false), (2.0, true), (0.5, true), (0.0, false)] {
         let old_zoom = ui.get_wave_zoom();
         if wheel {
@@ -3008,11 +3010,27 @@ fn child_ready_preview_viewport() {
             old_zoom * factor
         };
         let win = ui.as_weak();
-        run_until(&ui, move || win.unwrap().get_wave_zoom() == zoom);
+        let seen = saw_transition.clone();
+        run_until(&ui, move || {
+            let ui = win.unwrap();
+            let shown = ui.get_wave_zoom();
+            if shown != old_zoom && shown != zoom {
+                assert!(shown > old_zoom.min(zoom) && shown < old_zoom.max(zoom));
+                assert_eq!(ui.get_view_start(), ui.get_wave_target_start());
+                assert_eq!(ui.get_view_end(), ui.get_wave_target_end());
+                assert!((ui.get_view_end() - ui.get_view_start() - 2.0 / shown).abs() < 1e-5);
+                seen.set(true);
+            }
+            shown == zoom
+        });
         assert_eq!(ui.get_view_start(), ui.get_wave_target_start());
         assert_eq!(ui.get_view_end(), ui.get_wave_target_end());
         assert!((ui.get_view_end() - ui.get_view_start() - 2.0 / zoom).abs() < 1e-5);
     }
+    assert!(
+        saw_transition.get(),
+        "zoom jumped directly to its destination"
+    );
     ui.invoke_waveform_zoom_requested(4.0);
     ui.invoke_waveform_pan_requested(0.75);
     ui.invoke_peak_style_requested();
@@ -3023,6 +3041,24 @@ fn child_ready_preview_viewport() {
         (ui.get_view_start() - 1.125).abs() < 1e-5 && ui.get_waveform_image().size().width == 777
     });
     assert_eq!(ui.get_waveform_image().size().height, 123);
+    // Optional native smoke on hosts with an output device. The fixture is
+    // silent, and the audio engine uses zero volume for this test.
+    if std::env::var_os("AUDIOLIB_WAVEFORM_PLAYBACK_SMOKE").is_some() {
+        let before = (ui.get_view_start(), ui.get_view_end());
+        let send = |command| {
+            engine
+                .handle()
+                .send_and_wait(command, Duration::from_secs(4))
+                .unwrap()
+        };
+        send(AudioCommand::Seek(1.5));
+        assert_eq!(send(AudioCommand::Play).state, PlaybackState::Playing);
+        let win = ui.as_weak();
+        run_until(&ui, move || win.unwrap().get_play_position() > 1.8);
+        send(AudioCommand::Stop);
+        assert_eq!(before, (ui.get_view_start(), ui.get_view_end()));
+        assert_eq!(controller.wave_view.lock().unwrap().1.scroll, 0.75);
+    }
     ui.invoke_theme_requested(crate::theme::theme_index(STUDIO_THEME));
     let win = ui.as_weak();
     run_until(&ui, move || {

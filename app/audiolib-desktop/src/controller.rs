@@ -651,6 +651,10 @@ struct WaveQueue {
     loading_remote: bool,
     source_key: String,
     pending: Option<WaveJob>,
+    // Navigation cancels view refinement without abandoning the whole source.
+    viewport_cancel: Arc<AtomicBool>,
+    displayed: Option<WaveView>,
+    zoom_motion: f32,
 }
 
 #[derive(Clone, Default)]
@@ -1092,10 +1096,7 @@ pub struct Controller {
     waveform_wake: Condvar,
     waveform_size: Mutex<(u32, u32)>,
     wave_view: Mutex<(String, WaveView)>,
-    /// A manual pan stops a zoomed Waveform from paging along with playback
-    /// until the next Play or click-to-play.
-    wave_follow_paused: AtomicBool,
-    wave_selection_gesture: AtomicBool,
+
     slice: Mutex<waveform_selection::SliceState>,
     slice_wake: Condvar,
     slice_preview_jobs: crate::slice_jobs::LatestJobQueue,
@@ -1446,8 +1447,7 @@ impl Controller {
             waveform_wake: Condvar::new(),
             waveform_size: Mutex::new((1300, 100)),
             wave_view: Mutex::new((String::new(), WaveView::default())),
-            wave_follow_paused: AtomicBool::new(false),
-            wave_selection_gesture: AtomicBool::new(false),
+
             slice: Mutex::default(),
             slice_wake: Condvar::new(),
             slice_preview_jobs: Default::default(),
@@ -1846,7 +1846,6 @@ impl Controller {
             if let Ok(id) = id.parse::<i64>()
                 && let Some(index) = c.result_row_index(id)
             {
-                c.wave_follow_paused.store(false, Ordering::Release);
                 if ui.get_wave_selection_active() {
                     c.clear_wave_selection();
                 }
@@ -2035,7 +2034,6 @@ impl Controller {
             if !c.available() {
                 return;
             }
-            c.wave_follow_paused.store(false, Ordering::Release);
             if c.audio.status().generation == c.removed_audio_generation.load(Ordering::Acquire) {
                 let selected = c.selected.lock().unwrap().as_ref().map(|file| file.id);
                 if let Some(id) = selected {
@@ -2069,7 +2067,6 @@ impl Controller {
         let c = self.clone();
         ui.on_seek_play_requested(move |position| {
             if c.available() {
-                c.wave_follow_paused.store(false, Ordering::Release);
                 c.seek_wave_selection(position as f64);
             }
         });
@@ -2082,7 +2079,6 @@ impl Controller {
             if !c.available() {
                 return;
             }
-            c.wave_follow_paused.store(false, Ordering::Release);
             if c.play_wave_selection() {
                 return;
             }
@@ -2152,6 +2148,7 @@ impl Controller {
                         .zoom_at(f64::from(factor), status.position, file.duration);
                 }
             }
+            c.waveform_job.lock().unwrap().zoom_motion = ui.global::<crate::Theme>().get_motion();
             c.refresh_waveform(&file);
         });
         let c = self.clone();
@@ -2166,15 +2163,11 @@ impl Controller {
             let Some(file) = c.waveform_refresh_file(&status, ui.get_waveform_ready()) else {
                 return;
             };
-            let view = {
+            {
                 let mut state = c.wave_view.lock().unwrap();
                 zoom_waveform_at_pointer(&ui, &mut state.1, factor, fraction, file.duration);
-                state.1
-            };
-            let (start, end) = view.range(file.duration);
-            if !(start..=end).contains(&status.position) {
-                c.wave_follow_paused.store(true, Ordering::Release);
             }
+            c.waveform_job.lock().unwrap().zoom_motion = ui.global::<crate::Theme>().get_motion();
             c.refresh_waveform(&file);
         });
         let c = self.clone();
@@ -2185,7 +2178,6 @@ impl Controller {
             let Some(ui) = c.ui.upgrade() else {
                 return;
             };
-            c.wave_follow_paused.store(true, Ordering::Release);
             c.wave_view.lock().unwrap().1.scroll = f64::from(scroll.clamp(0.0, 1.0));
             if let Some(file) = c.waveform_refresh_file(&c.audio.status(), ui.get_waveform_ready())
             {
@@ -4585,22 +4577,8 @@ impl Controller {
                             buffering_since = None;
                             buffering_shown = false;
                         }
-                        // A zoomed Waveform pages along with playback unless the user panned away.
-                        if status.state == PlaybackState::Playing
-                            && !c.wave_follow_paused.load(Ordering::Acquire)
-                            && !c.wave_selection_gesture.load(Ordering::Acquire)
-                            && c.wave_view.lock().unwrap().1.zoom > 1.0
-                            && let Some(file) = c.waveform_file(&status)
-                        {
-                            let moved = {
-                                let mut state = c.wave_view.lock().unwrap();
-                                state.0 == file.file_path
-                                    && state.1.follow(status.position, file.duration)
-                            };
-                            if moved {
-                                c.refresh_waveform(&file);
-                            }
-                        }
+                        // Transport advances the playhead only. The visible
+                        // source interval belongs to the user's zoom and pan.
                         let playback_error =
                             (source_generation, status.generation, status.error.clone());
                         c.playback.lock().unwrap().audition = status.audition;
@@ -6370,7 +6348,7 @@ impl Controller {
                     }
                 }
             }
-            // While loading, wheel/resize/follow may have changed the desired
+            // While loading, wheel or resize may have changed the desired
             // viewport many times. Render the most recent one from this same source.
             let mut queue = self.waveform_job.lock().unwrap();
             if job.cancel.load(Ordering::Acquire) {
@@ -6379,9 +6357,20 @@ impl Controller {
             if let Some(newer) = queue.pending.take() {
                 job = newer;
             }
+            let displayed = queue.displayed;
+            let motion = queue.zoom_motion;
+            // The resident data keeps the source token. This job now owns only
+            // the current viewport, including any in-flight fine resolution I/O.
+            job.cancel = queue.viewport_cancel.clone();
             drop(queue);
             let (_, source, peaks) = resident.as_ref().unwrap();
             job.source = source.clone();
+            if let Some(from) = displayed {
+                self.animate_waveform_zoom(&job, peaks, from, motion);
+            }
+            if job.cancel.load(Ordering::Acquire) {
+                continue;
+            }
             let (start, end) = job.view.range(job.duration);
             self.publish_waveform(&job, &peaks.viewport(start, end, job.width), 1.0);
             // Keep navigation responsive while the worker resolves the finer layer.
@@ -6407,6 +6396,49 @@ impl Controller {
                     self.publish_waveform(&job, &fine.viewport(0., end - start, job.width), 1.0);
                 }
             }
+        }
+    }
+
+    /// Render complete intermediate frames from resident peaks only. A new
+    /// wheel event interrupts the wait and starts from the last frame Slint
+    /// actually displayed. Only the final viewport may request more PCM.
+    fn animate_waveform_zoom(
+        self: &Arc<Self>,
+        job: &WaveJob,
+        peaks: &crate::waveform_peaks::ResidentPeaks,
+        from: WaveView,
+        motion: f32,
+    ) {
+        if from.zoom == job.view.zoom || motion <= 0.0 || !motion.is_finite() {
+            return;
+        }
+        let octaves = (job.view.zoom / from.zoom).log2().abs();
+        let duration = (0.15 + 0.02 * (octaves - 1.0).max(0.0)) * f64::from(motion.min(2.0));
+        let started = Instant::now();
+        let interval = Duration::from_millis(16);
+        let mut frame = job.clone();
+        let mut previous = None;
+        loop {
+            let now = Instant::now();
+            let elapsed = now.duration_since(started).as_secs_f64() + interval.as_secs_f64();
+            if elapsed >= duration || job.cancel.load(Ordering::Acquire) {
+                return;
+            }
+            // Do not enqueue a backlog of images on a busy event loop.
+            let displayed = self.waveform_job.lock().unwrap().displayed;
+            if previous.is_none() || displayed.map(|v| v.zoom) == previous {
+                frame.view = from.towards(job.view, elapsed / duration);
+                let (a, b) = frame.view.range(frame.duration);
+                self.publish_waveform(&frame, &peaks.viewport(a, b, frame.width), 1.0);
+                previous = Some(frame.view.zoom);
+            }
+            let queue = self.waveform_job.lock().unwrap();
+            let _wait = self
+                .waveform_wake
+                .wait_timeout_while(queue, interval.saturating_sub(now.elapsed()), |_| {
+                    !job.cancel.load(Ordering::Acquire)
+                })
+                .unwrap();
         }
     }
 
@@ -6526,6 +6558,7 @@ impl Controller {
                     return;
                 }
                 queue.loading_remote = false;
+                queue.displayed = Some(job.view);
                 drop(queue);
                 ui.set_waveform_progress(1.0);
             } else {
@@ -6544,6 +6577,8 @@ impl Controller {
             .unwrap()
             .store(true, Ordering::Release);
         queue.pending = None;
+        queue.viewport_cancel.store(true, Ordering::Release);
+        queue.displayed = None;
         queue.source_key.clear();
         queue.loading_remote = false;
         self.waveform_wake.notify_one();
@@ -6641,7 +6676,10 @@ impl Controller {
         let new_source =
             reload || token.load(Ordering::Acquire) || queue.source_key != source.request_key();
         let initial_remote = new_source && self.remote_read_only() && file.id > 0;
+        queue.viewport_cancel.store(true, Ordering::Release);
+        queue.viewport_cancel = Arc::new(AtomicBool::new(false));
         if new_source {
+            queue.displayed = None;
             queue.loading_remote = initial_remote;
             token.store(true, Ordering::Release);
             *token = Arc::new(AtomicBool::new(false));
@@ -6659,7 +6697,6 @@ impl Controller {
                 state.0 = file.file_path.clone();
                 state.1.zoom = 1.0;
                 state.1.scroll = 0.0;
-                self.wave_follow_paused.store(false, Ordering::Release);
             }
             (state.1, changed)
         };
@@ -8617,7 +8654,8 @@ impl Controller {
         }
         *self.search_publication.lock().unwrap() = None;
         {
-            let _pending = self.waveform_job.lock().unwrap();
+            let queue = self.waveform_job.lock().unwrap();
+            queue.viewport_cancel.store(true, Ordering::Release);
             self.waveform_wake.notify_all();
         }
         {

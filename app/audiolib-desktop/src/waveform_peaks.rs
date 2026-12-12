@@ -97,6 +97,13 @@ fn project(
         .iter()
         .enumerate()
         .map(|(channel, lane)| {
+            // Beyond one sample per pixel, connect the original sample centres.
+            // Round each centre to its nearest display column so even a single
+            // full-scale hit still reaches the original amplitude. No smoothing
+            // or synthetic samples enter the peak file or the analysis API.
+            if spp == 1 && span > 1 && span < width && end <= lane.len() as u64 {
+                return expand_samples(&lane[start as usize..end as usize], width);
+            }
             (0..width)
                 .map(|x| {
                     let a = edge(x).min(base.frames.saturating_sub(1));
@@ -140,6 +147,28 @@ fn project(
         samples_per_pixel: span.div_ceil(width).clamp(1, u64::from(u32::MAX)) as u32,
         peaks,
     }
+}
+
+fn expand_samples(lane: &[WaveformPeak], width: u64) -> Vec<WaveformPeak> {
+    let n = lane.len() as u64;
+    let center = |i: u64| ((2 * i + 1) * width) / (2 * n);
+    let mut i = 0;
+    (0..width)
+        .map(|x| {
+            while i + 1 < n && center(i + 1) <= x {
+                i += 1;
+            }
+            let mut sample = lane[i as usize].clone();
+            if i + 1 < n && x > center(i) {
+                let t = (x - center(i)) as f32 / (center(i + 1) - center(i)) as f32;
+                let next = &lane[i as usize + 1];
+                sample.min += (next.min - sample.min) * t;
+                sample.max += (next.max - sample.max) * t;
+                sample.rms += (next.rms - sample.rms) * t;
+            }
+            sample
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -230,6 +259,34 @@ mod tests {
                 columns <= MAX_COLUMNS as u64 && columns * u64::from(channels) <= MAX_PEAKS as u64
             );
         }
+    }
+
+    #[test]
+    fn waveform_sample_zoom_connects_actual_points_without_peak_loss_or_spill() {
+        let data = WaveformData {
+            sample_rate: 1000,
+            channels: 1,
+            frames: 5,
+            samples_per_pixel: 1,
+            peaks: vec![
+                [-0.9, 0., 1., -0.5, 0.9]
+                    .into_iter()
+                    .map(|v| WaveformPeak {
+                        min: v,
+                        max: v,
+                        ..Default::default()
+                    })
+                    .collect(),
+            ],
+        };
+        let resident = ResidentPeaks::new(data);
+        let zoomed = resident.viewport(0.001, 0.004, 12);
+        let p = &zoomed.peaks[0];
+        assert_eq!(
+            (p[0].max, p[4].max, p[6].max, p[8].max, p[11].max),
+            (0., 0.5, 1., 0.25, -0.5)
+        );
+        assert_eq!(resident.viewport(0.001, 0.004, 1).peaks[0][0].max, 1.);
     }
 
     #[test]

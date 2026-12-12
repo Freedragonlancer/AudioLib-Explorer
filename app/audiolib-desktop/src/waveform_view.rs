@@ -80,39 +80,34 @@ impl WaveView {
         self.scroll = scroll;
     }
 
-    /// Pages a zoomed view so a playing `position` stays visible: once playback
-    /// passes [`FOLLOW_EDGE`] of the window (or lies outside it), the window moves
-    /// so the playhead sits [`FOLLOW_LEAD`] from its left edge. Returns whether the
-    /// view moved; an unzoomed view, the source end and invalid input never move it.
-    pub fn follow(&mut self, position: f64, duration: f64) -> bool {
-        if !position.is_finite()
-            || !duration.is_finite()
-            || duration <= 0.0
-            || !self.zoom.is_finite()
-            || !self.scroll.is_finite()
-            || self.zoom <= 1.0
-        {
-            return false;
+    /// Interpolate source bounds at constant perceived magnification speed
+    /// with an ease-out. A shared pointer anchor stays at the same pixel.
+    pub(crate) fn towards(self, target: Self, progress: f64) -> Self {
+        if progress >= 1.0 || self.zoom == target.zoom {
+            return target;
         }
-        let (start, end) = self.range(duration);
-        let span = end - start;
-        let travel = duration - span;
-        if travel <= 0.0 || (position >= start && position <= start + span * FOLLOW_EDGE) {
-            return false;
+        if progress <= 0.0 {
+            return self;
         }
-        let scroll = (position - span * FOLLOW_LEAD).clamp(0.0, travel) / travel;
-        if (scroll - self.scroll).abs() < 1e-9 {
-            return false;
+        let t = 1.0 - (1.0 - progress).powi(3);
+        let zoom = self.zoom * (target.zoom / self.zoom).powf(t);
+        let (left, _) = self.range(1.0);
+        let (right, _) = target.range(1.0);
+        let span = zoom.recip();
+        let fraction = (span - self.zoom.recip()) / (target.zoom.recip() - self.zoom.recip());
+        let start = left + (right - left) * fraction;
+        let scroll = if span < 1.0 {
+            (start / (1.0 - span)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Self {
+            zoom,
+            scroll,
+            ..target
         }
-        self.scroll = scroll;
-        true
     }
 }
-
-/// Share of a zoomed window the playhead may cross before the view pages on.
-pub(crate) const FOLLOW_EDGE: f64 = 0.9;
-/// Where a paged window places the playhead, as a share of its width.
-pub(crate) const FOLLOW_LEAD: f64 = 0.05;
 
 /// One time-ruler tick: its position as a fraction of the visible range and, on
 /// major ticks, its time label.
@@ -210,6 +205,61 @@ fn ruler_label(seconds: f64, decimals: usize, hours: bool) -> String {
 
 type WavePixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
 
+/// Pixel coordinates remain fractional until coverage is computed. A column
+/// represents the full min/max interval, including isolated single-frame hits.
+#[derive(Clone, Copy)]
+struct Column {
+    high: f32,
+    low: f32,
+    rms: f32,
+    color: [u8; 3],
+    strength: f32,
+}
+
+impl Column {
+    fn color_between(self, left: Self, right: Self) -> [u8; 3] {
+        // Blend the mapped hues, never frequencies. Keep gated noise black and
+        // never let a loud transient acquire the hue of a quiet neighbour.
+        if self.color == SPECTRAL_PEAK_BASE {
+            return self.color;
+        }
+        let weight = |p: Self| {
+            if p.color == SPECTRAL_PEAK_BASE || p.strength <= 0.0 {
+                return 0.0;
+            }
+            0.5 * p.strength.min(self.strength) / p.strength.max(self.strength)
+        };
+        let l = weight(left);
+        let r = weight(right);
+        std::array::from_fn(|i| {
+            ((f32::from(self.color[i])
+                + l * f32::from(left.color[i])
+                + r * f32::from(right.color[i]))
+                / (1.0 + l + r))
+                .round() as u8
+        })
+    }
+
+    /// Cover both slopes at each sample centre. Four subcolumns with analytic
+    /// vertical coverage keep steep edges connected without averaging peaks away.
+    fn spans(self, left: Self, right: Self) -> [(f32, f32); 4] {
+        let half = |other: Self, offset: f32| {
+            let dh = other.high - self.high;
+            let dl = other.low - self.low;
+            (
+                self.high + dh * offset + dh.min(0.0) * 0.25,
+                self.low + dl * offset + dl.max(0.0) * 0.25,
+            )
+        };
+        [
+            half(left, 0.25),
+            half(left, 0.0),
+            half(right, 0.0),
+            half(right, 0.25),
+        ]
+    }
+}
+
 /// Rasterize the spectral/normal image and optional Studio coverage in one pass.
 pub(crate) fn render_waveform_layers(
     data: &WaveformData,
@@ -245,55 +295,96 @@ pub(crate) fn render_waveform_layers(
         let bottom = (((channel + 1) as f32 * lane) as u32)
             .saturating_sub(1)
             .min(height - 1);
-        for x in 0..width {
-            let mut put = |y: u32, color: [u8; 3], coverage: u8| {
-                let index = (y * width + x) as usize;
-                rgba[index] = slint::Rgba8Pixel::new(color[0], color[1], color[2], 255);
-                if let Some(mask) = &mut mask {
-                    mask[index].a = coverage;
-                }
-            };
-            put(
-                center.min((height - 1) as f32) as u32,
-                if view.spectral {
-                    [98, 111, 116]
+        if peaks.is_empty() {
+            continue;
+        }
+        let opacity = view.opacity.clamp(0.0, 1.0);
+        let columns: Vec<_> = (0..width as usize)
+            .map(|x| {
+                let peak = &peaks[x * peaks.len() / width as usize];
+                let color = if view.spectral {
+                    let spectral =
+                        spectral_color(peak.dominant_hz, peak.tonality, view.noise, view.variance);
+                    spectral.map(|v| {
+                        (f32::from(v) * opacity
+                            + f32::from(SPECTRAL_PEAK_BASE[0]) * (1.0 - opacity))
+                            .round() as u8
+                    })
                 } else {
-                    [55, 66, 72]
-                },
-                45,
-            );
-            let Some(peak) = peaks.get(x as usize * peaks.len() / width as usize) else {
-                continue;
+                    [143, 174, 166]
+                };
+                let ordinate = |v: f32| {
+                    (center - (v * gain).clamp(-1.0, 1.0) * amplitude)
+                        .clamp(top as f32, bottom as f32)
+                };
+                Column {
+                    high: ordinate(peak.max.max(peak.min)),
+                    low: ordinate(peak.min.min(peak.max)),
+                    rms: peak.rms * gain * amplitude,
+                    color,
+                    strength: peak.max.abs().max(peak.min.abs()) * gain,
+                }
+            })
+            .collect();
+        for (x, &column) in columns.iter().enumerate() {
+            let mid = (center as u32).min(bottom) as usize * width as usize + x;
+            let line = if view.spectral {
+                [98, 111, 116, 255]
+            } else {
+                [55, 66, 72, 255]
             };
-            if peak.max.abs().max(peak.min.abs()) * gain < 0.00001 {
+            rgba[mid] = slint::Rgba8Pixel::from(line);
+            if let Some(mask) = &mut mask {
+                mask[mid].a = 45;
+            }
+            if column.strength < 0.00001 {
                 continue;
             }
-            let high = (center - (peak.max * gain).clamp(-1.0, 1.0) * amplitude)
-                .clamp(top as f32, bottom as f32) as u32;
-            let low = (center - (peak.min * gain).clamp(-1.0, 1.0) * amplitude)
-                .clamp(top as f32, bottom as f32) as u32;
-            let rgb = if view.spectral {
-                spectral_color(peak.dominant_hz, peak.tonality, view.noise, view.variance)
-            } else {
-                [143, 174, 166]
+            let neighbor = |i: usize| {
+                columns
+                    .get(i)
+                    .copied()
+                    .filter(|p| p.strength >= 0.00001)
+                    .unwrap_or(column)
             };
-            // Spectral opacity blends with the normal BLACK peak, not light
-            // gray: neither low tonality nor opacity may brighten the noise.
+            let left = neighbor(x.wrapping_sub(1));
+            let right = neighbor(x + 1);
             let color = if view.spectral {
-                let opacity = view.opacity.clamp(0.0, 1.0);
-                rgb.map(|v| {
-                    (f32::from(v) * opacity + f32::from(SPECTRAL_PEAK_BASE[0]) * (1.0 - opacity))
-                        .round() as u8
-                })
+                column.color_between(left, right)
             } else {
-                rgb
+                column.color
             };
-            let core_color = color.map(|v| (v as f32 * 0.78) as u8);
-            for y in high.min(low)..=high.max(low) {
-                // Slightly darker RMS core leaves transients readable without
-                // manufacturing a spectrogram or changing amplitude geometry.
-                let core = (y as f32 - center).abs() < peak.rms * gain * amplitude;
-                put(y, if core { core_color } else { color }, 255);
+            let spans = column.spans(left, right);
+            let first = spans.iter().fold(column.high, |a, s| a.min(s.0)).floor() as u32;
+            let last = spans.iter().fold(column.low, |a, s| a.max(s.1)).ceil() as u32;
+            let inner_high = spans.iter().fold(column.high, |a, s| a.max(s.0));
+            let inner_low = spans.iter().fold(column.low, |a, s| a.min(s.1));
+            for y in first.max(top)..=last.min(bottom) {
+                let index = y as usize * width as usize + x;
+                let pos = y as f32;
+                let alpha = if pos >= inner_high && pos <= inner_low {
+                    1.0
+                } else {
+                    spans
+                        .iter()
+                        .map(|&(a, b)| (1.0 - (a - pos).max(pos - b)).clamp(0.0, 1.0))
+                        .sum::<f32>()
+                        * 0.25
+                };
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let core = (column.rms - (pos - center).abs()).clamp(0.0, 1.0);
+                let shade = 1.0 - 0.22 * core;
+                let base = if index == mid { line } else { background };
+                let mix = |i: usize| {
+                    (f32::from(color[i]) * shade * alpha + f32::from(base[i]) * (1.0 - alpha))
+                        .round() as u8
+                };
+                rgba[index] = slint::Rgba8Pixel::new(mix(0), mix(1), mix(2), 255);
+                if let Some(mask) = &mut mask {
+                    mask[index].a = mask[index].a.max((alpha * 255.0).round().max(1.0) as u8);
+                }
             }
         }
     }
@@ -347,31 +438,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn follow_pages_only_when_playback_leaves_the_zoomed_window() {
-        let duration = 100.0;
-        let mut view = WaveView {
-            zoom: 4.0,
-            ..Default::default()
-        };
-        // Inside the first 90% of 0..25: no move.
-        assert!(!view.follow(10.0, duration));
-        assert!(!view.follow(22.5, duration));
-        // Past the edge: the playhead lands 5% into the next window.
-        assert!(view.follow(22.6, duration));
-        let (start, end) = view.range(duration);
-        assert!((start - (22.6 - 25.0 * FOLLOW_LEAD)).abs() < 1e-9);
-        assert!((end - start - 25.0).abs() < 1e-9);
-        // A position behind the window (repeat wrap, seek) brings it back.
-        assert!(view.follow(1.0, duration));
-        assert_eq!(view.range(duration).0, 0.0);
-        // At the source end the window cannot move further.
-        view.scroll = 1.0;
-        assert!(!view.follow(99.0, duration));
-        // Unzoomed and invalid input never move.
-        let mut full = WaveView::default();
-        assert!(!full.follow(50.0, duration));
-        assert!(!view.follow(f64::NAN, duration));
-        assert!(!view.follow(10.0, 0.0));
+    fn animated_zoom_preserves_the_pointer_and_retargets_from_the_visible_frame() {
+        let full = WaveView::default();
+        let mut target = full;
+        target.zoom_at_anchor(16.0, 3.25, 0.325, 10.0);
+        let mut last = full;
+        for i in 1..=10 {
+            let frame = full.towards(target, f64::from(i) / 10.0);
+            let (a, b) = frame.range(10.0);
+            assert!(frame.zoom > last.zoom && a >= 0.0 && b <= 10.0);
+            assert!((a + (b - a) * 0.325 - 3.25).abs() < 1e-8);
+            last = frame;
+        }
+        assert_eq!(last.range(10.0), target.range(10.0));
+        let visible = full.towards(target, 0.37);
+        let mut reverse = visible;
+        reverse.zoom_at_anchor(0.125, 0.0, 0.0, 10.0);
+        assert_eq!(
+            visible.towards(reverse, 0.0).range(10.0),
+            visible.range(10.0)
+        );
+        let mid = visible.towards(reverse, 0.5);
+        assert!(mid.zoom < visible.zoom && mid.zoom > reverse.zoom);
+        assert_eq!(visible.towards(full, 1.0).range(10.0), (0.0, 10.0));
     }
 
     #[test]
@@ -603,6 +692,55 @@ mod tests {
         );
         assert_eq!(&normal[0..4], &NORMAL_BACKGROUND);
         assert_eq!(&normal[10 * 4..11 * 4], &[143, 174, 166, 255]);
+    }
+
+    #[test]
+    fn waveform_subpixel_edges_keep_transients_and_gate_colour_at_silence() {
+        use audiolib_audio::WaveformPeak;
+        let lane = (0..960)
+            .map(|x| {
+                let t = x as f32 / 960.;
+                let strength = match x {
+                    0..=14 | 945.. => 0.0,
+                    250 => 1.0,
+                    _ => (0.08 + 0.67 * (t * 13.0).sin().abs()) * (0.96 + 0.04 * (t * 732.).sin()),
+                };
+                WaveformPeak {
+                    min: -strength * 0.85,
+                    max: strength,
+                    rms: strength * 0.6,
+                    dominant_hz: 32.0 * 2.0_f32.powf(t * 8.0),
+                    tonality: if (440..470).contains(&x) { 0.0 } else { 0.91 },
+                    ..Default::default()
+                }
+            })
+            .collect::<Vec<_>>();
+        let data = WaveformData {
+            sample_rate: 48_000,
+            channels: 1,
+            frames: 9600,
+            samples_per_pixel: 10,
+            peaks: vec![lane],
+        };
+        let (pixels, mask) = render_waveform_layers(&data, 960, 140, WaveView::default(), true);
+        let mask = mask.unwrap();
+        let coverage = |x: usize, y: usize| mask.as_slice()[y * 960 + x].a;
+        assert!(coverage(250, 8) > 0, "transient lost");
+        assert_eq!(coverage(10, 68), 0);
+        assert_eq!(coverage(200, 70), 255);
+        assert!((0..65).any(|y| (1..255).contains(&coverage(112, y))));
+        let noise = pixels.as_slice()[70 * 960 + 440];
+        assert_eq!((noise.r, noise.g, noise.b), (11, 11, 11));
+        if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
+            image::save_buffer(
+                std::path::Path::new(&dir).join("waveform-antialias.png"),
+                pixels.as_bytes(),
+                960,
+                140,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
     }
 
     #[test]
