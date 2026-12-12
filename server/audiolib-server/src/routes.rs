@@ -638,7 +638,6 @@ async fn require_manage(State(service): State<Service>, request: Request, next: 
 /// external and whether it may manage the library.
 async fn capabilities(
     State(service): State<Service>,
-    migration: Option<Extension<audiolib_db::migration9::Report>>,
     request: Request,
 ) -> Json<CapabilitiesResponse> {
     let connection = request.extensions().get::<ConnectionInfo>().copied();
@@ -714,12 +713,12 @@ async fn capabilities(
             }
             hint
         });
-    let schema_migration = ready.as_ref().map(|_| SchemaMigrationInfo {
-        state: migration
-            .as_ref()
-            .map(|r| {
-                serde_json::from_value(serde_json::json!(r.0.state.as_str())).unwrap_or_default()
-            })
+    let schema_migration = ready.as_ref().map(|state| SchemaMigrationInfo {
+        // Use the same in-memory report as the migration header. The admission
+        // middleware does not attach a Report extension to read requests.
+        state: state
+            .cached_migration_state()
+            .map(|stage| audiolib_core::server_upgrade::MigrationState::parse(stage.as_str()))
             .unwrap_or(
                 if format
                     .as_ref()
