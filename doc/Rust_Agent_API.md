@@ -2,6 +2,12 @@
 
 外部 Agent 通过 `AudioLibCli agent` 调用软件。适合从自然语言需求找到真实音效、取得本机路径、把原件或片段交付给项目，并按需联动桌面。常用入口有 [Agent Skill](../.agents/skills/audiolib-explorer/SKILL.md)、[调用代码](../app/audiolib-cli/src/agent/mod.rs) 和 [输入与输出定义](../app/audiolib-cli/src/agent/api.rs)。
 
+## 从 Release 安装 Skill
+
+从 [GitHub Releases](https://github.com/Freedragonlancer/AudioLib-Explorer/releases) 下载与客户端版本匹配的 `AudioLibExplorer-<tag>-cli-skill.zip` 和 `.sha256`。核对 ZIP 的 SHA256 后解压，将整个 `audiolib-explorer` 目录放入支持 Agent Skills 的工具的技能目录。Codex 用户级目录为 `$HOME/.agents/skills/`，安装后应能看到 `$HOME/.agents/skills/audiolib-explorer/SKILL.md`。保留已有的个人配置。
+
+压缩包只有操作说明、参数参考及 Agent 配置。另行安装客户端，按下节配置 CLI 位置。希望自动绑定路径时，可直接从已安装的 CLI 导出 Skill。两种安装方式任选其一。新会话中试用「audio lib 找出玻璃破碎的 WAV，列出前五条」。
+
 ## 接入与快速验证
 
 使用含此功能的 Windows 或 macOS 客户端。把可信的 CLI 加入 PATH，或将可执行文件绝对路径写入 Agent 的 `AUDIOLIB_CLI` 环境变量。Windows 便携目录中为 `AudioLibCli.exe`，macOS 默认可用 `"/Applications/AudioLib Explorer.app/Contents/MacOS/AudioLibCli"`。CLI 和桌面应使用相同的版本、发行通道与数据目录。保留已有 `AUDIOLIB_DATA_DIR`。

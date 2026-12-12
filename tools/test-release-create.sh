@@ -327,7 +327,7 @@ reset_draft() {
   if [ -n "$suffix" ]; then printf 'true\n' > "$state/prerelease"; else printf 'false\n' > "$state/prerelease"; fi
   cp "$notes" "$state/notes"; : > "$state/assets"; : > "$state/expected"
   all_assets=()
-  for archive in "AudioLibExplorer-$tag-win-x64-portable.zip" "AudioLibExplorer-$tag-macos-arm64.zip" "AudioLibServer-$tag-macos-arm64.tar.gz" "AudioLibServer-$tag-linux-x64.tar.gz" "AudioLibServer-$tag-docker-linux-amd64.tar.gz" "AudioLibServer-$tag-docker-linux-arm64.tar.gz" "AudioLibServer-$tag-win-x64.zip"; do
+  for archive in "AudioLibExplorer-$tag-win-x64-portable.zip" "AudioLibExplorer-$tag-macos-arm64.zip" "AudioLibServer-$tag-macos-arm64.tar.gz" "AudioLibServer-$tag-linux-x64.tar.gz" "AudioLibServer-$tag-docker-linux-amd64.tar.gz" "AudioLibServer-$tag-docker-linux-arm64.tar.gz" "AudioLibServer-$tag-win-x64.zip" "AudioLibExplorer-$tag-cli-skill.zip"; do
     printf 'accepted fixture %s\n' "$archive" > "$payload/$archive"
     hash=$(hash_file "$payload/$archive")
     printf '%s  %s\n' "$hash" "$archive" > "$payload/$archive.sha256"
@@ -372,30 +372,30 @@ assert_mutation() {
 # An existing draft can be found by authenticated listing while the tag endpoint
 # is unavailable: the fake has no releases/tags API route at all.
 reset_draft
-seed_remote 12
+seed_remote 14
 out=$(resume_command)
 [[ $out == *'left unpublished'* ]] || fail 'resume published without explicit request'
 [ "$(mutation_count)" = 2 ] || fail 'matching assets were uploaded again'
 [ "$(cat "$state/draft")" = true ] || fail 'draft did not remain unpublished'
-assert_mutation 0 upload; [ "${mutation[4]}" = "${all_assets[12]}" ] || fail 'wrong first missing asset'
-assert_mutation 1 upload; [ "${mutation[4]}" = "${all_assets[13]}" ] || fail 'wrong second missing asset'
+assert_mutation 0 upload; [ "${mutation[4]}" = "${all_assets[14]}" ] || fail 'wrong first missing asset'
+assert_mutation 1 upload; [ "${mutation[4]}" = "${all_assets[15]}" ] || fail 'wrong second missing asset'
 before=$(mutation_count); resume_command >/dev/null
 [ "$(mutation_count)" = "$before" ] || fail 'complete draft was uploaded again'
 
 for suffix in '' '-beta.3' '-rc.2'; do
-  reset_draft "$suffix"; seed_remote 14
+  reset_draft "$suffix"; seed_remote 16
   resume_command --publish --amd64-cleanup-receipt "$cleanup_receipt" >/dev/null
   [ "$(mutation_count)" = 1 ] && [ "$(cat "$state/draft")" = false ] || fail 'explicit publish did not finalize once'
   assert_mutation 0 edit
   if [ -n "$suffix" ]; then [ "${mutation[4]}" = --latest=false ] || fail 'prerelease became Latest'; else [ "${mutation[4]}" = --latest=true ] || fail 'stable release lost Latest'; fi
 done
 
-reset_draft; seed_remote 12
+reset_draft; seed_remote 14
 out=$(resume_command --publish --amd64-cleanup-receipt "$cleanup_receipt" --dry-run)
 [[ $out == *'gh release upload'* && $out == *'gh release edit'* && $out == *'no mutations performed'* ]] || fail 'resume preview incomplete'
 [ "$(mutation_count)" = 0 ] || fail 'resume preview mutated draft'
 
-reset_draft; seed_remote 14
+reset_draft; seed_remote 16
 printf 'false\n' > "$state/draft"; reject_resume 'unpublished draft'
 reset_draft; printf 'Other title\n' > "$state/title"; reject_resume 'tag/title/ID'
 reset_draft; printf 'v0.0.0\n' > "$state/tag"; reject_resume 'tag/title/ID'
@@ -423,29 +423,29 @@ reset_draft; export AUDIOLIB_RESUME_EXPECTED_FAIL=1; reject_resume 'official exp
 
 # Missing local assets and duplicate basenames cannot define a smaller contract.
 reset_draft
-saved=${all_assets[13]}; unset 'all_assets[13]'; reject_resume 'complete expected local asset set'
+saved=${all_assets[15]}; unset 'all_assets[15]'; reject_resume 'complete expected local asset set'
 all_assets+=("$saved"); all_assets+=("${all_assets[0]}"); reject_resume 'Duplicate local'
 reset_draft; printf 'bad checksum\n' > "${all_assets[1]}"; reject_resume 'Malformed local checksum'
 reset_draft
 hash=$(hash_file "${all_assets[0]}"); printf '%s  %s\r\n' "$hash" "$(basename "${all_assets[0]}")" > "${all_assets[1]}"
-seed_remote 14; resume_command >/dev/null; [ "$(mutation_count)" = 0 ] || fail 'CRLF checksum triggered upload'
+seed_remote 16; resume_command >/dev/null; [ "$(mutation_count)" = 0 ] || fail 'CRLF checksum triggered upload'
 
 # Network failure after one server-side accepted upload must not lose that asset.
-reset_draft; seed_remote 12
+reset_draft; seed_remote 14
 export AUDIOLIB_RESUME_UPLOAD_AFTER_STORE_FAIL=1
 if resume_command >/dev/null 2>&1; then fail 'upload failure hidden'; else status=$?; fi
-[ "$status" = 43 ] && [ "$(wc -l < "$state/assets" | tr -d '[:space:]')" = 13 ] || fail 'partial successful asset lost'
+[ "$status" = 43 ] && [ "$(wc -l < "$state/assets" | tr -d '[:space:]')" = 15 ] || fail 'partial successful asset lost'
 unset AUDIOLIB_RESUME_UPLOAD_AFTER_STORE_FAIL
 resume_command >/dev/null
-[ "$(mutation_count)" = 2 ] && [ "$(wc -l < "$state/assets" | tr -d '[:space:]')" = 14 ] || fail 'retry retransmitted completed asset'
-assert_mutation 1 upload; [ "${mutation[4]}" = "${all_assets[13]}" ] || fail 'retry selected an existing asset'
+[ "$(mutation_count)" = 2 ] && [ "$(wc -l < "$state/assets" | tr -d '[:space:]')" = 16 ] || fail 'retry retransmitted completed asset'
+assert_mutation 1 upload; [ "${mutation[4]}" = "${all_assets[15]}" ] || fail 'retry selected an existing asset'
 
 # A concurrent metadata change prevents final publication after the upload.
-reset_draft; seed_remote 12; export AUDIOLIB_RESUME_NOTES_RACE=1
+reset_draft; seed_remote 14; export AUDIOLIB_RESUME_NOTES_RACE=1
 if resume_command --publish --amd64-cleanup-receipt "$cleanup_receipt" >/dev/null 2>&1; then fail 'concurrent notes change published'; fi
 [ "$(mutation_count)" = 2 ] && [ "$(cat "$state/draft")" = true ] || fail 'changed notes reached publication'
 unset AUDIOLIB_RESUME_NOTES_RACE
-reset_draft; seed_remote 14
+reset_draft; seed_remote 16
 original_notes=$(cat "$notes")
 export AUDIOLIB_RESUME_NOTES_FILE_RACE=1 AUDIOLIB_RESUME_NOTES_PATH="$notes"
 if resume_command --publish --amd64-cleanup-receipt "$cleanup_receipt" >/dev/null 2>&1; then fail 'concurrent matching local/remote notes change published'; fi
@@ -473,11 +473,11 @@ stage_command -- "${all_assets[@]:0:4}" >/dev/null
 # Publish still requires the complete local contract and verifies staged assets.
 reject_draft 'complete expected local asset set' "$here/release-create.sh" "$tag" --resume-draft --publish --notes-file "$notes" -- "${all_assets[@]:0:4}"
 stage_command -- "${all_assets[@]}" >/dev/null
-[ "$(mutation_count)" = 14 ] && [ "$(wc -l < "$state/assets" | tr -d '[:space:]')" = 14 ] && [ "$(cat "$state/draft")" = true ] || fail 'complete staged set did not remain a draft'
+[ "$(mutation_count)" = 16 ] && [ "$(wc -l < "$state/assets" | tr -d '[:space:]')" = 16 ] && [ "$(cat "$state/draft")" = true ] || fail 'complete staged set did not remain a draft'
 assert_mutation 4 upload; [ "${mutation[4]}" = "${all_assets[4]}" ] || fail 'staging complete set retransmitted an earlier batch'
 resume_command --publish --amd64-cleanup-receipt "$cleanup_receipt" >/dev/null
-[ "$(mutation_count)" = 15 ] && [ "$(cat "$state/draft")" = false ] || fail 'finalization of a complete draft did more than publish once'
-assert_mutation 14 edit; [ "${mutation[4]}" = --latest=true ] || fail 'staged stable release lost Latest'
+[ "$(mutation_count)" = 17 ] && [ "$(cat "$state/draft")" = false ] || fail 'finalization of a complete draft did more than publish once'
+assert_mutation 16 edit; [ "${mutation[4]}" = --latest=true ] || fail 'staged stable release lost Latest'
 
 # Recover an interrupted pair by uploading only its missing checksum.
 reset_draft
@@ -744,7 +744,7 @@ reject_draft 'size/SHA256 conflicts' independent_command --pair-status --accepte
 
 # Finalization alone may mutate a fully staged, verified draft, once.
 for suffix in '' '-rc.2'; do
-  reset_draft "$suffix"; seed_remote 14
+  reset_draft "$suffix"; seed_remote 16
   reject_draft 'complete expected local asset set' publish_staged_command -- "${all_assets[@]:8:4}"
   if [ -z "$suffix" ]; then
     cp "$state/assets" "$state/all-uploaded"

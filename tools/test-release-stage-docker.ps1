@@ -36,6 +36,7 @@ function New-TestCase([string]$Name) {
 
 function Set-Ready($TestCase, [string]$Pair) {
     $archive = switch ($Pair) {
+        'cli-skill' { "AudioLibExplorer-$tag-cli-skill.zip" }
         'mac-client' { "AudioLibExplorer-$tag-macos-arm64.zip" }
         'win-client' { "AudioLibExplorer-$tag-win-x64-portable.zip" }
         'mac-server' { "AudioLibServer-$tag-macos-arm64.tar.gz" }
@@ -178,6 +179,7 @@ case "$archive" in
   "AudioLibServer-$tag-docker-linux-amd64.tar.gz") arch=amd64 ;;
   "AudioLibServer-$tag-docker-linux-arm64.tar.gz") arch=arm64 ;;
   "AudioLibExplorer-$tag-macos-arm64.zip") arch=mac-client ;;
+  "AudioLibExplorer-$tag-cli-skill.zip") arch=cli-skill ;;
   "AudioLibExplorer-$tag-win-x64-portable.zip") arch=win-client ;;
   "AudioLibServer-$tag-macos-arm64.tar.gz") arch=mac-server ;;
   "AudioLibServer-$tag-win-x64.zip") arch=win-server ;;
@@ -408,9 +410,9 @@ function git {
         }
         Let-WorkerFinish $shared 'first.mac-server'
         $null = Wait-WorkerMarker $shared $run 'upload.arm64.2.start'
-        foreach ($pair in 'mac-client','win-server','linux-server') { Set-Ready $shared $pair }
+        foreach ($pair in 'mac-client','win-server','linux-server','cli-skill') { Set-Ready $shared $pair }
         Start-Sleep -Milliseconds 1500
-        foreach ($pair in 'win-client','mac-client','win-server','linux-server') {
+        foreach ($pair in 'win-client','mac-client','win-server','linux-server','cli-skill') {
             if (Test-WorkerMarker $shared "upload.$pair.1.start") {
                 throw "A waiting pair ($pair) bypassed single-lane recovery."
             }

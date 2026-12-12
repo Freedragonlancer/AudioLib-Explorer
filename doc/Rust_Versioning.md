@@ -85,6 +85,7 @@ Search Metadata v2 的 0.9.0 发布记录见[0.9.0 迁移方案](Rust_Release_0.
 
 6. 发布产物附 SHA256：各平台打包器生成 `<archive>.sha256`，本机发布步骤把它连同包上传为 Release 资产，并写入发布说明正文。
    从 0.8.4 起，每个 Release 精确发布六个归档及各自的 `.sha256`，共十二个资产：Windows x64 客户端、Mac arm64 客户端、Mac arm64 服务端、Linux x64 服务端，以及 Docker linux/amd64、linux/arm64 离线镜像。文件名分别为 `AudioLibExplorer-<tag>-win-x64-portable.zip`、`AudioLibExplorer-<tag>-macos-arm64.zip`、`AudioLibServer-<tag>-macos-arm64.tar.gz`、`AudioLibServer-<tag>-linux-x64.tar.gz`、`AudioLibServer-<tag>-docker-linux-amd64.tar.gz`、`AudioLibServer-<tag>-docker-linux-arm64.tar.gz`。0.8.3 保留三个包、六个资产；0.8.2 及更早版本保持两个包、四个资产。Mac 客户端手动更新，Docker 导入镜像并重建容器；Windows 客户端及 Mac arm64、Linux x64 原生服务端保留程序内更新。从 0.8.5（首个纳入版本）起增加 Windows x64 服务端 `AudioLibServer-<tag>-win-x64.zip`，共七个归档、十四个资产（门槛常量见 `tools/verify-release-assets.ps1` 的 `$WindowsServerFirstVersion`）；0.8.4 及更早版本保持原资产集合，源码构建仍可用。详见 [Windows 服务端发布](Rust_Windows_Server_Release.md)。独立 Linux arm64 服务端包不发布。
+   从 1.2.0（含 beta 和 rc）起增加 `AudioLibExplorer-<tag>-cli-skill.zip` 及同名 `.sha256`，合计八个归档、十六个资产。在标签对应的提交执行 `./tools/package-agent-skill.ps1 -Tag <tag>`。只打包标签下六个公开文件，用户级绑定留在本机。
 
 规则1到5由 `tools/check-release.ps1` 检查，失败时列出错误并以非零退出。`tools/test-check-release.ps1` 在隔离合成Git资料库验证服务端单独升版、历史基线、读取上限及版本行，不创建本仓库标签或运行应用。0.9.0相对v0.8.7已升MINOR，满足服务端可写目标8→9的升版要求；0.9.4 相对 v0.9.3 为 PATCH，写目标未变，但新增 af1 完整格式与旧客户端边界须单独说明。版本预检不替代 feature 兼容检查、源码、实际包和平台验收。
 
