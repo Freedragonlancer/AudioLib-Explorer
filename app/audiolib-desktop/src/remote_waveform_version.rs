@@ -1,7 +1,8 @@
 // app/audiolib-desktop/src/remote_waveform_version.rs
 //! Strong original identities bind displayed Waveforms, audition and slice export.
 use super::*;
-use audiolib_remote::OriginalVersion;
+use audiolib_audio::reapeaks::{Stamp, detail::Pair};
+use audiolib_remote::{DetailReply, OriginalVersion};
 
 impl Controller {
     /// Force disk-cache coverage and observe admission without exposing runtime state.
@@ -111,24 +112,60 @@ impl Controller {
             .cache_directory
             .join("waveforms/server")
             .join(library.file_name().unwrap_or_default());
-        let json_path = directory.join(format!("{key}.json"));
-        let etag_path = directory.join(format!("{key}.etag"));
-        let receipt_path = directory.join(format!("{key}.source"));
-        let receipt = serde_json::to_vec(&(&expected.etag, expected.length))
-            .map_err(|error| error.to_string())?;
-        let receipt_matches = std::fs::metadata(&receipt_path)
-            .is_ok_and(|metadata| metadata.len() <= 8192)
-            && std::fs::read(&receipt_path).ok().as_deref() == Some(receipt.as_slice());
-        let stored = receipt_matches
-            .then(|| {
-                std::fs::read(&json_path)
-                    .ok()
-                    .and_then(|json| decode_server_waveform(&json, &request, rate).ok())
-            })
-            .flatten();
-        let known = stored
-            .as_ref()
-            .and_then(|_| std::fs::read_to_string(&etag_path).ok());
+        let native_path = directory.join(format!("{key}.reapeaks"));
+        let etag_path = directory.join(format!("{key}.rp-etag"));
+        // Unlike a snapshot filename, the source version survives catalogue refreshes.
+        let binding = serde_json::to_vec(&(
+            &source.state.library_id,
+            &key,
+            &expected.etag,
+            expected.length,
+        ))
+        .map_err(|e| e.to_string())?;
+        let decode = |pair: &Pair| -> Result<WaveformData, String> {
+            let detail = pair.decode(cancel).map_err(|e| e.to_string())?;
+            if detail.start != request.start_frame
+                || detail.wave.frames != frames
+                || detail.wave.sample_rate != rate
+            {
+                return Err("Unexpected native Waveform interval".into());
+            }
+            crate::progressive_waveform::validate_part(&detail.wave, frames, rate)?;
+            Ok(detail.wave)
+        };
+        let legacy = |json: &[u8]| -> Result<_, String> {
+            let (wave, total) = decode_server_detail(json, &request, rate)?;
+            let pair = Pair::new(&wave, request.start_frame, total, Stamp::default(), cancel).ok();
+            Ok((wave, pair))
+        };
+        let mut body = None;
+        let stored = Pair::load(&native_path, &binding)
+            .ok()
+            .and_then(|p| decode(&p).ok())
+            .or_else(|| {
+                let receipt_path = directory.join(format!("{key}.source"));
+                let receipt = serde_json::to_vec(&(&expected.etag, expected.length)).ok()?;
+                if !std::fs::symlink_metadata(&receipt_path)
+                    .is_ok_and(|m| m.is_file() && m.len() == receipt.len() as u64)
+                    || std::fs::read(&receipt_path).ok()? != receipt
+                {
+                    return None;
+                }
+                let path = directory.join(format!("{key}.json"));
+                let m = std::fs::symlink_metadata(&path).ok()?;
+                if !m.is_file() || m.len() > 64 * 1024 * 1024 {
+                    return None;
+                }
+                let (wave, pair) = legacy(&std::fs::read(path).ok()?).ok()?;
+                body = pair.map(|pair| (pair, None));
+                Some(wave)
+            });
+        let known = stored.as_ref().filter(|_| body.is_none()).and_then(|_| {
+            let meta = std::fs::symlink_metadata(&etag_path).ok()?;
+            (meta.is_file() && meta.len() < 8192)
+                .then(|| std::fs::read_to_string(&etag_path).ok())
+                .flatten()
+        });
         if known.is_none() && !*deferred_audio && !before.offline {
             self.wait_for_audio_start(id, cancel);
             *deferred_audio = true;
@@ -136,16 +173,25 @@ impl Controller {
         let fetched = if before.offline {
             None
         } else {
-            Some(source.client.waveform(id, &query, known.as_deref(), cancel))
+            Some(
+                source
+                    .client
+                    .detail_waveform(id, &query, known.as_deref(), false, cancel),
+            )
         };
-        let mut body = None;
         let data = match fetched {
-            Some(Ok(WaveformReply::Data { json, etag })) => {
-                let data = decode_server_waveform(&json, &request, rate)?;
-                body = Some((json, etag));
+            Some(Ok(DetailReply::Native { pair, etag })) => {
+                let data = decode(&pair)?;
+                body = Some((pair, etag));
                 Some(data)
             }
-            Some(Ok(WaveformReply::NotModified)) | None => stored,
+            Some(Ok(DetailReply::Legacy(WaveformReply::Data { json, etag }))) => {
+                let (data, pair) = legacy(&json)?;
+                body = pair.map(|p| (p, etag));
+                Some(data)
+            }
+            Some(Ok(DetailReply::Legacy(WaveformReply::NotModified) | DetailReply::Miss))
+            | None => stored,
             Some(Err(RemoteError::Cancelled)) => return Err("Cancelled".into()),
             Some(Err(_)) => stored,
         };
@@ -180,17 +226,14 @@ impl Controller {
         // A same-size replacement during this segment must never be published,
         // cached under the previous source or mixed into progressive rendering.
         self.check_remote_original_version(id, expected, cancel)?;
-        if let Some((json, etag)) = body
-            && std::fs::create_dir_all(&directory).is_ok()
-            && std::fs::write(&json_path, json).is_ok()
+        if let Some((pair, etag)) = body
+            && pair.store(&native_path, &binding).is_ok()
         {
             if let Some(etag) = etag {
                 let _ = std::fs::write(&etag_path, etag);
             } else {
                 let _ = std::fs::remove_file(&etag_path);
             }
-            // Exact version receipt is published last, after both guards.
-            let _ = std::fs::write(&receipt_path, receipt);
         }
         let mut remote = self.remote.lock().unwrap();
         if remote.waveforms.len() >= 64 {

@@ -138,7 +138,7 @@ curl -fsS "http://<server-host>:<port>/api/v1/health"
 
 **服务器上的资料库。** 根目录可以写在 `[[roots]]` 中，也可以在局域网管理页添加，或在 `manage_mode` 允许时从客户端添加。删除根目录会删除已索引的记录，磁盘上的音频文件保留。客户端在快照同步之后看到新记录。
 
-**升级。** 停止进程前，先排空扫描和已请求的 Metadata 写入。保留配置、资料库、SQLite 附属文件、令牌和音频目录。原生 Windows、macOS arm64 和 Linux x64 服务端在 `audiolib-migrate` 已经与 `audiolib-server` 放在一起之后，可以从管理页更新。从 0.9 之前的包第一次换上该布局时，需要手动解压。普通本地写入保持 schema 8。schema 9 是显式迁移：
+**升级。** 停止进程前，先排空扫描和已请求的 Metadata 写入。保留配置、资料库、SQLite 附属文件、令牌和音频目录。原生 Windows、macOS arm64 和 Linux x64 服务端在 `audiolib-migrate` 已经与 `audiolib-server` 放在一起之后，可以从管理页更新。从 0.9 之前的包第一次换上该布局时，需要手动解压。普通本地写入保持 schema 8。已发布的 v1.2.0 服务端需要显式启动 schema 8→9 迁移。本分支的服务端默认在启动时将受支持的旧库升级到 8，再自动迁移到 9。先备份并升级客户端。需要延后 8→9 时设置 `AUDIOLIB_DEFER_SCHEMA9=1`，在维护窗口检查状态后手动启动。管理员暂停、取消和回滚的决定会保留到下一次启动。详见[服务端迁移](doc/Rust_Schema9_Migration.md)。
 
 ```sh
 audiolib-migrate status --db /path/to/library.db

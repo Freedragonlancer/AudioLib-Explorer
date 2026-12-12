@@ -32,7 +32,7 @@ pub(super) fn local(lib: &Library, file: &AudioFile) -> Result<PathBuf> {
     );
     Ok(path)
 }
-fn remote(lib: &Library, file: &AudioFile) -> Result<(DownloadCache, DownloadItem)> {
+pub(super) fn remote(lib: &Library, file: &AudioFile) -> Result<(DownloadCache, DownloadItem)> {
     let item = DownloadItem {
         source: lib.client()?.download_source(file.id),
         file: file.clone(),

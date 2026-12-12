@@ -47,16 +47,94 @@ impl Drop for ControlLease {
     }
 }
 
-const TRACK: &str = "
-CREATE TABLE v9_checkpoint(singleton INTEGER PRIMARY KEY CHECK(singleton=1),phase TEXT NOT NULL,last_id INTEGER,done INTEGER NOT NULL,total INTEGER NOT NULL);
-INSERT INTO v9_checkpoint SELECT 1,'path_build',NULL,0,count(*) FROM folders;
-CREATE TABLE IF NOT EXISTS v9_control(singleton INTEGER PRIMARY KEY CHECK(singleton=1),cmd TEXT NOT NULL,requested_at TEXT NOT NULL);
-DELETE FROM v9_control;
-CREATE TABLE v9_dirty_dirs(id INTEGER PRIMARY KEY);
-CREATE TRIGGER v9_dir_insert AFTER INSERT ON folders BEGIN INSERT OR IGNORE INTO v9_dirty_dirs VALUES(new.id); END;
-CREATE TRIGGER v9_dir_update AFTER UPDATE OF folder_name,parent_id ON folders BEGIN INSERT OR IGNORE INTO v9_dirty_dirs VALUES(new.id); END;
-CREATE TRIGGER v9_dir_delete AFTER DELETE ON folders BEGIN INSERT OR IGNORE INTO v9_dirty_dirs VALUES(old.id); END;
-";
+// Use the same definitions to create and recognize our resumable state.
+// A name alone never gives us permission to clear or drop an extension.
+const TRACK: &[(&str, &str, &str, &str)] = &[
+    (
+        "v9_checkpoint",
+        "table",
+        "v9_checkpoint",
+        "CREATE TABLE v9_checkpoint(singleton INTEGER PRIMARY KEY CHECK(singleton=1),phase TEXT NOT NULL,last_id INTEGER,done INTEGER NOT NULL,total INTEGER NOT NULL);",
+    ),
+    (
+        "v9_control",
+        "table",
+        "v9_control",
+        "CREATE TABLE v9_control(singleton INTEGER PRIMARY KEY CHECK(singleton=1),cmd TEXT NOT NULL,requested_at TEXT NOT NULL);",
+    ),
+    (
+        "v9_dirty_dirs",
+        "table",
+        "v9_dirty_dirs",
+        "CREATE TABLE v9_dirty_dirs(id INTEGER PRIMARY KEY);",
+    ),
+    (
+        "v9_dir_insert",
+        "trigger",
+        "folders",
+        "CREATE TRIGGER v9_dir_insert AFTER INSERT ON folders BEGIN INSERT OR IGNORE INTO v9_dirty_dirs VALUES(new.id); END;",
+    ),
+    (
+        "v9_dir_update",
+        "trigger",
+        "folders",
+        "CREATE TRIGGER v9_dir_update AFTER UPDATE OF folder_name,parent_id ON folders BEGIN INSERT OR IGNORE INTO v9_dirty_dirs VALUES(new.id); END;",
+    ),
+    (
+        "v9_dir_delete",
+        "trigger",
+        "folders",
+        "CREATE TRIGGER v9_dir_delete AFTER DELETE ON folders BEGIN INSERT OR IGNORE INTO v9_dirty_dirs VALUES(old.id); END;",
+    ),
+];
+
+fn has_object(conn: &Connection, name: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?1 COLLATE NOCASE)",
+        [name],
+        |r| r.get(0),
+    )
+    .map_err(db_error)
+}
+
+pub(super) fn validate_objects(conn: &Connection, resume: bool) -> Result<()> {
+    use crate::schema::definition::matches_sql;
+    if conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_meta WHERE key='v9_dir_checkpoint')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(db_error)?
+    {
+        return Err(invalid(
+            "An unfinished local directory rebuild needs attention",
+        ));
+    }
+    for (name, sql) in [
+        ("audio_dir_search", dir_search::CREATE_DIR_FTS),
+        ("audio_dir_runs", dir_search::CREATE_RUNS),
+    ] {
+        if (resume || has_object(conn, name)?) && !matches_sql(conn, name, "table", name, sql)? {
+            return Err(invalid("Unrecognized directory index definition"));
+        }
+    }
+    for &(name, kind, table, sql) in TRACK {
+        let unexpected = if resume {
+            !matches_sql(conn, name, kind, table, sql)?
+        } else {
+            has_object(conn, name)?
+                && !(name == "v9_control"
+                    && version(conn)? == 9
+                    && matches_sql(conn, name, kind, table, sql)?)
+        };
+        if unexpected {
+            return Err(invalid("Unexpected schema-9 tracking object"));
+        }
+    }
+    Ok(())
+}
+
 const DROP_TRACK: &str = "DROP TRIGGER IF EXISTS v9_dir_insert; DROP TRIGGER IF EXISTS v9_dir_update; DROP TRIGGER IF EXISTS v9_dir_delete; DROP TABLE IF EXISTS v9_dirty_dirs; DROP TABLE IF EXISTS v9_checkpoint;";
 
 pub(super) fn prepare(conn: &mut Connection, cancel: &AtomicBool) -> Result<()> {
@@ -64,6 +142,7 @@ pub(super) fn prepare(conn: &mut Connection, cancel: &AtomicBool) -> Result<()> 
         conn.execute_batch("PRAGMA journal_mode=WAL;")
     })?;
     let tx = begin_write(conn, cancel)?;
+    validate_objects(&tx, false)?;
     // A prior explicit s8 experimental path rebuild is disposable derived state.
     tx.execute_batch("DROP TABLE IF EXISTS audio_dir_search; DROP TABLE IF EXISTS audio_dir_runs;")
         .map_err(db_error)?;
@@ -74,7 +153,14 @@ pub(super) fn prepare(conn: &mut Connection, cancel: &AtomicBool) -> Result<()> 
     dir_search::install_tracking(&tx)?;
     tx.execute("DELETE FROM audiolib_dir_dirty", [])
         .map_err(db_error)?;
-    tx.execute_batch(TRACK).map_err(db_error)?;
+    for &(_, _, _, sql) in TRACK {
+        tx.execute_batch(sql).map_err(db_error)?;
+    }
+    tx.execute(
+        "INSERT INTO v9_checkpoint SELECT 1,'path_build',NULL,0,count(*) FROM folders",
+        [],
+    )
+    .map_err(db_error)?;
     tx.execute(
         "DELETE FROM library_meta WHERE key IN ('search_path_rev','snapshot_format')",
         [],
@@ -177,11 +263,12 @@ pub(super) fn request_control(path: &Path, action: Action) -> Result<()> {
         // Publication won admission. Do not leave a stale command for a later run.
         return Ok(());
     }
-    if !exists(&conn, "v9_control")? {
+    if !exists(&conn, "v9_checkpoint")? {
         return Err(Error::Busy(
             "Migration is still preparing; retry control request".into(),
         ));
     }
+    validate_objects(&conn, true)?;
     conn.execute("INSERT INTO v9_control VALUES(1,?1,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(singleton) DO UPDATE SET cmd=excluded.cmd,requested_at=excluded.requested_at", [if action == Action::Cancel { "cancel" } else { "pause" }]).map_err(db_error)?;
     Ok(())
 }
@@ -211,6 +298,10 @@ pub(super) fn discard(path: &Path) -> Result<()> {
     if version(&tx)? != 8 {
         return Err(invalid("Cannot cancel a published migration; use rollback"));
     }
+    if !exists(&tx, "v9_checkpoint")? {
+        return Ok(());
+    }
+    validate_objects(&tx, true)?;
     drop_paths(&tx)?;
     put(&tx, "snapshot_format", completed_format(&tx, 8)?)?;
     tx.commit().map_err(db_error)
@@ -243,6 +334,7 @@ pub(super) fn publish(
     if identity(&tx)? != saved.library_id || version(&tx)? != 8 {
         return Err(invalid("Source changed before schema-9 publication"));
     }
+    validate_objects(&tx, true)?;
     // Replay all committed directory mutations, including insertions behind the cursor.
     let changed = tx
         .prepare("SELECT id FROM v9_dirty_dirs ORDER BY id")
@@ -306,6 +398,7 @@ pub(super) fn publish(
     }
     if cancel.load(Ordering::Acquire) {
         drop(tx);
+        saved.resume_on_startup = true;
         saved.report.state = State::Paused;
         save(path, saved)?;
         return Ok(());
@@ -340,6 +433,7 @@ pub(super) fn rollback(path: &Path, mut saved: Saved) -> Result<Report> {
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(db_error)?;
+    validate_objects(&tx, false)?;
     drop_paths(&tx)?;
     tx.execute(
         "DELETE FROM audiolib_schema_features WHERE feature IN ('search_path','vorbis_tags','vendor_metadata')",

@@ -3481,12 +3481,21 @@ impl Controller {
     }
 }
 
-/// Validate the server's source range before storing or reusing its peaks.
+#[cfg(test)]
 fn decode_server_waveform(
     json: &[u8],
     request: &WaveformRequest,
     sample_rate: u32,
 ) -> Result<WaveformData, String> {
+    decode_server_detail(json, request, sample_rate).map(|(wave, _)| wave)
+}
+
+/// Validate the server's source range before storing or reusing its peaks.
+fn decode_server_detail(
+    json: &[u8],
+    request: &WaveformRequest,
+    sample_rate: u32,
+) -> Result<(WaveformData, u64), String> {
     let value: serde_json::Value =
         serde_json::from_slice(json).map_err(|error| error.to_string())?;
     let start = value["start_frame"].as_u64();
@@ -3505,7 +3514,7 @@ fn decode_server_waveform(
         return Err("Remote Waveform source format does not match the request".into());
     }
     crate::progressive_waveform::validate_part(&data, expected_end - start, sample_rate)?;
-    Ok(data)
+    Ok((data, total))
 }
 
 /// The server-mode audition stream the engine plays.

@@ -387,7 +387,11 @@ fn child_same_size_remote_version() {
         .unwrap();
     server.offline.store(true, Ordering::Release);
     f.c.clear_remote_waveform_memory_for_test();
-    assert_eq!(segment(&f, &v2, 0).unwrap().peaks[0][0].max, 0.2);
+    let offline_peak = segment(&f, &v2, 0).unwrap().peaks[0][0].max;
+    assert!(
+        (offline_peak - 0.2).abs() <= 0.5 / 32768.,
+        "Offline RPKN must match v2 within half an LSB"
+    );
     let offline =
         f.c.prepare_remote_slice(
             &context,

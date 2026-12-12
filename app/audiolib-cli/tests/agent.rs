@@ -85,6 +85,120 @@ fn fixture(root: &Path) -> PathBuf {
     sounds
 }
 #[test]
+fn native_waveform_workflow_is_explicit_and_cache_misses_never_decode_in_cached_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let sounds = fixture(root);
+    let result = call(root, &["agent", "search", "metal"], None, 0);
+    let asset = result["data"]["results"][0]["asset_ref"].as_str().unwrap();
+    let cached = ["agent", "waveform", "--ref", asset, "--quality", "cached"];
+    let target = sounds.join("metal door 开.wav.reapeaks");
+    assert_eq!(call(root, &cached, None, 1)["error_code"], "CACHE_MISS");
+    assert!(!target.exists());
+    let build = ["agent", "build-peaks", "--ref", asset, "--mode", "adjacent"];
+    let saved = call(root, &build, Some(json!({"loudness":true})), 0);
+    let extra = call(
+        root,
+        &[
+            "agent",
+            "reapeaks",
+            "--path",
+            target.to_str().unwrap(),
+            "--analysis-level",
+            "1",
+            "--summary-only",
+        ],
+        None,
+        0,
+    );
+    assert_eq!(
+        extra["data"]["analysis"]["loudness_mean_square_ms"]
+            .as_array()
+            .unwrap()
+            .len(),
+        40
+    );
+    let exact = call(
+        root,
+        &[
+            "agent",
+            "waveform",
+            "--ref",
+            asset,
+            "--metrics",
+            "--summary-only",
+        ],
+        None,
+        0,
+    );
+    assert_eq!(exact["data"]["metrics"]["stereo_correlation"], -1.0);
+    assert_eq!(exact["data"]["metrics"]["mono_fold_power"], 0.0);
+    assert!(exact["data"]["metrics"]["true_peak_dbtp"].is_number());
+    assert_eq!(
+        call(root, &cached, Some(json!({"metrics":true})), 2)["error_code"],
+        "INVALID_INPUT"
+    );
+    assert_eq!(saved["data"]["format"], "RPKN");
+    assert!(fs::read(&target).unwrap().starts_with(b"RPKN"));
+    assert_eq!(call(root, &build, None, 1)["error_code"], "ALREADY_EXISTS");
+    let hit = call(root, &cached, None, 0);
+    assert_eq!(hit["data"]["origin"], "reapeaks");
+    assert!(hit["data"]["summary"][0]["rms_dbfs"].is_null());
+    assert_eq!(hit["data"]["end_frame"], 8000);
+    let fine = call(
+        root,
+        &[
+            "agent",
+            "waveform",
+            "--ref",
+            asset,
+            "--quality",
+            "auto",
+            "--start-frame",
+            "100",
+            "--end-frame",
+            "105",
+        ],
+        None,
+        0,
+    );
+    assert_eq!(fine["data"]["origin"], "audiolib_local");
+    assert_eq!(fine["data"]["bucket_frames"], 1);
+    assert_eq!(
+        call(
+            root,
+            &["agent", "waveform", "--ref", asset, "--quality", "exact"],
+            None,
+            0
+        )["data"]["origin"],
+        "audiolib_local"
+    );
+    fs::write(&target, b"broken").unwrap();
+    assert_eq!(call(root, &cached, None, 1)["error_code"], "CACHE_MISS");
+    let private = call(
+        root,
+        &["agent", "build-peaks", "--ref", asset, "--mode", "private"],
+        None,
+        0,
+    );
+    assert!(Path::new(private["data"]["path"].as_str().unwrap()).is_file());
+    assert_eq!(call(root, &cached, None, 0)["data"]["origin"], "reapeaks");
+    assert_eq!(fs::read(target).unwrap(), b"broken");
+    fs::remove_file(private["data"]["path"].as_str().unwrap()).unwrap();
+    let original = sounds.join("metal door 开.wav");
+    let cache = audiolib_core::config::AppConfig::load_in(root.join("profile"))
+        .unwrap()
+        .paths
+        .cache
+        .join("waveforms");
+    audiolib_audio::cached_waveform(&original, &cache, audiolib_audio::detail_request(8000, 2))
+        .unwrap();
+    let hit = call(root, &cached, None, 0);
+    assert_eq!(hit["data"]["origin"], "reapeaks_private");
+    assert!(hit["data"]["summary"][0]["rms_dbfs"].is_number());
+}
+
+#[test]
 fn waveform_preserves_source_ranges_rms_colors_and_staleness() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -674,6 +788,36 @@ fn server_snapshot_is_scoped_and_original_download_never_uses_preview() {
                 "Content-Type: application/json".into(),
             );
         }
+        if req.contains("/waveform/cached?") {
+            let peak = audiolib_audio::WaveformPeak {
+                min: -0.25,
+                max: 0.25,
+                rms: 0.25,
+                ..Default::default()
+            };
+            let wave = audiolib_audio::WaveformData {
+                sample_rate: 8000,
+                channels: 2,
+                frames: 1,
+                samples_per_pixel: 1,
+                peaks: vec![vec![peak]; 2],
+            };
+            let pair = audiolib_audio::reapeaks::detail::Pair::new(
+                &wave,
+                20,
+                8000,
+                Default::default(),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap();
+            return (
+                pair.packet(),
+                format!(
+                    "Content-Type: {}",
+                    audiolib_audio::reapeaks::detail::MEDIA_TYPE
+                ),
+            );
+        }
         if req.contains("/waveform?") {
             assert!(
                 req.to_ascii_lowercase()
@@ -766,6 +910,16 @@ fn server_snapshot_is_scoped_and_original_download_never_uses_preview() {
     assert_eq!(peaks["data"]["origin"], "audiolib_server");
     assert_eq!(peaks["data"]["summary"][0]["peak_range"], json!([20, 21]));
     assert!(peaks["data"]["peaks"][0][0][3].is_null());
+    for (quality, origin) in [("cached", "reapeaks_server"), ("auto", "audiolib_server")] {
+        let reply = call(
+            root,
+            &["agent", "waveform", "--ref", asset, "--quality", quality],
+            Some(json!({"buckets":64,"colors":false,"start_frame":20,"end_frame":21})),
+            0,
+        );
+        assert_eq!(reply["data"]["origin"], origin);
+        assert_eq!(reply["data"]["peaks"][0][0][2], 0.25);
+    }
     let path = call(root, &["agent", "resolve", "--ref", asset], None, 0);
     assert_eq!(path["data"]["cached"], true);
     assert_eq!(

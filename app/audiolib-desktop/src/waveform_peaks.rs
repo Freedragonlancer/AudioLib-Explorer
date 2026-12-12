@@ -2,22 +2,10 @@
 //! Resident whole-source peaks. Navigation touches only bins behind visible pixels.
 use audiolib_audio::{WaveformData, WaveformPeak, WaveformRequest};
 
-/// Allows 1024 distinct columns at 128x for ordinary mono/stereo recordings.
-pub(crate) const MAX_COLUMNS: usize = 128 * 1024;
-const MAX_PEAKS: usize = 512 * 1024;
+#[cfg(test)]
+use audiolib_audio::DETAIL_PEAKS as MAX_PEAKS;
+pub(crate) use audiolib_audio::{DETAIL_COLUMNS as MAX_COLUMNS, detail_request as source_request};
 const FANOUT: usize = 4;
-
-pub(crate) fn source_request(frames: u64, channels: u16) -> WaveformRequest {
-    let columns = MAX_COLUMNS.min(MAX_PEAKS / usize::from(channels.max(1)));
-    WaveformRequest {
-        start_frame: 0,
-        end_frame: Some(frames),
-        samples_per_pixel: frames
-            .div_ceil(columns as u64)
-            .clamp(1, u64::from(u32::MAX)) as u32,
-        include_colors: true,
-    }
-}
 
 /// Each successive level summarizes four adjacent bins per channel. Use finer
 /// bins at pixel boundaries so a transient cannot bleed across the viewport.
@@ -58,6 +46,22 @@ impl ResidentPeaks {
         Self { base, levels }
     }
 
+    /// A whole-source REAPER cache can be coarser than a zoomed-in pixel.
+    /// Only decode the visible interval, and only when it adds resolution.
+    pub(crate) fn refinement(&self, start: f64, end: f64, width: u32) -> Option<WaveformRequest> {
+        let rate = f64::from(self.base.sample_rate);
+        let a = ((start * rate).round() as u64).min(self.base.frames);
+        let b = ((end * rate).round() as u64).min(self.base.frames);
+        let width = width.clamp(1, 8192);
+        let spp = b.saturating_sub(a).div_ceil(u64::from(width));
+        (spp > 0 && spp < u64::from(self.base.samples_per_pixel)).then_some(WaveformRequest {
+            start_frame: a,
+            end_frame: Some(b),
+            samples_per_pixel: spp as u32,
+            include_colors: true,
+        })
+    }
+
     pub(crate) fn viewport(&self, start: f64, end: f64, width: u32) -> WaveformData {
         project(&self.base, &self.levels, start, end, width)
     }
@@ -93,6 +97,13 @@ fn project(
         .iter()
         .enumerate()
         .map(|(channel, lane)| {
+            // Beyond one sample per pixel, connect the original sample centres.
+            // Round each centre to its nearest display column so even a single
+            // full-scale hit still reaches the original amplitude. No smoothing
+            // or synthetic samples enter the peak file or the analysis API.
+            if spp == 1 && span > 1 && span < width && end <= lane.len() as u64 {
+                return expand_samples(&lane[start as usize..end as usize], width);
+            }
             (0..width)
                 .map(|x| {
                     let a = edge(x).min(base.frames.saturating_sub(1));
@@ -136,6 +147,28 @@ fn project(
         samples_per_pixel: span.div_ceil(width).clamp(1, u64::from(u32::MAX)) as u32,
         peaks,
     }
+}
+
+fn expand_samples(lane: &[WaveformPeak], width: u64) -> Vec<WaveformPeak> {
+    let n = lane.len() as u64;
+    let center = |i: u64| ((2 * i + 1) * width) / (2 * n);
+    let mut i = 0;
+    (0..width)
+        .map(|x| {
+            while i + 1 < n && center(i + 1) <= x {
+                i += 1;
+            }
+            let mut sample = lane[i as usize].clone();
+            if i + 1 < n && x > center(i) {
+                let t = (x - center(i)) as f32 / (center(i + 1) - center(i)) as f32;
+                let next = &lane[i as usize + 1];
+                sample.min += (next.min - sample.min) * t;
+                sample.max += (next.max - sample.max) * t;
+                sample.rms += (next.rms - sample.rms) * t;
+            }
+            sample
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -229,6 +262,34 @@ mod tests {
     }
 
     #[test]
+    fn waveform_sample_zoom_connects_actual_points_without_peak_loss_or_spill() {
+        let data = WaveformData {
+            sample_rate: 1000,
+            channels: 1,
+            frames: 5,
+            samples_per_pixel: 1,
+            peaks: vec![
+                [-0.9, 0., 1., -0.5, 0.9]
+                    .into_iter()
+                    .map(|v| WaveformPeak {
+                        min: v,
+                        max: v,
+                        ..Default::default()
+                    })
+                    .collect(),
+            ],
+        };
+        let resident = ResidentPeaks::new(data);
+        let zoomed = resident.viewport(0.001, 0.004, 12);
+        let p = &zoomed.peaks[0];
+        assert_eq!(
+            (p[0].max, p[4].max, p[6].max, p[8].max, p[11].max),
+            (0., 0.5, 1., 0.25, -0.5)
+        );
+        assert_eq!(resident.viewport(0.001, 0.004, 1).peaks[0][0].max, 1.);
+    }
+
+    #[test]
     fn waveform_continuous_zoom_renders_complete_stereo_views() {
         let columns = MAX_COLUMNS;
         let rate = 48000;
@@ -255,6 +316,17 @@ mod tests {
             samples_per_pixel: spp,
             peaks: vec![lane.clone(), lane],
         });
+        assert!(resident.refinement(0., duration, 1440).is_none());
+        let detail = resident.refinement(0.25, 0.26, 1440).unwrap();
+        assert_eq!(
+            (
+                detail.start_frame,
+                detail.end_frame,
+                detail.samples_per_pixel
+            ),
+            (12000, Some(12480), 1)
+        );
+        assert!(resident.refinement(duration, duration + 1., 1440).is_none());
         for studio in [false, true] {
             let mut samples = Vec::new();
             for i in 0..96 {

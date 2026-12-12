@@ -503,6 +503,7 @@ dependencies = [
  "blowfish",
  "cpal",
  "encoding_rs",
+ "ring",
  "roxmltree",
  "rubato",
  "rustfft",

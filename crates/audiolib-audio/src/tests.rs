@@ -348,7 +348,14 @@ fn cache_fingerprint_changes_when_source_changes() {
     let second = cached_waveform(&path, &cache, WaveformRequest::default()).unwrap();
     assert_eq!(second.peaks[0][0].min, -0.5);
     assert_eq!(second.frames, 2);
-    assert_eq!(fs::read_dir(cache).unwrap().count(), 2);
+    assert_eq!(
+        fs::read_dir(cache)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|s| s == "reapeaks"))
+            .count(),
+        2
+    );
 }
 #[test]
 fn metadata_rejects_truncated_chunk() {
@@ -443,20 +450,34 @@ fn spectral_noise_tone_noise_survives_zoom_and_cache_rebuild() {
                 assert!(color[0] > color[2] + 70 && color[1] > color[2] + 70);
             }
         }
-        let cache_path = fs::read_dir(&cache)
+        let native = fs::read_dir(&cache)
             .unwrap()
-            .next()
-            .unwrap()
+            .flatten()
+            .find(|e| e.path().extension().is_some_and(|v| v == "reapeaks"))
             .unwrap()
             .path();
-        let mut stale: serde_json::Value =
-            serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
-        // Existing v4 analysis is reusable even when it contains the old vivid
-        // palette. Refresh RGB on read without rewriting/reanalyzing the cache.
+        let fingerprint = u64::from_str_radix(
+            native
+                .file_stem()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .strip_prefix("al-detail-")
+                .unwrap(),
+            16,
+        )
+        .unwrap();
+        let cache_path = cache.join(format!("{fingerprint:016x}.json"));
+        let mut stale = serde_json::json!({"version":4,"fingerprint":fingerprint,"waveform":wave});
+        // Reconstruct a v1.2 cache. The palette must be refreshed using the cached
+        // features without relying on any RGB stored by the old client.
         let tone_index = (3 * 48000 / samples_per_pixel) as usize;
         stale["waveform"]["peaks"][0][tone_index]["color"] = serde_json::json!([243, 243, 24]);
+        stale["waveform"]["peaks"][0][tone_index]["rms"] = serde_json::json!(0.123);
         let old_palette = serde_json::to_vec(&stale).unwrap();
         fs::write(&cache_path, &old_palette).unwrap();
+        fs::remove_file(&native).unwrap();
+        fs::remove_file(native.with_extension("almeta")).unwrap();
         let recolored = cached_waveform(&path, &cache, request.clone()).unwrap();
         assert_eq!(
             recolored.peaks[0][tone_index].color,
@@ -466,15 +487,25 @@ fn spectral_noise_tone_noise_survives_zoom_and_cache_rebuild() {
             recolored.peaks[0][tone_index].min,
             wave.peaks[0][tone_index].min
         );
+        assert_eq!(recolored.peaks[0][tone_index].rms, 0.123);
         assert_eq!(fs::read(&cache_path).unwrap(), old_palette);
+        let saved = fs::read(&native).unwrap();
+        assert!(saved.starts_with(b"RPKN") || saved.starts_with(b"RPKL"));
+        // The new pair wins over an obsolete JSON version after migration.
         stale["version"] = 3.into();
         stale["waveform"]["peaks"][0][12]["color"] = serde_json::json!([142, 142, 142]);
         fs::write(&cache_path, serde_json::to_vec(&stale).unwrap()).unwrap();
+        let warm = cached_waveform(&path, &cache, request.clone()).unwrap();
+        assert_eq!(warm.peaks[0][tone_index].rms, 0.123);
+        assert_eq!(fs::read(&native).unwrap(), saved);
+        fs::write(&native, b"interrupted").unwrap();
         let rebuilt = cached_waveform(&path, &cache, request).unwrap();
         assert_eq!(rebuilt.peaks[0][12].color, Some(SPECTRAL_PEAK_BASE));
-        let saved: serde_json::Value =
-            serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
-        assert_eq!(saved["version"], 4);
+        assert_eq!(
+            rebuilt.peaks[0][tone_index].rms,
+            wave.peaks[0][tone_index].rms
+        );
+        assert_ne!(fs::read(&native).unwrap(), b"interrupted");
     }
 }
 

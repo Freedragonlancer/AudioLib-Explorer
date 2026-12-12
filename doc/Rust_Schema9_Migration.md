@@ -14,9 +14,12 @@ audiolib-migrate cancel --db ./library.db
 audiolib-migrate rollback --db ./library.db
 ```
 
-`startup` 与 `start` 相同，但尊重 `AUDIOLIB_DEFER_SCHEMA9=1`。服务端以管理员
-显式启动迁移；普通桌面数据库打开仍以 schema 8 为写入目标。迁移后的服务端可重新打开
-schema 9。命令不会创建缺失的库，也不会接管无关 SQLite 文件。
+已发布的 v1.2.0 服务端需要显式启动 schema 8→9 迁移。本分支的服务进程在对外就绪前默认执行 `startup`。受支持的旧库先按原流程备份并升级至完整 schema 8，再为 8→9 单独保留经校验的回滚备份。已完成的 schema 9 直接校验打开。普通桌面可写库和嵌入式打开不触发 8→9。详情 Waveform 的 `.reapeaks` 和配套数据是派生缓存，预览仍沿用原格式，升级不需要重建波形或写入源音频。
+
+- 发布前先备份并确认有足够空间。要延后 8→9，在启动服务前设置 `AUDIOLIB_DEFER_SCHEMA9=1`，移除后重启或由管理员执行 `start`。此设置不阻止旧库升级到 8。
+- 正常停机中断或进程意外退出后，重启会验证备份和检查点再续跑。管理员主动暂停、取消或回滚后，重启保留该选择。旧版无法区分原因的暂停也保留，确认后用 `resume` 或 `start`。
+- 迁移期间 `/health` 显示 `starting` 和阶段进度，普通业务接口暂时返回 503。错误时检查服务日志和 `audiolib-migrate status`，服务会退避重试。不要删除迁移记录或替换 SQLite 边车文件。未知版本、无关库、保留对象冲突及未完成的本地目录重建需先人工核对。
+- 验收以 `/health` 返回 `ok` 后的 schema 和 `/capabilities` 的 `library_schema.current` 为准。兼容策略允许时，旧客户端收到的 WAV-only 快照仍为 schema 8。
 
 命令最后一行与 `/admin/api/migration/status`、
 `POST /admin/api/migration/{start,pause,resume,cancel,rollback}` 返回相同的

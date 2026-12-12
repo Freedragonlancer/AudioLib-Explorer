@@ -406,7 +406,19 @@ impl Controller {
         ui.on_wave_selection_drag_ended(move || c.end_slice_drag());
         let c = self.clone();
         ui.on_wave_selection_gesture_changed(move |active| {
-            c.wave_selection_gesture.store(active, Ordering::Release);
+            // Freeze an in-flight zoom at the same range the selection captured.
+            if active {
+                let queue = c.waveform_job.lock().unwrap();
+                let mut view = c.wave_view.lock().unwrap();
+                if let Some(displayed) = queue.displayed
+                    && view.1.zoom != displayed.zoom
+                {
+                    view.1.zoom = displayed.zoom;
+                    view.1.scroll = displayed.scroll;
+                    queue.viewport_cancel.store(true, Ordering::Release);
+                    c.waveform_wake.notify_one();
+                }
+            }
         });
         let c = self.clone();
         ui.on_slice_export_directory_requested(move || c.browse_slice_directory());
@@ -453,7 +465,6 @@ impl Controller {
         drop(state);
         self.slice_preview_jobs.clear_pending();
         self.slice_render_jobs.clear_pending();
-        self.wave_selection_gesture.store(false, Ordering::Release);
         selection_ui_clear(ui);
         ui.set_wave_selection_identity(source.key.clone().into());
         self.command(AudioCommand::ClearRange);
@@ -475,7 +486,6 @@ impl Controller {
         drop(state);
         self.slice_preview_jobs.clear_pending();
         self.slice_render_jobs.clear_pending();
-        self.wave_selection_gesture.store(false, Ordering::Release);
         post(self.ui.clone(), |ui| {
             selection_ui_clear(&ui);
             ui.set_wave_selection_identity("".into());
@@ -661,7 +671,6 @@ impl Controller {
             }
             .into(),
         );
-        self.wave_follow_paused.store(true, Ordering::Release);
         self.metadata_wake.notify_all();
         self.preview_wave_selection(selection.clone(), barrier);
         self.prepare_wave_slice(selection);
