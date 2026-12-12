@@ -226,6 +226,12 @@ pub fn router_with_request_timeout(service: impl Into<Service>, timeout: Duratio
             "/audio/{id}/waveform",
             get(audio_waveform).route_layer(middleware::map_response(vary_accept_encoding)),
         )
+        .route(
+            "/audio/{id}/waveform/cached",
+            get(audio_waveform)
+                .layer(Extension(crate::waveform::Format::Cached))
+                .route_layer(middleware::map_response(vary_accept_encoding)),
+        )
         .route("/audio/{id}/artwork", get(audio_artwork))
         .route("/albums/{id}/artwork", get(album_artwork))
         .route_layer(middleware::from_fn_with_state(
@@ -2183,6 +2189,7 @@ impl Stream for ChannelBody {
 /// Query string of `/audio/{id}/waveform`; other parameters are ignored.
 #[derive(Deserialize)]
 struct WaveformQuery {
+    format: Option<String>,
     buckets: Option<String>,
     colors: Option<String>,
     start_frame: Option<String>,
@@ -2202,6 +2209,7 @@ impl Drop for CancelOnDrop {
 /// `GET`/`HEAD /audio/{id}/waveform`: cached peak summary of the file
 /// (doc/api/README.md §9). Waits for one of `max_waveforms` slots; not time-limited.
 async fn audio_waveform(
+    mode: Option<Extension<crate::waveform::Format>>,
     Extension(state): Extension<AppState>,
     Path(raw_id): Path<String>,
     query: Result<Query<WaveformQuery>, QueryRejection>,
@@ -2211,6 +2219,16 @@ async fn audio_waveform(
     let Query(query) = query.map_err(|rejection| {
         ApiError::validation(format!("Invalid query string: {}", rejection.body_text()))
     })?;
+    use crate::waveform::Format;
+    let format = if let Some(Extension(f)) = mode {
+        f
+    } else {
+        match query.format.as_deref() {
+            None | Some("json") => Format::Json,
+            Some("reapeaks-v1") => Format::Native,
+            _ => return Err(ApiError::validation("Invalid waveform format")),
+        }
+    };
     let params = WaveformParams::parse(
         query.buckets.as_deref(),
         query.colors.as_deref(),
@@ -2232,10 +2250,10 @@ async fn audio_waveform(
     let progress = OpenProgress::default();
     let reporter = progress.clone();
     let task = tokio::task::spawn_blocking(move || {
-        state.waveform(
+        state.waveform_format(
             id,
             &params,
-            zstd,
+            (zstd, format),
             if_none_match.as_deref(),
             &cancel,
             &reporter,
@@ -2244,6 +2262,11 @@ async fn audio_waveform(
     let reply = watch_open(id, "Waveform", task, &progress).await?;
     let cache_control = HeaderValue::from_static("private, no-cache");
     Ok(match reply {
+        WaveformReply::CacheMiss => (
+            StatusCode::NO_CONTENT,
+            [(header::CACHE_CONTROL, "private, no-store")],
+        )
+            .into_response(),
         WaveformReply::NotModified { etag } => {
             let mut response = StatusCode::NOT_MODIFIED.into_response();
             let headers = response.headers_mut();
@@ -2257,7 +2280,11 @@ async fn audio_waveform(
             let headers = response.headers_mut();
             headers.insert(
                 header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
+                HeaderValue::from_static(if format == Format::Json {
+                    "application/json"
+                } else {
+                    audiolib_audio::reapeaks::detail::MEDIA_TYPE
+                }),
             );
             headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
             headers.insert(header::ETAG, header_value(etag)?);

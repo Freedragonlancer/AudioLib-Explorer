@@ -11,8 +11,10 @@ mod engine;
 #[cfg(test)]
 mod format_pipeline_tests;
 mod list_waveform;
+pub mod measure;
 mod mp3_metadata;
 mod pcm_layout;
+pub mod reapeaks;
 #[cfg(test)]
 mod riff_boundary_tests;
 mod slice;
@@ -52,7 +54,8 @@ pub use vorbis_metadata::{VORBIS_METADATA_VERSION, is_supported_audio_extension}
 pub use wav::{probe, probe_file_with_artwork, probe_with_artwork};
 pub use wav_metadata::{Artwork, WAV_METADATA_VERSION};
 pub use waveform::{
-    CACHE_VERSION as WAVEFORM_CACHE_VERSION, WaveformData, WaveformPeak, WaveformRequest,
-    cached_waveform, cached_waveform_with_cancel, summary_waveform_with_read_buffer, waveform,
-    waveform_file_range, waveform_with_cancel, waveform_with_read_buffer,
+    CACHE_VERSION as WAVEFORM_CACHE_VERSION, DETAIL_COLUMNS, DETAIL_PEAKS, WaveformData,
+    WaveformPeak, WaveformRequest, cached_waveform, cached_waveform_with_cancel, detail_request,
+    resident_detail, summary_waveform_with_read_buffer, waveform, waveform_file_range,
+    waveform_file_range_measured, waveform_with_cancel, waveform_with_read_buffer,
 };

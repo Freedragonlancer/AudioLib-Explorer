@@ -179,6 +179,26 @@ pub enum WaveformReply {
     Data { json: Vec<u8>, etag: Option<String> },
 }
 
+/// Negotiated Waveform representation. A legacy JSON response is never a native cache hit.
+pub enum DetailReply {
+    /// A validated binary envelope and its HTTP validator.
+    Native {
+        pair: audiolib_audio::reapeaks::detail::Pair,
+        etag: Option<String>,
+    },
+    /// Older server response or conditional hit.
+    Legacy(WaveformReply),
+    /// The requested cache entry was unavailable.
+    Miss,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetailMode {
+    Json,
+    Native,
+    Cached,
+}
+
 /// Identity headers returned with `GET /library/snapshot`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SnapshotMeta {
@@ -793,8 +813,45 @@ impl RemoteClient {
         if_none_match: Option<&str>,
         cancel: &AtomicBool,
     ) -> Result<WaveformReply> {
+        match self.fetch_waveform(id, query, if_none_match, DetailMode::Json, cancel)? {
+            DetailReply::Legacy(reply) => Ok(reply),
+            _ => Err(RemoteError::Protocol("Expected JSON waveform".into())),
+        }
+    }
+
+    /// Request a native detail. A separate strict endpoint prevents legacy servers
+    /// ignoring a query parameter from starting a decode on a cache-only request.
+    pub fn detail_waveform(
+        &self,
+        id: i64,
+        query: &WaveformQuery,
+        if_none_match: Option<&str>,
+        only_cached: bool,
+        cancel: &AtomicBool,
+    ) -> Result<DetailReply> {
+        let mode = if only_cached {
+            DetailMode::Cached
+        } else {
+            DetailMode::Native
+        };
+        self.fetch_waveform(id, query, if_none_match, mode, cancel)
+    }
+
+    fn fetch_waveform(
+        &self,
+        id: i64,
+        query: &WaveformQuery,
+        if_none_match: Option<&str>,
+        mode: DetailMode,
+        cancel: &AtomicBool,
+    ) -> Result<DetailReply> {
+        let suffix = if mode == DetailMode::Cached {
+            "/cached"
+        } else {
+            ""
+        };
         let mut path = format!(
-            "/audio/{id}/waveform?buckets={}&colors={}",
+            "/audio/{id}/waveform{suffix}?buckets={}&colors={}",
             query.buckets.clamp(64, 8192),
             u8::from(query.colors)
         );
@@ -803,6 +860,9 @@ impl RemoteClient {
         }
         if let Some(end) = query.end_frame {
             path.push_str(&format!("&end_frame={end}"));
+        }
+        if mode == DetailMode::Native {
+            path.push_str("&format=reapeaks-v1");
         }
         let url = format!("{}{path}", self.api);
         let token = (!self.token.is_empty()).then(|| format!("Bearer {}", self.token));
@@ -848,14 +908,15 @@ impl RemoteClient {
             &mut |_| {},
         )?;
         match status {
-            304 => Ok(WaveformReply::NotModified),
+            304 => Ok(DetailReply::Legacy(WaveformReply::NotModified)),
+            204 if mode == DetailMode::Cached => Ok(DetailReply::Miss),
             200 => {
                 let json = match encoding.as_deref() {
                     Some(value) if value.eq_ignore_ascii_case("zstd") => {
                         let mut json = Vec::new();
                         zstd::stream::read::Decoder::new(body.as_slice())
                             .and_then(|decoder| {
-                                decoder.take(MAX_WAVEFORM_BYTES).read_to_end(&mut json)
+                                decoder.take(MAX_WAVEFORM_BYTES + 1).read_to_end(&mut json)
                             })
                             .map_err(|error| {
                                 RemoteError::Protocol(format!("{context}: zstd: {error}"))
@@ -870,7 +931,19 @@ impl RemoteClient {
                         )));
                     }
                 };
-                Ok(WaveformReply::Data { json, etag })
+                if json.len() as u64 > MAX_WAVEFORM_BYTES {
+                    return Err(RemoteError::Protocol("Oversized waveform".into()));
+                }
+                if mode != DetailMode::Json && json.starts_with(b"ALRP") {
+                    let pair = audiolib_audio::reapeaks::detail::Pair::from_packet(&json).map_err(
+                        |e| RemoteError::Protocol(format!("Invalid native waveform: {e}")),
+                    )?;
+                    Ok(DetailReply::Native { pair, etag })
+                } else if mode == DetailMode::Cached {
+                    Ok(DetailReply::Miss)
+                } else {
+                    Ok(DetailReply::Legacy(WaveformReply::Data { json, etag }))
+                }
             }
             401 if self.token.is_empty() => Err(RemoteError::TokenRequired(context)),
             _ => Err(RemoteError::from_audio_response(
@@ -2052,6 +2125,61 @@ mod tests {
         assert!(written > 0);
         assert_eq!(std::fs::read(target).unwrap(), b"existing snapshot");
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn waveform_native_packet_and_strict_cache_miss() {
+        use audiolib_audio::{WaveformData, WaveformPeak, reapeaks::detail::Pair};
+        let wave = WaveformData {
+            sample_rate: 44100,
+            channels: 1,
+            frames: 1,
+            samples_per_pixel: 1,
+            peaks: vec![vec![WaveformPeak {
+                min: -0.5,
+                max: -0.5,
+                rms: 0.5,
+                ..Default::default()
+            }]],
+        };
+        let cancel = AtomicBool::new(false);
+        let packet = Pair::new(&wave, 2, 4, Default::default(), &cancel)
+            .unwrap()
+            .packet();
+        let server = TestServer::start(move |req| {
+            if req.path.contains("/cached?") {
+                return TestResponse::bytes(204, vec![]);
+            }
+            assert!(req.path.ends_with("&format=reapeaks-v1"));
+            let mut bytes = packet.clone();
+            if req.path.contains("/8/") {
+                bytes[20] ^= 1;
+            }
+            TestResponse::bytes(200, zstd::encode_all(bytes.as_slice(), 3).unwrap())
+                .with_header("Content-Encoding", "zstd")
+        });
+        let client = RemoteClient::new(&server.url, "").unwrap();
+        let query = WaveformQuery {
+            buckets: 64,
+            colors: false,
+            start_frame: Some(2),
+            end_frame: Some(3),
+        };
+        let DetailReply::Native { pair, .. } = client
+            .detail_waveform(7, &query, None, false, &cancel)
+            .unwrap()
+        else {
+            panic!("Expected a native packet")
+        };
+        assert_eq!(pair.decode(&cancel).unwrap().start, 2);
+        assert!(matches!(
+            client.detail_waveform(7, &query, None, true, &cancel),
+            Ok(DetailReply::Miss)
+        ));
+        assert!(matches!(
+            client.detail_waveform(8, &query, None, false, &cancel),
+            Err(RemoteError::Protocol(_))
+        ));
     }
 
     #[test]

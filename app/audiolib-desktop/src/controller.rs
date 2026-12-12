@@ -6384,6 +6384,29 @@ impl Controller {
             job.source = source.clone();
             let (start, end) = job.view.range(job.duration);
             self.publish_waveform(&job, &peaks.viewport(start, end, job.width), 1.0);
+            // Keep navigation responsive while the worker resolves the finer layer.
+            if let Some(req) = peaks.refinement(start, end, job.width)
+                && !job.cancel.load(Ordering::Acquire)
+                && self.waveform_generation.load(Ordering::Acquire) == job.generation
+            {
+                let fine = if let Some(version) = &job.source.remote_version {
+                    self.remote_waveform(&job.source.file, req, &job.cancel, version, |_, _| {})
+                        .ok()
+                } else {
+                    audiolib_audio::waveform_with_cancel(
+                        Path::new(&job.source.file.file_path),
+                        req,
+                        &job.cancel,
+                    )
+                    .ok()
+                };
+                if let Some(data) = fine
+                    && job.source.check_local_version().is_ok()
+                {
+                    let fine = crate::waveform_peaks::ResidentPeaks::new(data);
+                    self.publish_waveform(&job, &fine.viewport(0., end - start, job.width), 1.0);
+                }
+            }
         }
     }
 
@@ -6413,7 +6436,32 @@ impl Controller {
                 },
             )?,
             None => {
-                let cache = self.config.lock().unwrap().paths.cache.join("waveforms");
+                use audiolib_audio::reapeaks::discovery::{Shared, configured_root};
+                let root = self.config.lock().unwrap().paths.cache.clone();
+                let path = Path::new(&job.source.file.file_path);
+                let cache = root.join("waveforms");
+                let shared = Shared::find(path, configured_root().as_deref())
+                    .or_else(|| Shared::find(path, Some(&root.join("reapeaks"))));
+                if let Some(mut shared) = shared
+                    && shared
+                        .header
+                        .spectral_count()
+                        .is_some_and(|count| count > 0)
+                    && shared.header.sample_rate == job.source.file.sample_rate
+                    && shared.header.channels == job.source.file.channels
+                    && let Ok(env) = shared.read(
+                        0,
+                        shared.frames,
+                        crate::waveform_peaks::MAX_COLUMNS
+                            .min(audiolib_audio::DETAIL_PEAKS / usize::from(shared.header.channels))
+                            as u32,
+                        true,
+                        &job.cancel,
+                    )
+                {
+                    job.source.check_local_version()?;
+                    return Ok(crate::waveform_peaks::ResidentPeaks::new(env.wave));
+                }
                 audiolib_audio::cached_waveform_with_cancel(
                     Path::new(&job.source.file.file_path),
                     &cache,

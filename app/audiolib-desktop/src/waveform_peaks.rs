@@ -2,22 +2,10 @@
 //! Resident whole-source peaks. Navigation touches only bins behind visible pixels.
 use audiolib_audio::{WaveformData, WaveformPeak, WaveformRequest};
 
-/// Allows 1024 distinct columns at 128x for ordinary mono/stereo recordings.
-pub(crate) const MAX_COLUMNS: usize = 128 * 1024;
-const MAX_PEAKS: usize = 512 * 1024;
+#[cfg(test)]
+use audiolib_audio::DETAIL_PEAKS as MAX_PEAKS;
+pub(crate) use audiolib_audio::{DETAIL_COLUMNS as MAX_COLUMNS, detail_request as source_request};
 const FANOUT: usize = 4;
-
-pub(crate) fn source_request(frames: u64, channels: u16) -> WaveformRequest {
-    let columns = MAX_COLUMNS.min(MAX_PEAKS / usize::from(channels.max(1)));
-    WaveformRequest {
-        start_frame: 0,
-        end_frame: Some(frames),
-        samples_per_pixel: frames
-            .div_ceil(columns as u64)
-            .clamp(1, u64::from(u32::MAX)) as u32,
-        include_colors: true,
-    }
-}
 
 /// Each successive level summarizes four adjacent bins per channel. Use finer
 /// bins at pixel boundaries so a transient cannot bleed across the viewport.
@@ -56,6 +44,22 @@ impl ResidentPeaks {
             bin_frames *= FANOUT as u64;
         }
         Self { base, levels }
+    }
+
+    /// A whole-source REAPER cache can be coarser than a zoomed-in pixel.
+    /// Only decode the visible interval, and only when it adds resolution.
+    pub(crate) fn refinement(&self, start: f64, end: f64, width: u32) -> Option<WaveformRequest> {
+        let rate = f64::from(self.base.sample_rate);
+        let a = ((start * rate).round() as u64).min(self.base.frames);
+        let b = ((end * rate).round() as u64).min(self.base.frames);
+        let width = width.clamp(1, 8192);
+        let spp = b.saturating_sub(a).div_ceil(u64::from(width));
+        (spp > 0 && spp < u64::from(self.base.samples_per_pixel)).then_some(WaveformRequest {
+            start_frame: a,
+            end_frame: Some(b),
+            samples_per_pixel: spp as u32,
+            include_colors: true,
+        })
     }
 
     pub(crate) fn viewport(&self, start: f64, end: f64, width: u32) -> WaveformData {
@@ -255,6 +259,17 @@ mod tests {
             samples_per_pixel: spp,
             peaks: vec![lane.clone(), lane],
         });
+        assert!(resident.refinement(0., duration, 1440).is_none());
+        let detail = resident.refinement(0.25, 0.26, 1440).unwrap();
+        assert_eq!(
+            (
+                detail.start_frame,
+                detail.end_frame,
+                detail.samples_per_pixel
+            ),
+            (12000, Some(12480), 1)
+        );
+        assert!(resident.refinement(duration, duration + 1., 1440).is_none());
         for studio in [false, true] {
             let mut samples = Vec::new();
             for i in 0..96 {

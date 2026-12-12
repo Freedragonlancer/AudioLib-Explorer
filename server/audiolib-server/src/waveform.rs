@@ -7,6 +7,7 @@
 //! request parameters, so a cache hit only needs the file's metadata, never its audio
 //! data. Compressed copies (`Accept-Encoding: zstd`) are cached next to the JSON. The
 //! cache is trimmed to `waveform_cache_mb`, least recently used first.
+use audiolib_audio::reapeaks::{Stamp, detail::Pair};
 use audiolib_audio::{WAVEFORM_CACHE_VERSION, WaveformData};
 use audiolib_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,13 @@ const ZSTD_LEVEL: i32 = 3;
 const TRIM_EVERY: u64 = 32;
 /// Server cache identity version; v2 separates libraries and distinct source files.
 pub(crate) const SERVER_CACHE_VERSION: u32 = 2;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    Json,
+    Native,
+    Cached,
+}
 
 /// Validated `GET /audio/{id}/waveform` parameters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,7 +254,11 @@ impl WaveformCache {
         stage
             .persist(self.dir.join(key.file_name(zstd)))
             .map_err(|error| Error::Io(error.error))?;
-        let len = bytes.len() as u64;
+        self.account(bytes.len() as u64);
+        Ok(())
+    }
+
+    fn account(&self, len: u64) {
         let _ = self
             .estimated
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |known| {
@@ -255,11 +267,69 @@ impl WaveformCache {
         if self.writes.fetch_add(1, Ordering::Relaxed) % TRIM_EVERY == TRIM_EVERY - 1 {
             self.trim();
         }
-        Ok(())
+    }
+
+    // Cache-only never opens a decoder, including when the v4 JSON entry is corrupt.
+    pub(crate) fn native(
+        &self,
+        key: &WaveformKey,
+        file: fs::File,
+        params: &WaveformParams,
+        only_cached: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Vec<u8>>> {
+        let path = self
+            .dir
+            .join(format!("al-detail-{:016x}.reapeaks", key.hash));
+        let binding = key.hash.to_le_bytes();
+        if let Ok(pair) = Pair::load(&path, &binding) {
+            if let Ok(f) = fs::File::options().write(true).open(&path) {
+                let _ = f.set_modified(SystemTime::now());
+            }
+            return Ok(Some(pair.packet()));
+        }
+        let stamp = Stamp::from_metadata(&file.metadata()?)?;
+        let start = params.start_frame.unwrap_or(0);
+        let legacy = self
+            .get(key, false)
+            .and_then(|json| serde_json::from_slice::<WaveformResponse>(&json).ok())
+            .filter(|old| {
+                let end = params
+                    .end_frame
+                    .unwrap_or(old.total_frames)
+                    .min(old.total_frames);
+                old.start_frame == start
+                    && start < end
+                    && old.end_frame == end
+                    && old.waveform.frames == end - start
+                    && u64::from(old.waveform.samples_per_pixel)
+                        == (end - start).div_ceil(u64::from(params.buckets))
+            })
+            .and_then(|old| Pair::new(&old.waveform, start, old.total_frames, stamp, cancel).ok());
+        let pair = match legacy {
+            Some(pair) => pair,
+            None if only_cached => return Ok(None),
+            None => {
+                let (wave, total) = audiolib_audio::waveform_file_range(
+                    file,
+                    start,
+                    params.end_frame,
+                    params.buckets,
+                    params.colors,
+                    cancel,
+                )?;
+                Pair::new(&wave, start, total, stamp, cancel)?
+            }
+        };
+        match pair.store(&path, &binding) {
+            Ok(()) => self.account(pair.bytes()),
+            Err(error) => tracing::warn!(%error,"Could not cache native waveform"),
+        }
+        Ok(Some(pair.packet()))
     }
 
     /// Blocking. Remove least recently used entries until the cache is within 90% of its
-    /// limit. Only `*.json` / `*.json.zst` files are considered.
+    /// limit. Native payloads and receipts are evicted together.
     pub fn trim(&self) {
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return;
@@ -268,14 +338,31 @@ impl WaveformCache {
             .flatten()
             .filter(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                name.ends_with(".json") || name.ends_with(".json.zst")
+                name.strip_suffix(".json")
+                    .or_else(|| name.strip_suffix(".json.zst"))
+                    .or_else(|| name.strip_prefix("al-detail-")?.strip_suffix(".reapeaks"))
+                    .is_some_and(|hash| {
+                        hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
             })
             .filter_map(|entry| {
-                let metadata = entry.metadata().ok()?;
+                let metadata = fs::symlink_metadata(entry.path()).ok()?;
+                let companion = if entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "reapeaks")
+                {
+                    fs::symlink_metadata(entry.path().with_extension("almeta"))
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .map_or(0, |m| m.len())
+                } else {
+                    0
+                };
                 metadata.is_file().then(|| {
                     (
                         metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                        metadata.len(),
+                        metadata.len().saturating_add(companion),
                         entry.path(),
                     )
                 })
@@ -295,6 +382,9 @@ impl WaveformCache {
                 break;
             }
             if fs::remove_file(&path).is_ok() {
+                if path.extension().is_some_and(|ext| ext == "reapeaks") {
+                    let _ = fs::remove_file(path.with_extension("almeta"));
+                }
                 total = total.saturating_sub(len);
                 removed += 1;
             }

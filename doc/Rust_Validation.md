@@ -1,5 +1,17 @@
 # Rust 验证报告
 
+<a id="native-reapeaks"></a>
+## 原生 ReaPeaks 详情（2026-12-12）
+
+基线为 beta 合并提交 `ebc4060`。在 Windows x64、Rust 1.97.1 MSVC 上验证默认客户端与无默认特性的服务端。范围为桌面、音频、远端、CLI、服务端的详情路径和数据库兼容测试。播放设备、扫描、Metadata 写入、搜索和发布脚本没有改动，沿用下方已记录的 1.2.0 验收，不以这些结果替代新版本发布验收。
+
+格式检查与所选包严格 Clippy 通过。音频库 207 项通过、4 项按原配置忽略。响度尾部修正后复验 5 项 ReaPeaks 测试，其中新增 1 项。桌面 Waveform 筛选通过 108 项、忽略 19 项，包含连续缩放的双主题像素渲染、服务器断网操作、同长替换和离线复用。另有 Agent 集成 10 项、远程客户端 Waveform 32 项、服务端 Waveform 单元 23 项与 HTTP 5 项、数据库历史布局 7 项与 schema 9 快照 5 项通过。由旧 CLI 在合成库检索后把引用交给新 CLI，缓存和原件路径均命中。可移植 Skill 的 8 个文件与导出内容逐项相符，链接、结构与脱敏检查通过。
+
+- **升级测试**使用历史 schema 5 布局构造 schema 3 和 4 夹具。用桌面本地打开入口连续打开两次，核对 schema 8、标签、收藏、原始 WAV、库内列表数据和独立 int8 列表库。另测旧快照仅升级副本、完整 schema 9 只读、异常格式拒绝与取消。详情 JSON v4 注入独特 RMS，迁移后保留原文件，破坏新版文件后可恢复。
+- **互操作测试**在 REAPER 7.82 的独立配置和隔离缓存中进行，使用 48 kHz 立体声 PCM 24 位与 float 32 位两份合成 WAV 测试。每份 288131 帧，左、右分别 440 和 1800 Hz，峰值分别以 0.625 与 1.5 为目标。REAPER 生成的两个文件均能读取，每份最细声道峰值 1801 列、频谱 1794 列。另只读抽检已有 RPKN 共 15 份，采样率 48 至 192 kHz。集中路径算法只在 Windows 验证。反向使用 `agent build-peaks --mode shared --loudness` 写入 RPKN 和 RPKL，通过 [REAPER 的 PCM_Source_BuildPeaks 和 PCM_Source_GetPeaks](https://www.reaper.fm/sdk/reascript/reascripthelp.html#PCM_Source_BuildPeaks) 检查。两份文件无需重建，均能读取频谱，前后 SHA-256 一致。两个样本的 20 Hz 和 1 Hz 响度图共 508 个声道列，逐值比较两种窗口的均方功率，最大绝对差为 0。另用 10 种长度确认不足 50 ms 和不足一秒的尾部行为。
+- **原件测量**按独立区间计算。与 FFmpeg 的 ebur128 滤镜对照，尾部按相同方式补 64 个零帧以覆盖插值滤波的尾响应。PCM 与浮点分别为 -3.2 和 +4.4 LUFS，真峰值约 -3.7 和 +3.9 dBTP。外部 ReaPeaks 不包含逐桶 RMS，精确测量不使用量化包络。
+- REAPER 官方定义了[存储格式](https://www.reaper.fm/sdk/reapeaks.txt)。主频估计、音调性和显示配色沿用 AudioLib 算法。可读写已经计算的 12 位声谱图数据，CLI 生成完整文件时写峰值、频谱峰及可选响度。CLI 不自动生成声谱图层。未覆盖其他 DAW 版本、非 Windows 客户端、真实硬件驱动与发布安装。
+
 ## 1.2.0 Agent CLI 与独立 Skill
 
 应用候选 `b0bbfee` 完成 Windows 便携包检查和远端 beta 冒烟 10/10。后续发布脚本和文档提交沿用相同应用和内嵌 Skill 的验证。晋升前 `2a69eee` 与正式 `923296f` 源码树一致。独立 ZIP 排除本地绑定，资产验证 90 项通过。正式版核验八个归档、八份校验文件、固定安装和跨项目 CLI 调用。

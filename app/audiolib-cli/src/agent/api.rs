@@ -17,6 +17,7 @@ pub(super) const OPS: &[&str] = &[
     "probe",
     "waveform",
     "reapeaks",
+    "build-peaks",
     "resolve",
     "export",
     "desktop",
@@ -105,6 +106,14 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             required.push(key);
             f["buckets"] = json!({"type":"integer","minimum":64,"maximum":2048,"default":128});
             f["colors"] = json!({"type":"boolean","default":true});
+            if op == "waveform" {
+                f["metrics"] = json!({"type":"boolean","default":false,"description":"Measure original PCM. Requires exact. May download a remote original."});
+                f["quality"] =
+                    json!({"type":"string","enum":["auto","cached","exact"],"default":"exact"});
+            }
+            if op == "reapeaks" {
+                f["analysis_level"] = json!({"type":"integer","minimum":1,"maximum":15,"description":"0-based coarse level for optional 12-bit spectrogram and M/S power"});
+            }
             f["summary_only"] = json!({"type":"boolean","default":false});
             for field in ["start_frame", "end_frame"] {
                 f[field] = json!({"type":"integer","minimum":0});
@@ -120,6 +129,22 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             out = json!({"type":"object","required":["origin","channels","sample_rate","start_frame","end_frame","bucket_frames","bucket_count","summary","columns","peaks"],
               "properties":{"summary":{"type":"array"},"peaks":{"type":["array","null"],"description":"peaks[channel][bucket][column], null in summary_only mode"},
               "columns":{"const":["min","max","rms","dominant_hz","tonality","rgb"]}}});
+        }
+        "build-peaks" => {
+            f["ref"] = s.clone();
+            f["mode"] = json!({"type":"string","enum":["private","shared","adjacent"]});
+            f["loudness"] = json!({"type":"boolean","default":false});
+            f["peaks_per_second"] =
+                json!({"type":"integer","minimum":1,"maximum":4000,"default":300});
+            required.extend(["ref", "mode"]);
+            example = json!({"ref":"<asset_ref>","mode":"private"});
+            out["required"] = json!([
+                "asset_ref",
+                "mode",
+                "path",
+                "format",
+                "native_bucket_frames"
+            ]);
         }
         "info" | "probe" | "resolve" => {
             f["ref"] = s.clone();
@@ -375,6 +400,12 @@ pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
     }
     validate(&input, spec)?;
     if matches!(op, "waveform" | "reapeaks") {
+        if input["metrics"] == true {
+            ensure!(
+                input["quality"].as_str().unwrap_or("exact") == "exact",
+                "metrics require quality exact"
+            );
+        }
         let has = |field: &str| input.get(field).is_some();
         ensure!(
             has("start_frame") == has("end_frame")

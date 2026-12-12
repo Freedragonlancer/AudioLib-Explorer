@@ -411,6 +411,8 @@ fn store(cache: &WaveformCache, key: &WaveformKey, zstd: bool, bytes: &[u8]) {
 /// Outcome of [`AppState::waveform`].
 #[derive(Debug)]
 pub enum WaveformReply {
+    /// A strict cache-only request found no matching representation.
+    CacheMiss,
     /// The client's `If-None-Match` already names this waveform (304).
     NotModified {
         /// Entity tag of the waveform in the requested encoding.
@@ -420,7 +422,7 @@ pub enum WaveformReply {
     Body {
         /// Entity tag of the waveform in this encoding.
         etag: String,
-        /// JSON ([`crate::waveform::WaveformResponse`]), zstd-compressed when `zstd`.
+        /// JSON or the negotiated native packet, zstd-compressed when requested.
         bytes: Vec<u8>,
         /// Whether `bytes` is zstd-compressed.
         zstd: bool,
@@ -1248,6 +1250,25 @@ impl AppState {
         cancel: &AtomicBool,
         progress: &OpenProgress,
     ) -> std::result::Result<WaveformReply, OpenError> {
+        self.waveform_format(
+            id,
+            params,
+            (zstd, waveform::Format::Json),
+            if_none_match,
+            cancel,
+            progress,
+        )
+    }
+
+    pub(crate) fn waveform_format(
+        &self,
+        id: i64,
+        params: &WaveformParams,
+        (zstd, format): (bool, waveform::Format),
+        if_none_match: Option<&str>,
+        cancel: &AtomicBool,
+        progress: &OpenProgress,
+    ) -> std::result::Result<WaveformReply, OpenError> {
         let ServedAudio {
             file, path, etag, ..
         } = self.open_audio_reporting(id, progress)?;
@@ -1261,11 +1282,34 @@ impl AppState {
             &format!("pinned-{etag}"),
             params,
         );
-        let etag = key.etag(zstd);
+        let etag = match format {
+            waveform::Format::Json => key.etag(zstd),
+            _ => key.etag(zstd).replacen("wf", "rp1-wf", 1),
+        };
         if if_none_match.is_some_and(|value| crate::stream::none_match(value, &etag)) {
             return Ok(WaveformReply::NotModified { etag });
         }
         let cache = &self.inner.waveforms;
+        if format != waveform::Format::Json {
+            let Some(packet) = cache
+                .native(
+                    &key,
+                    file,
+                    params,
+                    format == waveform::Format::Cached,
+                    cancel,
+                )
+                .map_err(|e| self.decode_failure(&path, e))?
+            else {
+                return Ok(WaveformReply::CacheMiss);
+            };
+            let bytes = if zstd {
+                waveform::compress(&packet)?
+            } else {
+                packet
+            };
+            return Ok(WaveformReply::Body { etag, bytes, zstd });
+        }
         if let Some(bytes) = cache.get(&key, zstd) {
             return Ok(WaveformReply::Body { etag, bytes, zstd });
         }

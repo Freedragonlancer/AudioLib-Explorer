@@ -3,7 +3,7 @@
 use super::*;
 use audiolib_audio::{WaveformData, WaveformPeak};
 use audiolib_core::AudioFrameRange;
-use audiolib_remote::{WaveformQuery, WaveformReply};
+use audiolib_remote::{DetailReply, RemoteError, WaveformQuery, WaveformReply};
 use serde::Deserialize;
 
 pub(super) fn query(input: &Value, rate: u32, channels: u16) -> Result<WaveformQuery> {
@@ -46,15 +46,150 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
     let q = query(input, file.sample_rate, file.channels)?;
     let start = q.start_frame.unwrap_or(0);
     let remote = lib.state.is_some();
-    let mut r = if remote {
-        let reply = lib.client()?.waveform(file.id, &q, None, cancel)?;
-        let WaveformReply::Data { json, .. } = reply else {
-            bail!("INVALID_WAVEFORM: empty response")
+    let mut native = false;
+    let mut metrics = None;
+    let mut r = if input["metrics"] == true {
+        let work;
+        let original;
+        let path = if let Some(state) = &lib.state {
+            let (cache, item) = assets::remote(lib, &file)?;
+            let version =
+                cache.original_version(&state.library_id, file.id, &item.source, cancel)?;
+            ensure!(
+                version.length == file.file_size,
+                "STALE_ASSET: sync updated original"
+            );
+            work = tempfile::tempdir()?;
+            let name = audiolib_remote::sanitize_filename(&file.filename, "audio.wav");
+            original = cache.prepare_owned_original_version(
+                &state.library_id,
+                &item,
+                None,
+                (&work.path().join(name), &version),
+                &mut |_| {},
+                cancel,
+            )?;
+            original.path.clone()
+        } else {
+            assets::local(lib, &file)?
         };
-        serde_json::from_slice::<Resolved>(&json)
-            .context("INVALID_WAVEFORM: invalid server response")?
+        let (wave, total_frames, data) = audiolib_audio::waveform_file_range_measured(
+            std::fs::File::open(&path)?,
+            start,
+            q.end_frame,
+            q.buckets,
+            q.colors,
+            cancel,
+        )?;
+        if !remote {
+            ensure!(
+                assets::local(lib, &file)? == path,
+                "STALE_ASSET: changed during analysis"
+            );
+        }
+        metrics = Some(data);
+        Resolved {
+            start_frame: start,
+            end_frame: start + wave.frames,
+            total_frames,
+            wave,
+        }
+    } else if remote {
+        let client = lib.client()?;
+        let cached = input["quality"] == "cached";
+        let reply = if cached || input["quality"] == "auto" {
+            match client.detail_waveform(file.id, &q, None, cached, cancel) {
+                Err(RemoteError::NotFound(_)) if cached => DetailReply::Miss,
+                other => other?,
+            }
+        } else {
+            DetailReply::Legacy(client.waveform(file.id, &q, None, cancel)?)
+        };
+        match reply {
+            DetailReply::Native { pair, .. } => {
+                let d = pair.decode(cancel)?;
+                native = true;
+                Resolved {
+                    start_frame: d.start,
+                    end_frame: d.start + d.wave.frames,
+                    total_frames: d.total,
+                    wave: d.wave,
+                }
+            }
+            DetailReply::Miss => bail!("CACHE_MISS: no matching server cache"),
+            DetailReply::Legacy(WaveformReply::Data { json, .. }) => {
+                serde_json::from_slice::<Resolved>(&json)
+                    .context("INVALID_WAVEFORM: invalid server response")?
+            }
+            _ => bail!("INVALID_WAVEFORM: empty response"),
+        }
     } else {
         let path = assets::local(lib, &file)?;
+        if matches!(input["quality"].as_str(), Some("auto" | "cached")) {
+            use audiolib_audio::reapeaks::discovery::{Shared, configured_root};
+            let private = lib.cfg.paths.cache.join("reapeaks");
+            let candidate = Shared::find(&path, configured_root().as_deref())
+                .or_else(|| Shared::find(&path, Some(&private)));
+            if let Some(mut shared) = candidate {
+                let end = q.end_frame.unwrap_or(shared.frames).min(shared.frames);
+                ensure!(
+                    start < end && (input.get("end_frame").is_none() || q.end_frame == Some(end)),
+                    "INVALID_INPUT: invalid original interval"
+                );
+                let enough = (end - start).div_ceil(u64::from(q.buckets))
+                    >= u64::from(shared.header.stride());
+                if (input["quality"] == "cached"
+                    || (enough && (!q.colors || shared.header.spectral_count().is_some())))
+                    && let Ok(env) = shared.read(start, end, q.buckets, q.colors, cancel)
+                {
+                    ensure!(
+                        assets::local(lib, &file)? == path
+                            && env.wave.channels == file.channels
+                            && env.wave.sample_rate == file.sample_rate,
+                        "STALE_ASSET: source changed"
+                    );
+                    let mut out = render(&env.wave, env.start, "reapeaks", input, false)?;
+                    out["asset_ref"] = json!(reference);
+                    out["total_frames"] = json!(shared.frames);
+                    out["cache"] = json!({"native_bucket_frames":shared.header.stride(),"source_verified":false,"source_match":"path_header_stamp","rms_available":false});
+                    return Ok(out);
+                }
+            }
+            if let Ok(pair) = audiolib_audio::resident_detail(
+                &path,
+                &lib.cfg.paths.cache.join("waveforms"),
+                cancel,
+            ) && let Ok(d) = pair.project(start, q.end_frame, q.buckets, q.colors, cancel)
+                && (input["quality"] == "cached"
+                    || (q.end_frame.unwrap_or(d.total).min(d.total) - start)
+                        .div_ceil(u64::from(q.buckets))
+                        >= u64::from(
+                            audiolib_audio::detail_request(d.total, d.wave.channels)
+                                .samples_per_pixel,
+                        ))
+            {
+                ensure!(
+                    assets::local(lib, &file)? == path
+                        && d.wave.channels == file.channels
+                        && d.wave.sample_rate == file.sample_rate,
+                    "STALE_ASSET: changed during cache lookup"
+                );
+                ensure!(
+                    input.get("end_frame").is_none()
+                        || q.end_frame.is_some_and(|end| end <= d.total),
+                    "INVALID_INPUT: end_frame exceeds original"
+                );
+                let mut out = render(&d.wave, d.start, "reapeaks_private", input, true)?;
+                out["asset_ref"] = json!(reference);
+                out["total_frames"] = json!(d.total);
+                out["cache"] = json!({"quantized_peaks":true,"source_match":"private_fingerprint","rms_available":true});
+                return Ok(out);
+            }
+            ensure!(
+                input["quality"] != "cached",
+                "CACHE_MISS: no matching ReaPeaks envelope"
+            );
+        }
         let handle = std::fs::File::open(&path)?;
         let (wave, total_frames) = audiolib_audio::waveform_file_range(
             handle,
@@ -103,7 +238,9 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
     let mut result = render(
         w,
         start,
-        if remote {
+        if native {
+            "reapeaks_server"
+        } else if remote {
             "audiolib_server"
         } else {
             "audiolib_local"
@@ -111,8 +248,18 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
         input,
         true,
     )?;
+    if let Some(data) = metrics {
+        result["metrics"] = json!(data);
+        if remote {
+            result["origin"] = json!("original_download");
+        }
+    }
     result["asset_ref"] = json!(reference);
     result["total_frames"] = json!(r.total_frames);
+    if native {
+        result["cache"] =
+            json!({"rms_available":true,"quantized_peaks":true,"source_match":"server_version"});
+    }
     Ok(result)
 }
 
