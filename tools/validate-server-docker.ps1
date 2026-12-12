@@ -103,7 +103,7 @@ function Wait-Ready([string]$Id) {
         try { $health = Read-JsonEndpoint '/health' } catch { }
         if ($null -ne $health -and $health.status -ceq 'ok') {
             if ($health.version -cne $version -or $health.commit -cne $ExpectedCommit.Substring(0,7) -or
-                $health.api_version -cne 'v1' -or $health.schema_version -ne 8) { throw 'Docker health version/commit/API/schema mismatch.' }
+                $health.api_version -cne 'v1' -or $health.schema_version -ne 9) { throw 'Docker health version/commit/API/schema mismatch.' }
             if ((Inspect-Container $Id '{{.State.Health.Status}}') -ceq 'healthy') { return }
         }
         if ((Inspect-Container $Id '{{.State.Running}}') -cne 'true') { throw 'Owned Docker server exited before readiness.' }
@@ -272,13 +272,13 @@ try {
     $handler = [Net.Http.HttpClientHandler]::new(); $handler.UseProxy = $false
     $http = [Net.Http.HttpClient]::new($handler); $http.Timeout = [TimeSpan]::FromSeconds(4)
     Wait-Ready $server
-    $checks.Add('health API v1/schema 8/version/commit and Docker healthcheck healthy')
+    $checks.Add('health API v1/schema 9/version/commit and Docker healthcheck healthy')
     $response = Request '/health'
     try { if ([int]$response.StatusCode -ne 200) { throw 'Public container health endpoint failed.' } } finally { $response.Dispose() }
     $response = Request '/library'
     try { if ([int]$response.StatusCode -ne 401 -or @($response.Headers.WwwAuthenticate | Where-Object Scheme -EQ 'Bearer').Count -eq 0) { throw 'Container authentication boundary failed.' } } finally { $response.Dispose() }
     $library = Read-JsonEndpoint '/library'
-    if ($library.stats.audio_files -ne 1 -or $library.schema_version -ne 8 -or !$library.library_id -or $library.database -cne 'library.db') { throw 'Container did not open the single-record synthetic database.' }
+    if ($library.stats.audio_files -ne 1 -or $library.library_schema -ne 9 -or $library.schema_version -ne 8 -or !$library.library_id -or $library.database -cne 'library.db') { throw 'Container did not open the single-record synthetic database.' }
     $response = Request ("/audio/" + $fixture.audio_id + '/stream') -Authenticated -Range
     try {
         $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()

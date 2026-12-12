@@ -3019,6 +3019,80 @@ fn waveform_decodes_the_opened_source_after_its_path_is_replaced() {
 }
 
 #[tokio::test]
+async fn native_waveform_negotiates_migrates_and_never_decodes_on_cache_miss() {
+    use audiolib_audio::reapeaks::detail::{MEDIA_TYPE, Pair};
+    let f = fixture();
+    let id = audio_id(&f, "door.wav");
+    let path = format!("/api/v1/audio/{id}/waveform");
+    let range = "?buckets=64&start_frame=1&end_frame=3";
+    let strict = format!("{path}/cached{range}");
+    let legacy = format!("{path}{range}");
+    let native = format!("{legacy}&format=reapeaks-v1");
+    assert_eq!(
+        send_with(&f.state, Method::GET, &strict, &[])
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let old = send_with(&f.state, Method::GET, &legacy, &[]).await;
+    let old_tag = header_str(&old, header::ETAG).to_owned();
+    let old_json: serde_json::Value = json(old).await;
+    let upgraded = send_with(
+        &f.state,
+        Method::GET,
+        &strict,
+        &[(header::IF_NONE_MATCH, &old_tag)],
+    )
+    .await;
+    assert_eq!(header_str(&upgraded, header::CONTENT_TYPE), MEDIA_TYPE);
+    let tag = header_str(&upgraded, header::ETAG).to_owned();
+    assert_ne!(old_tag, tag);
+    let packet = bytes(upgraded).await;
+    let data = Pair::from_packet(&packet)
+        .unwrap()
+        .decode(&std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
+    assert_eq!((data.start, data.wave.frames, data.total), (1, 2, 4));
+    assert_eq!(
+        data.wave.peaks[0][0].rms,
+        old_json["peaks"][0][0]["rms"].as_f64().unwrap() as f32
+    );
+    assert_eq!(
+        send_with(
+            &f.state,
+            Method::GET,
+            &native,
+            &[(header::IF_NONE_MATCH, &tag)]
+        )
+        .await
+        .status(),
+        StatusCode::NOT_MODIFIED
+    );
+    let reply = send_with(
+        &f.state,
+        Method::GET,
+        &native,
+        &[(header::ACCEPT_ENCODING, "zstd")],
+    )
+    .await;
+    assert_ne!(header_str(&reply, header::ETAG), tag);
+    assert_eq!(
+        zstd::decode_all(bytes(reply).await.as_slice()).unwrap(),
+        packet
+    );
+    let cold = format!("{path}?format=reapeaks-v1");
+    let body = bytes(send_with(&f.state, Method::GET, &cold, &[]).await).await;
+    assert!(Pair::from_packet(&body).is_ok());
+    let cached =
+        bytes(send_with(&f.state, Method::GET, &format!("{path}/cached"), &[]).await).await;
+    assert_eq!(body, cached);
+    assert_eq!(
+        send(&f.state, &strict, None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
 async fn waveform_is_cached_validated_and_compressed() {
     let f = fixture();
     let id = audio_id(&f, "door.wav");

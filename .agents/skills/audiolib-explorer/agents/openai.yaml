@@ -1,6 +1,6 @@
 interface:
   display_name: "AudioLib Explorer"
-  short_description: "搜索真实音效库、试听并将原始 WAV 或精确片段交付到项目目录"
-  default_prompt: "audio lib 找出适合冰魔法释放的 WAV，按声音层分组列出候选。"
+  short_description: "检索音效库、分析彩色波形、精确剪切并制作分层音效和无缝循环"
+  default_prompt: "用 $audiolib-explorer 从 audio lib 选材，制作冰魔法释放音效和可循环的飞行声。"
 policy:
   allow_implicit_invocation: true

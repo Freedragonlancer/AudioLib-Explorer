@@ -19,11 +19,12 @@ if ($commit -cne (& git -C $root rev-parse HEAD)) { throw 'Switch to the release
 $skill = 'audiolib-explorer'
 $tree = "$($commit):.agents/skills/$skill"
 $files = @('SKILL.md', 'agents/openai.yaml', 'references/asset-export.md',
-    'references/cli-api.md', 'references/desktop-control.md', 'references/semantic-search.md')
+    'references/cli-api.md', 'references/desktop-control.md', 'references/semantic-search.md',
+    'references/waveform.md', 'references/sound-design.md')
 # Pin individual regular files. This excludes local-cli.json, untracked data and links.
 $entries = @(& git -C $root ls-tree -r $tree -- @files)
 if ($entries.Count -ne $files.Count -or @($entries -cnotmatch '^100644 blob ').Count) {
-    throw 'The tagged CLI Skill must contain all six regular files.'
+    throw 'The tagged CLI Skill must contain all required regular files.'
 }
 $directory = [IO.Path]::GetFullPath($OutputDirectory, $root)
 $null = [IO.Directory]::CreateDirectory($directory)

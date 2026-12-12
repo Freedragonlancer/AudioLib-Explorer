@@ -4,7 +4,7 @@ How `audiolib-server` adds library roots, scans audio, imports sidecar spreadshe
 
 The server exposes one SQLite library plus the audio files under its configured roots. It reads those files. Scans, Metadata edits and root removal change the database. Source audio files stay where they are.
 
-v0.9.3 does not change this contract and does not add a schema migration. Ordinary local writers use schema 8. A server that has completed the explicit schema 9 migration writes `ale-s9-cld1-t3-m2-p1-a1-sd1`. Clients open a validated read-only snapshot of schemas 3 through 9.
+Ordinary local writers use schema 8. The server in this branch [migrates at startup](Server_Deployment.md#upgrade-backup-and-schema-migration) unless deferred or held by an administrator. A server that has completed migration to schema 9 writes `ale-s9-cld1-t3-m2-p1-a1-sd1`. Clients open a validated read-only snapshot of schemas 3 through 9.
 
 ## Where roots are stored
 

@@ -344,6 +344,14 @@ async fn paused_reads_scopes_and_switching_writes_follow_http_schema() {
     let rollback = request(&state, Method::POST, "/admin/api/migration/rollback", true).await;
     assert_eq!(rollback.status(), StatusCode::OK);
     assert_eq!(json(rollback).await["state"], "rolled_back");
+    let capabilities = request(&state, Method::GET, "/api/v1/capabilities", false).await;
+    assert_eq!(
+        capabilities.headers()["x-audiolib-migration"],
+        "rolled_back"
+    );
+    let body = json(capabilities).await;
+    assert_eq!(body["library_schema"]["current"], 8);
+    assert_eq!(body["schema_migration"]["state"], "rolled_back");
     state.shutdown(std::time::Duration::from_secs(5)).unwrap();
 }
 

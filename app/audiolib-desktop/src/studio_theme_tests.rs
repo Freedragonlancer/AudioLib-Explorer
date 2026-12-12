@@ -256,6 +256,40 @@ impl AuditionState {
 }
 
 #[test]
+fn waveform_raster_tracks_physical_pixels_on_display_scale_changes() {
+    init_backend();
+    for theme in [DEFAULT_THEME, DEFAULT_V2_THEME, STUDIO_THEME] {
+        let ui = fixture(false);
+        let reported = Rc::new(std::cell::Cell::new((0, 0)));
+        let last = reported.clone();
+        ui.on_waveform_resize_requested(move |w, h| last.set((w, h)));
+        apply_theme(&ui, theme);
+        ui.show().unwrap();
+        for scale in [1.0_f32, 1.25, 1.5, 2.0, 1.0] {
+            ui.window().dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+            ui.window().set_size(slint::PhysicalSize::new(
+                (1440.0 * scale) as u32,
+                (900.0 * scale) as u32,
+            ));
+            i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
+            let size = timeline(&ui).size();
+            i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
+            assert_eq!(
+                reported.get(),
+                (
+                    (size.width * scale).round() as i32,
+                    (size.height * scale).round() as i32
+                ),
+                "detail Waveform must be rasterized in physical pixels for {theme} at {scale}"
+            );
+        }
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn resizing_the_player_gives_the_waveform_all_extra_height() {
     init_backend();
     for (name, theme) in [

@@ -148,6 +148,94 @@ fn database_target_matches_core_catalog_with_legacy_snapshots_accepted() {
     assert_eq!(MIN_SNAPSHOT_SCHEMA_VERSION, 3);
 }
 
+/// Exercise the desktop startup entry point twice with both kinds of list cache
+/// present. Neither the old library table nor the portable i8 bundle is detail data.
+#[test]
+#[cfg(feature = "scanner")]
+fn waveform_upgrade_on_normal_open_preserves_both_list_formats_and_annotations() {
+    use audiolib_core::{LIST_WAVEFORM_ENCODING_I8, ListWaveformI8, ListWaveformState};
+    use audiolib_db::{WaveformsDb, WaveformsDbRow};
+    use std::sync::{Arc, atomic::AtomicBool};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("library.db");
+    make_library(&path);
+    downgrade(&path, 3);
+    let audio = root.join("original.wav");
+    let mut bytes=b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x04\0\0\0".to_vec();
+    bytes.extend([0, 128, 0, 64]);
+    std::fs::write(&audio, &bytes).unwrap();
+    let conn = support::connection(&path).unwrap();
+    conn.execute(
+        "UPDATE audio_files SET file_path=?1,file_size=?2,sample_rate=8000,channels=1 WHERE id=12",
+        rusqlite::params![audio.to_str().unwrap(), bytes.len() as i64],
+    )
+    .unwrap();
+    conn.execute("INSERT INTO waveform_cache(audio_file_id,zoom_level,samples_per_pixel,min_values,max_values) VALUES (12,'list128-v4-l1',2,?1,?2)",rusqlite::params![(-321i16).to_le_bytes(),123i16.to_le_bytes()]).unwrap();
+    drop(conn);
+    let bundle = WaveformsDb::path_beside(&path);
+    let row = WaveformsDbRow {
+        file_id: 12,
+        etag: "fixture".into(),
+        encoding: LIST_WAVEFORM_ENCODING_I8.into(),
+        src_mtime: 1,
+        src_size: 48,
+        peaks: ListWaveformI8::new(vec![-100, 32]).unwrap(),
+    };
+    WaveformsDb::open(&bundle).unwrap().upsert(&row).unwrap();
+    let cache = root.join("cache/waveforms");
+    for _ in 0..2 {
+        let provider = SqliteProvider::open_existing_local_with_progress_cancellable(
+            &path,
+            root,
+            100,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            provider.library_info().unwrap().schema_version,
+            SCHEMA_VERSION
+        );
+        let record = provider.get_audio(12).unwrap();
+        assert!(record.favorite);
+        assert_eq!(record.tags, "tag");
+        let list = provider
+            .list_waveforms(&[12], Arc::new(AtomicBool::new(false)))
+            .unwrap();
+        assert!(matches!(
+            &list.items[0].state,
+            ListWaveformState::Ready { .. }
+        ));
+        assert_eq!(
+            WaveformsDb::open(&bundle)
+                .unwrap()
+                .get(12)
+                .unwrap()
+                .as_ref(),
+            Some(&row)
+        );
+        let detail = audiolib_audio::cached_waveform(
+            Path::new(&record.file_path),
+            &cache,
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(detail.frames, 2);
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2);
+    }
+    let conn = support::connection(&path).unwrap();
+    let min: Vec<u8> = conn
+        .query_row(
+            "SELECT min_values FROM waveform_cache WHERE audio_file_id=12",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(min, (-321i16).to_le_bytes());
+    assert_eq!(std::fs::read(&audio).unwrap(), bytes);
+}
+
 #[test]
 fn v3_and_v4_libraries_upgrade_indexes_and_derived_tags_and_keep_rating_data() {
     for from in [3, 4] {

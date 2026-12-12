@@ -419,3 +419,86 @@ fn server_schema9_relinks_real_wav_roots_without_enabling_restore_or_maintenance
     );
     migration9::validate_ready(&conn).unwrap();
 }
+
+#[test]
+fn startup_never_replaces_foreign_tables_or_unfinished_local_directory_work() {
+    for name in [
+        "audio_dir_runs",
+        "AUDIO_DIR_SEARCH",
+        "v9_control",
+        "v9_checkpoint",
+        "v9_dirty_dirs",
+    ] {
+        let (_dir, db) = fixture();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE {name}(annotation TEXT); INSERT INTO {name} VALUES('keep');"
+        ))
+        .unwrap();
+        assert_eq!(run(&db, Action::Startup).state, State::Failed, "{name}");
+        let _ = run(&db, Action::Cancel);
+        assert_eq!(
+            conn.query_row(&format!("SELECT annotation FROM {name}"), [], |row| row
+                .get::<_, String>(
+                0
+            ))
+            .unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            8
+        );
+    }
+    let (_dir, db) = fixture();
+    let conn = Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO library_meta VALUES('v9_dir_checkpoint','12')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(run(&db, Action::Startup).state, State::Failed);
+    assert_eq!(
+        conn.query_row(
+            "SELECT value FROM library_meta WHERE key='v9_dir_checkpoint'",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "12"
+    );
+}
+
+#[test]
+fn startup_resumes_shutdown_but_preserves_admin_decisions() {
+    use audiolib_db::SnapshotUpgradeProgress;
+    use std::sync::atomic::Ordering;
+    for action in [None, Some(Action::Pause), Some(Action::Cancel)] {
+        let (_dir, db) = fixture();
+        let cancel = AtomicBool::new(false);
+        let provider = SqliteProvider::open_server_existing(&db, &cancel, |_| {}).unwrap();
+        let stopped = provider.upgrade_server_on_startup(&cancel, |stage| {
+            if matches!(stage, SnapshotUpgradeProgress::Indexing { .. }) {
+                cancel.store(true, Ordering::Release);
+            }
+        });
+        assert!(matches!(stopped, Err(audiolib_core::Error::Cancelled)));
+        assert_eq!(run(&db, Action::Status).state, State::Paused);
+        if let Some(action) = action {
+            let held = if action == Action::Pause {
+                State::Paused
+            } else {
+                State::Cancelled
+            };
+            assert_eq!(run(&db, action).state, held);
+            assert_eq!(run(&db, Action::Startup).state, held);
+            assert_eq!(run(&db, Action::Resume).state, State::Done);
+        } else {
+            assert_eq!(run(&db, Action::Startup).state, State::Done);
+        }
+        assert_eq!(run(&db, Action::Rollback).state, State::RolledBack);
+        assert_eq!(run(&db, Action::Startup).state, State::RolledBack);
+        assert_eq!(run(&db, Action::Start).state, State::Done);
+    }
+}

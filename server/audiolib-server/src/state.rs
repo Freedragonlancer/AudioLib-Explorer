@@ -411,6 +411,8 @@ fn store(cache: &WaveformCache, key: &WaveformKey, zstd: bool, bytes: &[u8]) {
 /// Outcome of [`AppState::waveform`].
 #[derive(Debug)]
 pub enum WaveformReply {
+    /// A strict cache-only request found no matching representation.
+    CacheMiss,
     /// The client's `If-None-Match` already names this waveform (304).
     NotModified {
         /// Entity tag of the waveform in the requested encoding.
@@ -420,7 +422,7 @@ pub enum WaveformReply {
     Body {
         /// Entity tag of the waveform in this encoding.
         etag: String,
-        /// JSON ([`crate::waveform::WaveformResponse`]), zstd-compressed when `zstd`.
+        /// JSON or the negotiated native packet, zstd-compressed when requested.
         bytes: Vec<u8>,
         /// Whether `bytes` is zstd-compressed.
         zstd: bool,
@@ -710,11 +712,23 @@ impl AppState {
         cancel: &AtomicBool,
         progress: impl FnMut(SnapshotUpgradeProgress),
     ) -> Result<Self> {
+        Self::open_configured(config, security, cancel, progress, false)
+    }
+
+    /// Only the server process runs deployment migrations. Embedded callers
+    /// and administrative tools may inspect an existing schema-8 writer.
+    pub(crate) fn open_configured(
+        config: &ServerConfig,
+        security: Arc<Security>,
+        cancel: &AtomicBool,
+        progress: impl FnMut(SnapshotUpgradeProgress),
+        deployment: bool,
+    ) -> Result<Self> {
         // The root checkers start only once the library is open, so failed (retried)
         // opens never leave checker threads behind on a hung volume.
         // Roots changed on the admin page replace the `config.toml` list.
         let root_security = security.clone();
-        Self::open_inner(config, security, cancel, progress, || {
+        Self::open_inner(config, security, cancel, progress, deployment, || {
             let roots = root_security
                 .roots_override()
                 .unwrap_or_else(|| config.roots.clone());
@@ -734,6 +748,7 @@ impl AppState {
             Security::from_config(config, token.into()),
             &AtomicBool::new(false),
             |_| {},
+            false,
             || monitor,
         )
     }
@@ -743,6 +758,7 @@ impl AppState {
         security: Arc<Security>,
         cancel: &AtomicBool,
         mut report: impl FnMut(SnapshotUpgradeProgress),
+        deployment: bool,
         monitor: impl FnOnce() -> RootMonitor,
     ) -> Result<Self> {
         if config.auth && security.env_token().is_none() {
@@ -762,60 +778,63 @@ impl AppState {
         // Allow another instance to finish creating and locking a new owner marker.
         remove_stale_snapshots(&snapshot_dir, Some(Duration::from_secs(30)));
         let opened = Instant::now();
-        let provider = Arc::new(SqliteProvider::open_server_existing(
-            &config.library_db,
-            cancel,
-            |progress| {
-                report(progress);
-                let elapsed_seconds = opened.elapsed().as_secs_f64();
-                match progress {
-                    SnapshotUpgradeProgress::Preparing => tracing::info!(
-                        phase = "preparing",
-                        elapsed_seconds,
-                        "Library startup: checking schema and search indexes"
-                    ),
-                    SnapshotUpgradeProgress::Tokenizing { completed, total } => tracing::info!(
-                        phase = "tokenizing",
-                        completed,
-                        total,
-                        elapsed_seconds,
-                        "Library startup: rebuilding search text (committed rows)"
-                    ),
-                    SnapshotUpgradeProgress::BuildingFts => tracing::info!(
-                        phase = "building_fts",
-                        elapsed_seconds,
-                        "Library startup: building FTS5 postings"
-                    ),
-                    SnapshotUpgradeProgress::SourceTags => tracing::info!(
-                        phase = "source_tags",
-                        elapsed_seconds,
-                        "Library startup: checking extracted source tags"
-                    ),
-                    SnapshotUpgradeProgress::Copying { completed, total } => tracing::info!(
-                        phase = "copying",
-                        completed,
-                        total,
-                        elapsed_seconds,
-                        "Library startup: copying retained records (committed rows)"
-                    ),
-                    SnapshotUpgradeProgress::Indexing { completed, total } => tracing::info!(
-                        phase = "indexing",
-                        completed,
-                        total,
-                        elapsed_seconds,
-                        "Library startup: building FTS5 (committed rows)"
-                    ),
-                    stage => {
-                        tracing::info!(?stage, elapsed_seconds, "Library startup: maintenance")
-                    }
+        let mut progress = |progress| {
+            report(progress);
+            let elapsed_seconds = opened.elapsed().as_secs_f64();
+            match progress {
+                SnapshotUpgradeProgress::Preparing => tracing::info!(
+                    phase = "preparing",
+                    elapsed_seconds,
+                    "Library startup: checking schema and search indexes"
+                ),
+                SnapshotUpgradeProgress::Tokenizing { completed, total } => tracing::info!(
+                    phase = "tokenizing",
+                    completed,
+                    total,
+                    elapsed_seconds,
+                    "Library startup: rebuilding search text (committed rows)"
+                ),
+                SnapshotUpgradeProgress::BuildingFts => tracing::info!(
+                    phase = "building_fts",
+                    elapsed_seconds,
+                    "Library startup: building FTS5 postings"
+                ),
+                SnapshotUpgradeProgress::SourceTags => tracing::info!(
+                    phase = "source_tags",
+                    elapsed_seconds,
+                    "Library startup: checking extracted source tags"
+                ),
+                SnapshotUpgradeProgress::Copying { completed, total } => tracing::info!(
+                    phase = "copying",
+                    completed,
+                    total,
+                    elapsed_seconds,
+                    "Library startup: copying retained records (committed rows)"
+                ),
+                SnapshotUpgradeProgress::Indexing { completed, total } => tracing::info!(
+                    phase = "indexing",
+                    completed,
+                    total,
+                    elapsed_seconds,
+                    "Library startup: building FTS5 (committed rows)"
+                ),
+                stage => {
+                    tracing::info!(?stage, elapsed_seconds, "Library startup: maintenance")
                 }
-            },
-        )?);
+            }
+        };
+        let provider =
+            SqliteProvider::open_server_existing(&config.library_db, cancel, &mut progress)?;
+        crate::manage::recover_root_relink(&provider, &security)?;
+        let provider = Arc::new(if deployment {
+            provider.upgrade_server_on_startup(cancel, progress)?
+        } else {
+            provider
+        });
         tracing::info!(
             elapsed_seconds = opened.elapsed().as_secs_f64(),
             "Library startup: database opened"
         );
-        crate::manage::recover_root_relink(&provider, &security)?;
         let tracker = RevisionTracker::open(provider.database_path())?;
         let library_id = tracker.current()?.library_id;
         let provider_path = provider.database_path().to_path_buf();
@@ -1248,6 +1267,25 @@ impl AppState {
         cancel: &AtomicBool,
         progress: &OpenProgress,
     ) -> std::result::Result<WaveformReply, OpenError> {
+        self.waveform_format(
+            id,
+            params,
+            (zstd, waveform::Format::Json),
+            if_none_match,
+            cancel,
+            progress,
+        )
+    }
+
+    pub(crate) fn waveform_format(
+        &self,
+        id: i64,
+        params: &WaveformParams,
+        (zstd, format): (bool, waveform::Format),
+        if_none_match: Option<&str>,
+        cancel: &AtomicBool,
+        progress: &OpenProgress,
+    ) -> std::result::Result<WaveformReply, OpenError> {
         let ServedAudio {
             file, path, etag, ..
         } = self.open_audio_reporting(id, progress)?;
@@ -1261,11 +1299,34 @@ impl AppState {
             &format!("pinned-{etag}"),
             params,
         );
-        let etag = key.etag(zstd);
+        let etag = match format {
+            waveform::Format::Json => key.etag(zstd),
+            _ => key.etag(zstd).replacen("wf", "rp1-wf", 1),
+        };
         if if_none_match.is_some_and(|value| crate::stream::none_match(value, &etag)) {
             return Ok(WaveformReply::NotModified { etag });
         }
         let cache = &self.inner.waveforms;
+        if format != waveform::Format::Json {
+            let Some(packet) = cache
+                .native(
+                    &key,
+                    file,
+                    params,
+                    format == waveform::Format::Cached,
+                    cancel,
+                )
+                .map_err(|e| self.decode_failure(&path, e))?
+            else {
+                return Ok(WaveformReply::CacheMiss);
+            };
+            let bytes = if zstd {
+                waveform::compress(&packet)?
+            } else {
+                packet
+            };
+            return Ok(WaveformReply::Body { etag, bytes, zstd });
+        }
         if let Some(bytes) = cache.get(&key, zstd) {
             return Ok(WaveformReply::Body { etag, bytes, zstd });
         }

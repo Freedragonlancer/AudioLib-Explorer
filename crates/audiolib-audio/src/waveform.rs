@@ -5,16 +5,15 @@ use audiolib_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{Read, Write},
+    io::Read,
     path::Path,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, Ordering},
     time::UNIX_EPOCH,
 };
 
 const MAX_CACHE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CACHE_FILES: usize = 2_000;
 const MAX_CACHE_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
-static CACHE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Deterministic 64-bit FNV-1a hasher for persistent disk cache filenames.
 struct Fnv1a64(u64);
@@ -137,13 +136,46 @@ pub fn waveform_with_read_buffer(
 /// Decode a bounded Waveform from a single opened file. Returns the peaks and full
 /// source frame count from that handle, including when its path is replaced.
 pub fn waveform_file_range(
-    mut file: fs::File,
+    file: fs::File,
     start: u64,
     end: Option<u64>,
     buckets: u32,
     colors: bool,
     cancel: &AtomicBool,
 ) -> Result<(WaveformData, u64)> {
+    let (decoder, request, total) = range_decoder(file, start, end, buckets, colors)?;
+    Ok((waveform_from_decoder(decoder, request, cancel)?, total))
+}
+
+/// Measure the exact interval in a single decode pass. This never reads a peak cache.
+pub fn waveform_file_range_measured(
+    file: fs::File,
+    start: u64,
+    end: Option<u64>,
+    buckets: u32,
+    colors: bool,
+    cancel: &AtomicBool,
+) -> Result<(WaveformData, u64, crate::measure::Measurements)> {
+    let (decoder, request, total) = range_decoder(file, start, end, buckets, colors)?;
+    let m = &decoder.info.metadata;
+    let frames = request.end_frame.unwrap_or(total) - start;
+    if frames > u64::from(m.sample_rate) * 86400 {
+        return Err(Error::Validation(
+            "Narrow the measurement interval to 24 hours".into(),
+        ));
+    }
+    let mut meter = crate::measure::Meter::new(m.sample_rate, m.channels, frames);
+    let data = waveform_observed(decoder, request, cancel, |frame| meter.push(frame))?;
+    Ok((data, total, meter.finish()))
+}
+
+fn range_decoder(
+    mut file: fs::File,
+    start: u64,
+    end: Option<u64>,
+    buckets: u32,
+    colors: bool,
+) -> Result<(Decoder, WaveformRequest, u64)> {
     use std::io::Seek;
     file.rewind()?;
     let length = file.metadata()?.len();
@@ -168,7 +200,7 @@ pub fn waveform_file_range(
         include_colors: colors,
     };
     let decoder = Decoder::open_local_file(file, info)?;
-    Ok((waveform_from_decoder(decoder, request, cancel)?, total))
+    Ok((decoder, request, total))
 }
 
 /// Whole-file summary of `buckets` columns (`samples_per_pixel = ceil(frames / buckets)`,
@@ -202,10 +234,18 @@ pub fn summary_waveform_with_read_buffer(
         cancel,
     )
 }
-fn waveform_from_decoder(
+pub(crate) fn waveform_from_decoder(
+    decoder: Decoder,
+    request: WaveformRequest,
+    cancel: &AtomicBool,
+) -> Result<WaveformData> {
+    waveform_observed(decoder, request, cancel, |_| {})
+}
+pub(crate) fn waveform_observed(
     mut decoder: Decoder,
     request: WaveformRequest,
     cancel: &AtomicBool,
+    mut observe: impl FnMut(&[f32]),
 ) -> Result<WaveformData> {
     let metadata = decoder.info.metadata.clone();
     let end = request
@@ -249,6 +289,7 @@ fn waveform_from_decoder(
         }
         remaining -= (samples.len() / channels) as u64;
         for frame in samples.chunks_exact(channels) {
+            observe(frame);
             for channel in 0..channels {
                 let sample = frame[channel];
                 min[channel] = min[channel].min(sample);
@@ -386,18 +427,11 @@ pub fn cached_waveform(
 ) -> Result<WaveformData> {
     cached_waveform_with_cancel(path, cache_dir, request, &AtomicBool::new(false))
 }
-/// Cancellable fingerprinted cache lookup/generation.
-pub fn cached_waveform_with_cancel(
-    path: &Path,
-    cache_dir: &Path,
-    request: WaveformRequest,
-    cancel: &AtomicBool,
-) -> Result<WaveformData> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(Error::Cancelled);
-    }
-    let metadata = fs::metadata(path)?;
-    let canonical = path.canonicalize()?;
+fn detail_fingerprint(
+    canonical: &Path,
+    metadata: &fs::Metadata,
+    request: &WaveformRequest,
+) -> Result<u64> {
     let canonical_bytes = canonical.as_os_str().as_encoded_bytes();
     let mut hasher = Fnv1a64::new();
     hasher.write_u64(canonical_bytes.len() as u64);
@@ -421,60 +455,149 @@ pub fn cached_waveform_with_cancel(
         None => hasher.write_bytes(&[0]),
     }
     hasher.write_bytes(&[u8::from(request.include_colors)]);
-    let fingerprint = hasher.finish();
-    let cache_path = cache_dir.join(format!("{fingerprint:016x}.json"));
-    if let Ok(cache_meta) = fs::metadata(&cache_path)
-        && cache_meta.is_file()
-        && cache_meta.len() <= MAX_CACHE_FILE_BYTES
-        && let Ok(bytes) = fs::read(&cache_path)
-        && let Ok(mut cache) = serde_json::from_slice::<Cache>(&bytes)
-        && cache.version == CACHE_VERSION
-        && cache.fingerprint == fingerprint
-    {
-        // Frequency/tonality remain valid when only the display palette changes.
-        // Refresh derived RGB without decoding the source or rebuilding its FFT.
-        for peak in cache.waveform.peaks.iter_mut().flatten() {
-            if peak.color.is_some() {
-                peak.color = Some(spectral_color(peak.dominant_hz, peak.tonality, 1.0, 0.38));
-            }
-        }
-        return Ok(cache.waveform);
-    }
-    let waveform = waveform_with_cancel(path, request, cancel)?;
-    fs::create_dir_all(cache_dir)?;
-    let seq = CACHE_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = cache_dir.join(format!(
-        "{fingerprint:016x}.{}.{seq}.tmp",
-        std::process::id(),
-    ));
-    let data = serde_json::to_vec(&Cache {
-        version: CACHE_VERSION,
-        fingerprint,
-        waveform: waveform.clone(),
-    })
-    .map_err(|error| Error::Audio(error.to_string()))?;
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
-        file.write_all(&data)?;
-        Ok(())
-    })();
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&temp);
-        return Err(error.into());
-    }
-    if fs::rename(&temp, &cache_path).is_err() {
-        let _ = fs::remove_file(&temp);
-    } else {
-        prune_cache_dir(cache_dir, &cache_path);
-    }
-    Ok(waveform)
+    Ok(hasher.finish())
 }
 
-/// Best-effort bounded eviction: when the waveform cache directory exceeds file-count or
-/// byte limits, remove the oldest `.json` cache entries (never the just-written entry).
+/// Limit of resident columns in a whole-source detail.
+pub const DETAIL_COLUMNS: usize = 128 * 1024;
+/// Limit of resident peak pairs across all channels.
+pub const DETAIL_PEAKS: usize = 512 * 1024;
+
+/// Shared identity for the desktop resident detail and the agent's private-cache lookup.
+pub fn detail_request(frames: u64, channels: u16) -> WaveformRequest {
+    let columns = DETAIL_COLUMNS.min(DETAIL_PEAKS / usize::from(channels.max(1)));
+    WaveformRequest {
+        start_frame: 0,
+        end_frame: Some(frames),
+        samples_per_pixel: frames
+            .div_ceil(columns as u64)
+            .clamp(1, u64::from(u32::MAX)) as u32,
+        include_colors: true,
+    }
+}
+
+/// Read a complete, verified private detail without creating or migrating a cache.
+/// The returned frame count is exact. Peak amplitude still has native quantization.
+pub fn resident_detail(
+    path: &Path,
+    cache_dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<crate::reapeaks::detail::Pair> {
+    let meta = fs::metadata(path)?;
+    let info = crate::wav::read_info(path)?.metadata;
+    let req = detail_request(info.frames, info.channels);
+    let key = detail_fingerprint(&path.canonicalize()?, &meta, &req)?;
+    let file = cache_dir.join(format!("al-detail-{key:016x}.reapeaks"));
+    if cancel.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
+    }
+    crate::reapeaks::detail::Pair::load(&file, &key.to_le_bytes())
+}
+
+/// Cancellable fingerprinted cache lookup/generation.
+pub fn cached_waveform_with_cancel(
+    path: &Path,
+    cache_dir: &Path,
+    request: WaveformRequest,
+    cancel: &AtomicBool,
+) -> Result<WaveformData> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    let metadata = fs::metadata(path)?;
+    let canonical = path.canonicalize()?;
+    let fingerprint = detail_fingerprint(&canonical, &metadata, &request)?;
+    let native = cache_dir.join(format!("al-detail-{fingerprint:016x}.reapeaks"));
+    let legacy = cache_dir.join(format!("{fingerprint:016x}.json"));
+    let binding = fingerprint.to_le_bytes();
+    use crate::reapeaks::{Stamp, detail::Pair};
+    let fits = |w: &WaveformData| {
+        w.samples_per_pixel == request.samples_per_pixel
+            && request
+                .end_frame
+                .is_none_or(|end| w.frames <= end.saturating_sub(request.start_frame))
+    };
+    if let Ok(pair) = Pair::load(&native, &binding)
+        && let Ok(entry) = pair.decode(cancel)
+        && entry.start == request.start_frame
+        && fits(&entry.wave)
+    {
+        return Ok(entry.wave);
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
+    }
+    let info = crate::wav::read_info(path)?.metadata;
+    let total = info.frames;
+    let frames = request
+        .end_frame
+        .unwrap_or(total)
+        .min(total)
+        .saturating_sub(request.start_frame);
+    // v4 fingerprints intentionally remain stable. Only upgrade a structurally valid
+    // cache for this exact version and coverage. The old file remains usable by v1.2.
+    let reusable = || -> Option<WaveformData> {
+        let meta = fs::symlink_metadata(&legacy).ok()?;
+        if !meta.is_file() || meta.len() > MAX_CACHE_FILE_BYTES {
+            return None;
+        }
+        let file = fs::File::open(&legacy).ok()?;
+        let cache: Cache =
+            serde_json::from_reader(std::io::BufReader::new(file.take(MAX_CACHE_FILE_BYTES)))
+                .ok()?;
+        let w = cache.waveform;
+        (cache.version == CACHE_VERSION
+            && cache.fingerprint == fingerprint
+            && fits(&w)
+            && w.frames == frames
+            && w.channels == info.channels
+            && w.sample_rate == info.sample_rate
+            && crate::reapeaks::valid_waveform(&w))
+        .then_some(w)
+    };
+    let mut wave = match reusable() {
+        Some(wave) => wave,
+        None => waveform_with_cancel(path, request.clone(), cancel)?,
+    };
+    for p in wave.peaks.iter_mut().flatten() {
+        if p.color.is_some() {
+            p.color = Some(spectral_color(p.dominant_hz, p.tonality, 1., 0.38));
+        }
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
+    }
+    let now = fs::metadata(path)?;
+    if canonical != path.canonicalize()?
+        || now.len() != metadata.len()
+        || now.modified()? != metadata.modified()?
+        || now.created().ok() != metadata.created().ok()
+    {
+        return Err(Error::Audio(
+            "Source changed during Waveform generation".into(),
+        ));
+    }
+    // A disabled/unwritable cache must not prevent playback or destroy the legacy file.
+    if wave.frames > 0
+        && let Ok(pair) = Pair::new(
+            &wave,
+            request.start_frame,
+            total,
+            Stamp::from_metadata(&metadata)?,
+            cancel,
+        )
+        && !cancel.load(Ordering::Acquire)
+        && pair.store(&native, &binding).is_ok()
+    {
+        prune_cache_dir(cache_dir, &native);
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
+    }
+    Ok(wave)
+}
+
+/// Keep the list database, shared REAPER files and all unrelated files outside the budget.
 fn prune_cache_dir(cache_dir: &Path, keep: &Path) {
     prune_to_limits(cache_dir, keep, MAX_CACHE_FILES, MAX_CACHE_TOTAL_BYTES);
 }
@@ -487,17 +610,19 @@ fn prune_to_limits(cache_dir: &Path, keep: &Path, max_files: usize, max_bytes: u
     let mut total_bytes = 0u64;
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        if stem.len() != 16
-            || !stem
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        let binary = name.starts_with("al-detail-") && name.ends_with(".reapeaks");
+        let Some(stem) = (if binary {
+            name.strip_prefix("al-detail-")
+                .and_then(|s| s.strip_suffix(".reapeaks"))
+        } else {
+            name.strip_suffix(".json")
+        }) else {
+            continue;
+        };
+        if stem.len() != 16 || !stem.bytes().all(|c| c.is_ascii_hexdigit()) {
             continue;
         }
         let Ok(fingerprint) = u64::from_str_radix(stem, 16) else {
@@ -509,27 +634,47 @@ fn prune_to_limits(cache_dir: &Path, keep: &Path, max_files: usize, max_bytes: u
         if !meta.is_file() {
             continue;
         }
-        let len = meta.len();
-        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        let mut len = meta.len();
+        if binary {
+            let Ok(extra) = fs::symlink_metadata(path.with_extension("almeta")) else {
+                continue;
+            };
+            if !extra.is_file() {
+                continue;
+            }
+            len = len.saturating_add(extra.len());
+        }
         total_bytes = total_bytes.saturating_add(len);
-        files.push((path, len, modified, fingerprint));
+        files.push((
+            path,
+            len,
+            meta.modified().unwrap_or(UNIX_EPOCH),
+            fingerprint,
+            binary,
+        ));
     }
-    let mut total_files = files.len();
-    if total_files <= max_files && total_bytes <= max_bytes {
+    let mut count = files.len();
+    if count <= max_files && total_bytes <= max_bytes {
         return;
     }
-    files.sort_by_key(|(_, _, modified, _)| *modified);
-    for (path, len, _, fingerprint) in files {
-        if total_files <= max_files && total_bytes <= max_bytes {
+    files.sort_by_key(|item| item.2);
+    for (path, len, _, id, binary) in files {
+        if count <= max_files && total_bytes <= max_bytes {
             break;
         }
         if path == keep {
             continue;
         }
-        // Confirm the header produced by our serializer before evicting from a
-        // caller-supplied directory. Only potential victims need a content read.
-        if owns_cache_entry(&path, fingerprint) && fs::remove_file(&path).is_ok() {
-            total_files = total_files.saturating_sub(1);
+        let owned = if binary {
+            crate::reapeaks::detail::Pair::load(&path, &id.to_le_bytes()).is_ok()
+        } else {
+            owns_cache_entry(&path, id)
+        };
+        if owned && fs::remove_file(&path).is_ok() {
+            if binary {
+                let _ = fs::remove_file(path.with_extension("almeta"));
+            }
+            count = count.saturating_sub(1);
             total_bytes = total_bytes.saturating_sub(len);
         }
     }

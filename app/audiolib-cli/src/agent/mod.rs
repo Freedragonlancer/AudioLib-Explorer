@@ -2,9 +2,11 @@
 //! Versioned, non-interactive API. Ordinary CLI and desktop settings stay independent.
 mod api;
 mod assets;
+mod reapeaks;
 mod search;
 mod skill;
 mod source;
+mod waveform;
 use super::{
     AppConfig, Arc, AtomicBool, DataProvider, Instant, PathBuf, SqliteProvider, Value, json,
 };
@@ -74,6 +76,10 @@ fn code(e: &anyhow::Error) -> &'static str {
         "SNAPSHOT_REQUIRED",
         "AI_UNAVAILABLE",
         "INVALID_INPUT",
+        "INVALID_PEAKS",
+        "INVALID_WAVEFORM",
+        "ALREADY_EXISTS",
+        "CACHE_MISS",
         "BUSY",
         "CANCELLED",
         "SOURCE_CHANGED",
@@ -112,6 +118,7 @@ fn execute(
     cancel: &Arc<AtomicBool>,
 ) -> Result<Value> {
     match op {
+        "reapeaks" => return reapeaks::read(input, cancel),
         "describe" => return api::describe(input["operation"].as_str().unwrap()),
         "skill" => return skill::export(string(input, "destination")?, input["bind_cli"] == true),
         "suggest" => {
@@ -135,7 +142,7 @@ fn execute(
                 json!({"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,
                 "operations":api::OPS,"desktop":info,"configured_profile":ai,"offline_ai":true,
                 "sources":config.as_ref().ok().map(source::libraries),"config_readable":config.is_ok(),
-                "limits":{"input_bytes":1048576,"queries":12,"query_chars":500,"limit":500,"exports":100,"edits":100}}),
+                "limits":{"input_bytes":1048576,"queries":12,"query_chars":500,"limit":500,"exports":100,"edits":100,"waveform_buckets":2048,"waveform_channel_buckets":32768}}),
             );
         }
         _ => {}
@@ -211,6 +218,8 @@ fn execute(
             json!({"albums":lib.db.album_facets(&SearchRequest::default())?.into_iter().skip(offset).take(limit).collect::<Vec<_>>()}),
         ),
         "history" => lib.history(input["kind"] == "scans", limit, offset),
+        "build-peaks" => reapeaks::build(&lib, input, cancel),
+        "waveform" => waveform::run(&lib, input, cancel),
         "info" => Ok(json!(lib.record(string(input, "ref")?)?)),
         "probe" | "resolve" | "export" => assets::run(&lib, op, input, cancel),
         "edit" => lib.edit(input),

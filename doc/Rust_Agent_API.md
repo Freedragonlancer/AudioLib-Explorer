@@ -99,6 +99,32 @@ if (!$receipt.success) { throw $receipt.error }
 
 `groups` 保留各组查询、引用列表、计数及游标。`total_count_exact=false` 表示下界。`results` 按组轮流取样并去重，`matched_queries` 为匹配组的零基下标。`truncated_merge=true` 时还有组内候选可用。分页按组计算，续查时保留原筛选，单独提交该组并使用 `next_cursor` 或增加 `offset`。把返回的 next_cursor 交给单组 search 的 `--cursor`，保持原查询和页大小。CLI 复核上页末条记录，遇到 `STALE_CURSOR` 时从头查询。多次调用之间的本地库仍可能更新。没有完整计数时不要推测跨组总量。
 
+## Agent 彩色 Waveform 与动态参考
+
+先检查 `capabilities.data.operations` 与 `agent describe waveform` 的参数。API v1 的老版本可能缺少操作或参数。Skill 允许为波形操作设置本机备用绑定，详见 [Waveform 分析](../.agents/skills/audiolib-explorer/references/waveform.md)。分层设计、循环和验收的工作流见 [声音设计](../.agents/skills/audiolib-explorer/references/sound-design.md)。
+
+```text
+AudioLibCli agent describe waveform
+AudioLibCli agent waveform --ref <asset_ref> --summary-only --colors false
+AudioLibCli agent waveform --ref <asset_ref> --start-seconds 0.1 --end-seconds 0.4 --buckets 256
+AudioLibCli agent waveform --ref <asset_ref> --start-frame 9600 --end-frame 9792 --buckets 256
+AudioLibCli agent waveform --ref <asset_ref> --quality auto --summary-only
+AudioLibCli agent waveform --ref <asset_ref> --quality cached --buckets 256
+AudioLibCli agent waveform --ref <asset_ref> --quality exact --metrics --summary-only
+AudioLibCli agent reapeaks --path clip.wav.reapeaks --buckets 128 --analysis-level 1
+AudioLibCli agent build-peaks --ref <asset_ref> --mode private --loudness
+```
+
+- 库内分析沿用 search 的来源和引用。`exact` 为默认值，保留本地原件解码及旧服务器 JSON 区间请求，校验采样率、声道数、覆盖区间和每行长度。普通查询无需下载原件。结果来自查询当时的源版本。查询不会锁定以后的导出，素材变化时应重新查询。
+- 默认整段，或给一对源帧或秒数。秒数四舍五入到源帧，终点随源时长截短。源帧区间左闭右开且不能超过原件。每声道目标桶数 64–2048，默认 128，声道数乘目标桶数不超过 32768。返回 `bucket_count` 为实际桶数。第 i 桶从 `start_frame + i * bucket_frames` 开始，最后一桶止于 `end_frame`。区间足够短时一桶一帧。频谱分析仍有自己的窗口和步长。
+- JSON 保留线性幅度，1 表示数字满刻度，禁止逐条拉伸后比较。按 `columns` 读取 `peaks[channel][bucket]` 的最小值、最大值、RMS、主频 Hz、音调性和 RGB 三元组。`--colors false` 关闭频谱计算。`--summary-only` 省略全部峰值行，`peaks` 为 null。关色、无频谱或缺失的统计以 null 表示。
+- `summary` 按声道给出样本峰值、按帧数加权的 RMS、峰均比、最早最强桶的帧区间和可用的频谱。静音时对数电平及峰值位置均为 null。`nonzero_rms_p95_p10_db` 是非零桶 RMS 电平的第 95 与第 10 百分位差，按排序后索引线性插值。只用于相似时间分辨率下的包络比较。原件测量另见 `metrics`。
+- `auto` 在本机查找由路径、大小、时间戳、源格式和长度匹配的原生缓存，以及桌面私有缓存。精度或颜色不足时回到原件。服务器优先请求 [二进制数据包](api/README.md#native-detail)，兼容旧 JSON 服务。`cached` 仅取已有缓存，缺失时返回 `CACHE_MISS`。外部缓存返回 `origin=reapeaks`，私有配对缓存为 `reapeaks_private` 或 `reapeaks_server`，后两者可通过附属文件提供 RMS。
+- `--metrics` 只允许 `exact`，按独立区间读取原始采样。远端会校验版本并准备完整原件。按 [ITU-R BS.1770-5](https://www.itu.int/rec/R-REC-BS.1770/en) 使用 K 加权、400 ms 块及 100 ms 步长、绝对与相对门限估算综合响度。单声道与立体声要求采样率至少 8 kHz，有通过门限的完整块。四相插值估算真峰值。立体声给出左右归一化内积和单声道折叠功率，另给出每声道首尾跳变、斜率差与两端各最多 50 ms 的 RMS。无可用值时返回 null。
+- `reapeaks` 独立读取显式路径，无需音库。按 [Cockos ReaPeaks 格式](https://www.reaper.fm/sdk/reapeaks.txt) 解析 RPKN 和 RPKL 的最细声道峰值对，区间向外对齐，聚合时保留极值。频谱取每桶最强原始峰值同索引的频率和密度，用 AudioLib 默认配色。缺失的频谱记录不会套用相邻颜色。`--analysis-level 1` 或其他正索引的样本层可按时间和声道读取相应 128 箱 12 位声谱图与 M/S 加权均方值。缺少的图层返回空数组。一次最多 4096 个分析声道列。不支持仅有单个峰值的 RPKM。最多读取 16777216 个声道峰值对，超出时缩小区间。
+- `build-peaks` 只接受本地素材引用，必须指定 `private`、`shared` 或 `adjacent`。每秒 1 至 4000 桶，默认 300。`--loudness` 另写 20 Hz 和 1 Hz 的 M/S 数据，要求采样率至少 8 kHz 且可被 20 整除，峰值分辨率高于 20 桶/秒。已有文件报 `ALREADY_EXISTS`，不会覆盖。路径与升级规则见 [原生 Waveform](Rust_Spectral_Audition.md#reapeaks)。
+- 独立 `reapeaks` 的 `total_frames`、RMS 及其派生值均为 null。`cache.coverage_frames_upper_bound` 是包含尾桶填充的帧数上界。`source_verified=false` 表示不保证缓存与 WAV 的对应关系，不按散列文件名猜测原件。缓存不可用时，优先回到库内引用。`INVALID_PEAKS` 表示格式不支持或缓存损坏，`INVALID_WAVEFORM` 表示响应结构或波形数据异常。
+
 ## 取得路径和交付片段
 
 `info --ref <asset_ref>` 返回 Metadata，`resolve --ref <asset_ref>` 返回可访问的 `data.path`，`probe` 还返回实际音频参数。服务器原件可能需要下载，`cached=true` 的路径会受缓存淘汰影响。长期项目交付请使用 `export`。本地文件按实际路径、允许扫描根、记录大小及可用的修改时间校验。
@@ -137,6 +163,18 @@ if (!$receipt.success) { throw $receipt.error }
 Agent 命令不提供删除源文件、删除音库、还原、迁移、修改凭据或任意 SQL。只在用户要求时写入 Metadata、扫描、同步或向项目交付文件。请求协议是本机自动化入口，执行者仍需具备对应文件与音库权限。
 
 ## 验证范围
+
+### 原生 ReaPeaks 详情
+
+[跨版本与 REAPER 双向验证记录](Rust_Validation.md#native-reapeaks) 覆盖新的桌面详情缓存、CLI、服务端及旧库升级。
+
+### Waveform 和声音设计 Skill 初版（9fb3446）
+
+2026-12-12 在 Windows x64、Rust 1.97.1 MSVC 的 CLI 默认功能下，格式检查、严格 Clippy、9 项 Agent 集成测试与 90 项发布资产回归通过。测试涵盖短尾桶加权、静音、区间、过期引用、服务器库身份和选段、RPKN 与 RPKL 合成数据、频谱缺项、截断与无效计数。导出 Skill 的 8 个文件与源码逐一核对，验证用户级主 CLI 搜索所得引用可交给已校验的备用 CLI 查询。同一有效版本的桌面、音频引擎、播放及服务器实现均未更改，沿用既有基线。本次未重新构建发布包或验证其他平台。
+
+另在授权的服务器库对 4 条 96/192 kHz 原件做只读抽检。逐桶对照独立 PCM 计算的极值和 RMS，声道汇总峰值及 RMS 误差小于 0.000001 dB，细查首声道至单帧均命中。12 份本机 RPKN 缓存覆盖 1、2、4 声道，共核对 2581 个输出声道桶的极值。RPKL 只用合成文件测试。未将音库原件、缓存、私有配置或运行记录纳入仓库。
+
+### 既有 Agent CLI 基线
 
 [CLI 集成测试](../app/audiolib-cli/tests/agent.rs) 从独立临时目录启动真实 CLI。用混合格式和非静音双声道样本核对分页、查询来源、跨库拒绝、复制字节、剪切起止帧、同名文件保护、部分失败及 Skill 导出。模型和音库服务器在回环接口模拟，使用合成数据。桌面 [IPC 回归](../app/audiolib-desktop/src/agent_control_tests.rs) 通过本机传输和 Slint 测试后端验证桌面联动。无需读取个人音库或使用付费账号。
 

@@ -3,9 +3,8 @@
 //! cache, as distinct from the server's list thumbnail Waveforms.
 //!
 //! Layout under `<cache>/waveforms/` (shared parent with the list cache):
-//! * local mode: `<16 hex>.json` files written by `audiolib_audio::cached_waveform`;
-//! * server mode: `server/<library dir>/<id>-<start>-<end>-<buckets>-<colors>.json` and
-//!   its `.etag`, beside the list cache's `list/` directory and `waveforms.db`.
+//! * local mode: `al-detail-<16 hex>.reapeaks` and its receipt, or v4 JSON.
+//! * server mode: source-versioned pairs or previous JSON with receipts.
 //!
 //! Only those files are counted or removed: never `list/`, `waveforms.db`, any other
 //! directory, the library database, settings or source WAVs. All I/O runs on a worker
@@ -24,6 +23,12 @@ pub(super) struct DetailCacheStats {
 }
 
 fn is_local_entry(name: &str) -> bool {
+    if let Some((hash, ext)) = name
+        .strip_prefix("al-detail-")
+        .and_then(|s| s.split_once('.'))
+    {
+        return matches!(ext, "reapeaks" | "almeta") && is_key(hash);
+    }
     // `<16 hex>.json` or its `<16 hex>.<nanos>.tmp` staging file.
     let Some((stem, rest)) = name.split_once('.') else {
         return false;
@@ -33,7 +38,25 @@ fn is_local_entry(name: &str) -> bool {
         && (rest == "json" || (rest.ends_with(".tmp") || rest == "tmp"))
 }
 
+fn is_key(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn is_server_entry(name: &str) -> bool {
+    if let Some(rest) = name.strip_prefix("source-v1-") {
+        let Some((hash, tail)) = rest.split_once('-') else {
+            return false;
+        };
+        let Some((key, ext)) = tail.split_once('.') else {
+            return false;
+        };
+        return is_key(hash)
+            && matches!(
+                ext,
+                "reapeaks" | "almeta" | "rp-etag" | "source" | "json" | "etag"
+            )
+            && server_key(key);
+    }
     // `<id>-<start>-<end>-<buckets>-<0|1>.json|.etag`
     let Some(stem) = name
         .strip_suffix(".json")
@@ -41,6 +64,10 @@ fn is_server_entry(name: &str) -> bool {
     else {
         return false;
     };
+    server_key(stem)
+}
+
+fn server_key(stem: &str) -> bool {
     let parts: Vec<&str> = stem.split('-').collect();
     parts.len() == 5
         && parts
@@ -66,8 +93,13 @@ fn files_in(directory: &Path, accept: fn(&str) -> bool, out: &mut Vec<PathBuf>) 
 pub(super) fn detail_cache_files(cache_root: &Path) -> Vec<PathBuf> {
     let root = cache_root.join("waveforms");
     let mut files = Vec::new();
+    if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
+        return files;
+    }
     files_in(&root, is_local_entry, &mut files);
-    if let Ok(libraries) = std::fs::read_dir(root.join("server")) {
+    if std::fs::symlink_metadata(root.join("server")).is_ok_and(|m| m.is_dir())
+        && let Ok(libraries) = std::fs::read_dir(root.join("server"))
+    {
         for library in libraries.flatten() {
             if library.file_type().is_ok_and(|kind| kind.is_dir()) {
                 files_in(&library.path(), is_server_entry, &mut files);
@@ -77,11 +109,14 @@ pub(super) fn detail_cache_files(cache_root: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Entries are the `.json` payloads; bytes include their `.etag` sidecars.
+/// Count payloads once and include all receipt bytes.
 pub(super) fn detail_cache_stats(cache_root: &Path) -> DetailCacheStats {
     let mut stats = DetailCacheStats::default();
     for file in detail_cache_files(cache_root) {
-        if file.extension().is_some_and(|ext| ext == "json") {
+        if file
+            .extension()
+            .is_some_and(|ext| ext == "json" || ext == "reapeaks")
+        {
             stats.entries += 1;
         }
         stats.bytes += std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
@@ -194,6 +229,17 @@ mod tests {
         write(waveforms.join("0123456789abcdef.123.tmp"), 7);
         write(library.join("42-0-1000-2048-1.json"), 50);
         write(library.join("42-0-1000-2048-1.etag"), 10);
+        for ext in ["reapeaks", "almeta"] {
+            write(
+                waveforms.join(format!("al-detail-0123456789abcdef.{ext}")),
+                10,
+            );
+            write(
+                library.join(format!("source-v1-0123456789abcdef-42-0-1000-2048-1.{ext}")),
+                10,
+            );
+        }
+        write(waveforms.join("original.wav.reapeaks"), 100);
         // Kept: list cache, waveforms.db, unrelated files.
         write(library.join("list").join("shard-0.bin"), 300);
         write(library.join("waveforms.db"), 400);
@@ -203,15 +249,16 @@ mod tests {
         assert_eq!(
             stats,
             DetailCacheStats {
-                entries: 2,
-                bytes: 167
+                entries: 4,
+                bytes: 207
             }
         );
         let (removed, after) = clear_detail_cache(&root);
-        assert_eq!((removed, after), (4, DetailCacheStats::default()));
+        assert_eq!((removed, after), (8, DetailCacheStats::default()));
         assert!(library.join("list").join("shard-0.bin").exists());
         assert!(library.join("waveforms.db").exists());
         assert!(waveforms.join("notes.json").exists());
+        assert!(waveforms.join("original.wav.reapeaks").exists());
         assert!(root.join("library.db").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }

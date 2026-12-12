@@ -1500,10 +1500,13 @@ component ClassicAuditionPanel inherits Rectangle {
             wave := Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: root.spectral && root.waveform-ready ? Theme.spectral-canvas : Theme.normal-canvas; border-color: Theme.player-border; border-width: 1px; clip: true;
                 accessible-role: groupbox; accessible-label: root.chinese ? "波形时间轴" : "Waveform timeline";
                 property <float> played-fraction: root.duration > 0 ? clamp((root.visual-position - root.shown-start) / max(0.001, root.shown-end - root.shown-start), 0, 1) : 0;
-                changed width => { root.resize(self.width / 1px, self.height / 1px); }
-                changed height => { root.resize(self.width / 1px, self.height / 1px); }
+                // Re-rasterize at device resolution, including monitor scale changes.
+                private property <int> raster-width: round(self.width / 1phx);
+                private property <int> raster-height: round(self.height / 1phx);
+                changed raster-width => { root.resize(self.raster-width, self.raster-height); }
+                changed raster-height => { root.resize(self.raster-width, self.raster-height); }
                 Image {
-                    source: root.waveform; height: parent.height; image-fit: fill;
+                    source: root.waveform; height: parent.height; image-fit: fill; image-rendering: pixelated;
                     x: (root.view-start - root.shown-start) / root.shown-span * parent.width;
                     width: max(0px, (root.view-end - root.view-start) / root.shown-span * parent.width);
                 }
@@ -1938,19 +1941,22 @@ component WorkbenchAuditionPanel inherits Rectangle {
                     property <color> head-color: root.show-spectral ? #f4faf7 : Theme.apricot;
                     property <bool> pointer-in: (root.ready || root.waveform-ready) && (scrub.hovered || ruler-touch.has-hover || root.scrubbing);
                     property <length> pointer-x: root.scrubbing ? root.scrub-x : clamp(scrub.hovered ? scrub.pointer-x : ruler-touch.mouse-x, 0px, wave.width);
-                    changed width => { root.resize(self.width / 1px, self.height / 1px); }
-                    changed height => { root.resize(self.width / 1px, self.height / 1px); }
+                    // Re-rasterize at device resolution, including monitor scale changes.
+                    private property <int> raster-width: round(self.width / 1phx);
+                    private property <int> raster-height: round(self.height / 1phx);
+                    changed raster-width => { root.resize(self.raster-width, self.raster-height); }
+                    changed raster-height => { root.resize(self.raster-width, self.raster-height); }
                     // The last image, placed by its own range inside the drawn range: a pending
                     // zoom or pan moves the old picture until the new render replaces it.
                     Image {
-                        visible: root.show-spectral; source: root.waveform; height: parent.height; image-fit: fill;
+                        visible: root.show-spectral; source: root.waveform; height: parent.height; image-fit: fill; image-rendering: pixelated;
                         x: (root.view-start - root.shown-start) / root.shown-span * parent.width;
                         width: max(0px, (root.view-end - root.view-start) / root.shown-span * parent.width);
                         opacity: root.waveform-ready ? 1 : 0;
                         animate opacity { duration: Theme.motion-slow; easing: ease-out; }
                     }
                     Image {
-                        visible: !root.show-spectral; source: root.waveform-mask; colorize: Theme.dim; height: parent.height; image-fit: fill;
+                        visible: !root.show-spectral; source: root.waveform-mask; colorize: Theme.dim; height: parent.height; image-fit: fill; image-rendering: pixelated;
                         x: (root.view-start - root.shown-start) / root.shown-span * parent.width;
                         width: max(0px, (root.view-end - root.view-start) / root.shown-span * parent.width);
                         opacity: root.waveform-ready ? 1 : 0;
@@ -1985,7 +1991,7 @@ component WorkbenchAuditionPanel inherits Rectangle {
                             x: self.band-x; y: 0px; height: parent.height; clip: true;
                             width: clamp(parent.head - self.band-x, 0px, self.band-w);
                             Image {
-                                source: root.waveform-mask; colorize: parent.tone; image-fit: fill;
+                                source: root.waveform-mask; colorize: parent.tone; image-fit: fill; image-rendering: pixelated;
                                 x: parent.from - parent.band-x; y: 0px; height: wave.height;
                                 width: max(0px, parent.to - parent.from);
                                 source-clip-x: Math.floor((parent.from - parent.image-x) / parent.image-w * root.waveform-mask.width);

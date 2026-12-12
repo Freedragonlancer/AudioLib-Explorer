@@ -9,6 +9,8 @@ macro_rules! files{
 const FILES: &[(&str, &str)] = files!(
     "agents/openai.yaml",
     "references/semantic-search.md",
+    "references/waveform.md",
+    "references/sound-design.md",
     "references/cli-api.md",
     "references/asset-export.md",
     "references/desktop-control.md",

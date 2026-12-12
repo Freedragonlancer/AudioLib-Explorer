@@ -15,6 +15,9 @@ pub(super) const OPS: &[&str] = &[
     "folders",
     "info",
     "probe",
+    "waveform",
+    "reapeaks",
+    "build-peaks",
     "resolve",
     "export",
     "desktop",
@@ -48,7 +51,7 @@ pub(super) fn describe(op: &str) -> Result<Value> {
     let mut f = json!({});
     if !matches!(
         op,
-        "capabilities" | "describe" | "libraries" | "skill" | "suggest"
+        "capabilities" | "describe" | "libraries" | "skill" | "suggest" | "reapeaks"
     ) {
         f["source"] = s.clone();
     }
@@ -96,6 +99,52 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             f["operation"] = json!({"type":"string","enum":OPS});
             example = json!({"operation":"search"});
             required.push("operation");
+        }
+        "waveform" | "reapeaks" => {
+            let key = if op == "waveform" { "ref" } else { "path" };
+            f[key] = s.clone();
+            required.push(key);
+            f["buckets"] = json!({"type":"integer","minimum":64,"maximum":2048,"default":128});
+            f["colors"] = json!({"type":"boolean","default":true});
+            if op == "waveform" {
+                f["metrics"] = json!({"type":"boolean","default":false,"description":"Measure original PCM. Requires exact. May download a remote original."});
+                f["quality"] =
+                    json!({"type":"string","enum":["auto","cached","exact"],"default":"exact"});
+            }
+            if op == "reapeaks" {
+                f["analysis_level"] = json!({"type":"integer","minimum":1,"maximum":15,"description":"0-based coarse level for optional 12-bit spectrogram and M/S power"});
+            }
+            f["summary_only"] = json!({"type":"boolean","default":false});
+            for field in ["start_frame", "end_frame"] {
+                f[field] = json!({"type":"integer","minimum":0});
+            }
+            for field in ["start_seconds", "end_seconds"] {
+                f[field] = n.clone();
+            }
+            example = if op == "waveform" {
+                json!({"ref":"<asset_ref>","buckets":128})
+            } else {
+                json!({"path":"clip.wav.reapeaks","buckets":128})
+            };
+            out = json!({"type":"object","required":["origin","channels","sample_rate","start_frame","end_frame","bucket_frames","bucket_count","summary","columns","peaks"],
+              "properties":{"summary":{"type":"array"},"peaks":{"type":["array","null"],"description":"peaks[channel][bucket][column], null in summary_only mode"},
+              "columns":{"const":["min","max","rms","dominant_hz","tonality","rgb"]}}});
+        }
+        "build-peaks" => {
+            f["ref"] = s.clone();
+            f["mode"] = json!({"type":"string","enum":["private","shared","adjacent"]});
+            f["loudness"] = json!({"type":"boolean","default":false});
+            f["peaks_per_second"] =
+                json!({"type":"integer","minimum":1,"maximum":4000,"default":300});
+            required.extend(["ref", "mode"]);
+            example = json!({"ref":"<asset_ref>","mode":"private"});
+            out["required"] = json!([
+                "asset_ref",
+                "mode",
+                "path",
+                "format",
+                "native_bucket_frames"
+            ]);
         }
         "info" | "probe" | "resolve" => {
             f["ref"] = s.clone();
@@ -180,6 +229,18 @@ pub(super) fn describe(op: &str) -> Result<Value> {
     let mut schema = object(f);
     schema["required"] = json!(required);
     match op {
+        "waveform" | "reapeaks" => {
+            schema["description"] = json!(
+                "One complete half-open source range, or the whole recording. Cache ranges expand to native buckets."
+            );
+            schema["dependentRequired"] = json!({"start_frame":["end_frame"],"end_frame":["start_frame"],
+                "start_seconds":["end_seconds"],"end_seconds":["start_seconds"]});
+            schema["not"] = json!({"required":["start_frame","start_seconds"]});
+            out["properties"]["summary"] = json!({"type":"array","description":"One entry per channel. Levels are sample dBFS, not true peaks or LUFS. Silent or unavailable measurements are null.",
+                "items":{"type":"object","required":["peak_dbfs","rms_dbfs","crest_db","peak_range","nonzero_rms_p95_p10_db","peak_spectrum"],
+                "properties":{"peak_range":{"type":["array","null"],"description":"[start_frame,end_frame) of the earliest highest bucket"},
+                "peak_spectrum":{"type":["object","null"],"description":"Dominant Hz, tonality and RGB at the peak bucket, if available"}}}});
+        }
         "search" => schema["oneOf"] = json!([{"required":["query"]},{"required":["queries"]}]),
         "export" => {
             schema["oneOf"] = json!([{"required":["items"]},{"required":["selection"],"properties":{"selection":{"const":true}}}]);
@@ -338,6 +399,33 @@ pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
         }
     }
     validate(&input, spec)?;
+    if matches!(op, "waveform" | "reapeaks") {
+        if input["metrics"] == true {
+            ensure!(
+                input["quality"].as_str().unwrap_or("exact") == "exact",
+                "metrics require quality exact"
+            );
+        }
+        let has = |field: &str| input.get(field).is_some();
+        ensure!(
+            has("start_frame") == has("end_frame")
+                && has("start_seconds") == has("end_seconds")
+                && !(has("start_frame") && has("start_seconds")),
+            "Supply one complete interval in frames or seconds, or omit both"
+        );
+        if has("start_frame") {
+            ensure!(
+                input["start_frame"].as_u64() < input["end_frame"].as_u64(),
+                "Expected start_frame < end_frame"
+            );
+        }
+        if let Some(start) = input["start_seconds"].as_f64() {
+            ensure!(
+                start >= 0.0 && input["end_seconds"].as_f64().is_some_and(|end| end > start),
+                "Expected 0 <= start_seconds < end_seconds"
+            );
+        }
+    }
     if matches!(op, "desktop" | "playback") {
         let action = input["action"].as_str().unwrap();
         let fields: &[&str] = match action {
