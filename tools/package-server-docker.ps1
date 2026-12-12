@@ -14,6 +14,7 @@ param(
     # Resume only an explicitly identified immutable image; labels and its actual
     # server binary hash are rechecked against the accepted native package.
     [ValidatePattern('^sha256:[0-9a-f]{64}$')][string]$ExistingImageId,
+    [ValidateNotNullOrEmpty()][string]$ImageCheckpoint,
     [switch]$WithoutFfmpeg,
     [switch]$ValidateInputsOnly
 )
@@ -25,6 +26,7 @@ Add-Type -AssemblyName System.Formats.Tar
 $taskRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 . (Join-Path $PSScriptRoot 'dependency-licenses.ps1')
 . (Join-Path $PSScriptRoot 'server-package-layout.ps1')
+. (Join-Path $PSScriptRoot 'server-docker-cleanup-space.ps1')
 $match = [regex]::Match($Tag, '^v(\d+\.\d+\.\d+)(?:-(?:beta|rc)\.(?:0|[1-9]\d*))?$')
 if (!$match.Success) { throw 'Invalid release tag.' }
 $version = $match.Groups[1].Value
@@ -70,6 +72,26 @@ function Invoke-Docker([string[]]$Arguments, [switch]$AllowFailure) {
     return [pscustomobject]@{ ExitCode=$code; Text=($output -join "`n") }
 }
 
+function Write-DockerPrivateReceipt([string]$Name, $Receipt) {
+    $path = Join-Path $ownedRoot $Name
+    $temporary = $path + '.pending'
+    Assert-Unlinked $path
+    Assert-Unlinked $temporary
+    [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $Receipt -Depth 6))
+    [IO.File]::Move($temporary, $path)
+}
+
+function Write-CleanupSpace([string]$Step, $Before, [bool]$Succeeded) {
+    if (!$Before) { return }
+    try {
+        $after = Get-MacDockerCleanupSample $DockerCommand
+        $receipt = New-MacDockerCleanupSpaceReceipt $Step $Before $after $Succeeded
+        Write-DockerPrivateReceipt "$Step-cleanup-space.private.json" $receipt
+    } catch {
+        Write-Warning "Could not record private Docker $Step cleanup space measurements."
+    }
+}
+
 function Build-ReleaseImage([string]$Ffmpeg) {
     # Each attempt owns its builder and cache volume. Do not switch the
     # operator's selected builder or prune the daemon's shared caches.
@@ -83,16 +105,21 @@ function Build-ReleaseImage([string]$Ffmpeg) {
             '--build-arg',"WITH_FFMPEG=$Ffmpeg",'--tag',$imageTag,$context)
         $built = $true
     } finally {
+        $before = Get-MacDockerCleanupSample $DockerCommand
+        $cleaned = $false
         try {
             $removed = Invoke-Docker @('buildx','rm',$builder) -AllowFailure
             if ($removed.ExitCode -ne 0) {
                 $removed.Text | Set-Content -LiteralPath (Join-Path $ownedRoot 'builder-cleanup.log') -Encoding utf8NoBOM
                 throw "Docker exited with $($removed.ExitCode)."
             }
+            $cleaned = $true
         } catch {
             $message = "Could not remove owned Docker builder '$builder'. Inspect its private build evidence in $ownedRoot. $($_.Exception.Message)"
             if ($built) { throw $message }
             Write-Warning $message
+        } finally {
+            Write-CleanupSpace 'builder' $before $cleaned
         }
     }
 }
@@ -263,6 +290,38 @@ foreach ($check in @('version', 'allowlist', 'unlinked_paths', 'privacy', 'archi
     if ($report.checks[$check] -isnot [bool] -or !$report.checks[$check]) { throw 'Native package boundary proof is incomplete.' }
 }
 if ($validation.binary_sha256 -ine $report.binary_sha256 -or $validation.migrator_sha256 -ine $report.migrator_sha256 -or $validation.checks -isnot [array] -or !$validation.checks.Count -or 'owned migrator status/start/status/rollback/status 8/9/8' -cnotin $validation.checks) { throw 'Native runtime proof is incomplete.' }
+# Checkpoint identity binds the image to the entire accepted package, including
+# files that the executable probes alone cannot distinguish.
+if ($ExistingImageId -and !$ImageCheckpoint) {
+    throw 'Resuming an existing image requires its verified -ImageCheckpoint.'
+}
+if ($ImageCheckpoint) {
+    $checkpoint = Read-Json $ImageCheckpoint
+    if ($checkpoint -isnot [Collections.IDictionary] -or $checkpoint.schema_version -isnot [long] -or
+        $checkpoint.schema_version -ne 1 -or $checkpoint.status -cne 'image-verified' -or
+        $checkpoint.image_id -isnot [string] -or $checkpoint.image_id -cnotmatch '\Asha256:[0-9a-f]{64}\z' -or
+        $checkpoint.with_ffmpeg -isnot [bool]) {
+        throw 'Invalid verified Docker image checkpoint.'
+    }
+    $expected = [ordered]@{
+        tag=$Tag; commit=$ExpectedCommit; platform=$Platform; target=$target; image_tag=$imageTag
+        native_archive_sha256=$archiveHash; binary_sha256=$report.binary_sha256.ToLowerInvariant()
+        migrator_sha256=$report.migrator_sha256.ToLowerInvariant()
+    }
+    foreach ($key in $expected.Keys) {
+        if ($checkpoint[$key] -isnot [string] -or $checkpoint[$key] -cne $expected[$key]) {
+            throw "Docker image checkpoint mismatch for $key."
+        }
+    }
+    if ($ExistingImageId -and $ExistingImageId -cne $checkpoint.image_id) {
+        throw 'Requested image ID differs from the verified checkpoint.'
+    }
+    if ($PSBoundParameters.ContainsKey('WithoutFfmpeg') -and [bool]$WithoutFfmpeg -eq $checkpoint.with_ffmpeg) {
+        throw 'Requested FFmpeg option differs from the verified checkpoint.'
+    }
+    $ExistingImageId = $checkpoint.image_id
+    $WithoutFfmpeg = !$checkpoint.with_ffmpeg
+}
 # Pin the tiny public context to the requested source revision. No .git directory is copied.
 Push-Location $taskRoot
 try {
@@ -372,16 +431,35 @@ foreach($component in @(@{name='audiolib-server';sha256=$report.binary_sha256},@
     $hashProbe = Invoke-Docker @('run','--rm','--name',('audiolib-package-hash-'+[guid]::NewGuid().ToString('N')),'--label','io.audiolib.task=package-hash','--platform',$Platform,'--read-only','--network','none','--security-opt','no-new-privileges','--user','10001:10001','--tmpfs','/data:rw,nosuid,nodev','--entrypoint','/usr/bin/sha256sum',$image[0],('/opt/audiolibserver/'+$component.name))
     if (($hashProbe.Text -split '\s+')[0] -cne $component.sha256.ToLowerInvariant()) { throw 'Image executable differs from the accepted native package.' }
 }
+# Retain the verified identity even if docker save or normalization fails.
+# Resuming from the checkpoint rechecks the native package and the live image.
+Write-DockerPrivateReceipt 'image-checkpoint.private.json' ([ordered]@{
+    schema_version=1; status='image-verified'; verified_at_utc=[DateTime]::UtcNow.ToString('o')
+    tag=$Tag; commit=$ExpectedCommit; platform=$Platform; target=$target
+    image_tag=$imageTag; image_id=$image[0]; native_archive_sha256=$archiveHash
+    binary_sha256=$report.binary_sha256.ToLowerInvariant(); migrator_sha256=$report.migrator_sha256.ToLowerInvariant()
+    with_ffmpeg=(!$WithoutFfmpeg)
+})
 $originalTar = Join-Path $ownedRoot 'image-original.tar'
 $rawTar = Join-Path $ownedRoot 'image.tar'
-$null = Invoke-Docker @('save', '--output', $originalTar, $imageTag)
-Export-LegacyDockerSave $originalTar $rawTar $image[0] $imageTag
-Assert-DockerSaveArchive $rawTar $image[0] $imageTag -Uncompressed
-if ((Get-Image $imageTag)[0] -cne $image[0]) { throw 'Image tag changed during packaging.' }
 $staged = Join-Path $ownedRoot $archiveName
-$inputFile = [IO.File]::OpenRead($rawTar); $outputFile = [IO.File]::Create($staged)
-$compress = [IO.Compression.GZipStream]::new($outputFile, [IO.Compression.CompressionLevel]::Optimal)
-try { $inputFile.CopyTo($compress) } finally { $compress.Dispose(); $outputFile.Dispose(); $inputFile.Dispose() }
+try {
+    $null = Invoke-Docker @('save', '--output', $originalTar, $imageTag)
+    Export-LegacyDockerSave $originalTar $rawTar $image[0] $imageTag
+    Assert-DockerSaveArchive $rawTar $image[0] $imageTag -Uncompressed
+    if ((Get-Image $imageTag)[0] -cne $image[0]) { throw 'Image tag changed during packaging.' }
+    $inputFile = [IO.File]::OpenRead($rawTar)
+    try {
+        $outputFile = [IO.File]::Create($staged)
+        try {
+            $compress = [IO.Compression.GZipStream]::new($outputFile, [IO.Compression.CompressionLevel]::Optimal)
+            try { $inputFile.CopyTo($compress) } finally { $compress.Dispose() }
+        } finally { $outputFile.Dispose() }
+    } finally { $inputFile.Dispose() }
+} catch {
+    Write-Warning "Verified image checkpoint: $(Join-Path $ownedRoot 'image-checkpoint.private.json')"
+    throw
+}
 $hash = Get-Hash $staged
 $privateReport = Join-Path $ownedRoot 'package-report.json'
 [ordered]@{
@@ -397,9 +475,14 @@ $privateReport = Join-Path $ownedRoot 'package-report.json'
 Copy-Item -LiteralPath $staged -Destination $published
 if ((Get-Hash $published) -cne $hash) { throw 'Copied Docker archive differs from the verified staging archive.' }
 Set-Content -LiteralPath ($published + '.sha256') -Value "$hash  $archiveName" -Encoding utf8NoBOM
+$before = Get-MacDockerCleanupSample $DockerCommand
+$cleaned = $false
 try {
     Remove-PackageScratch @($originalTar, $rawTar, $staged, $context)
+    $cleaned = $true
 } catch {
     throw "Docker archive and checksum were saved, but scratch cleanup failed in $ownedRoot. $($_.Exception.Message)"
+} finally {
+    Write-CleanupSpace 'scratch' $before $cleaned
 }
 [ordered]@{ success=$true; archive=$published; sha256=$hash; report=$privateReport; runtime_validation='not-run' } | ConvertTo-Json

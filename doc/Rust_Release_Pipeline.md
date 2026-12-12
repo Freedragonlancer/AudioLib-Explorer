@@ -136,7 +136,7 @@ Docker 继续通过 `package-server-docker.ps1` / `validate-server-docker.ps1` �
 
 - Windows、Mac、Linux 在独立构建/输出目录上并行；共用 Cargo target 或同一个 `dist/latest` 子树的任务顺序执行。Mac 客户端和服务端同样需要避免共享 target 上的编译争用。
 - Linux x64/arm64 共用 `server-unix.json` 的 `unix-server` 计划名。两者显式使用不同 `-RunDirectory`，并核对 Target/Suffix、构建缓存及输出隔离，不能只换 VariablesFile 后沿用默认运行目录。
-- 某架构 Linux 包验收通过即可启动该架构 Docker，无需等待其他平台。Docker 导出/压缩失败可使用已有 `-ExistingImageId sha256:...` 恢复；入口仍会检查原生包和镜像内二进制身份。
+- 某架构 Linux 包验收通过即可启动该架构 Docker，无需等待其他平台。Docker 导出或压缩失败时，使用 `-ImageCheckpoint <原尝试的收据路径>` 恢复。入口会重验原生包和镜像内二进制身份。
 - 同一 Run 负责判断哪些收据可复用。打包失败时保留构建，验收驱动失败时保留实际 payload；输入变化导致管线判定失效时按其结果执行，不删除状态或手写通过收据。新预检改变了计划身份，首次使用新版计划时已有旧收据可能失效，不承诺跨这次工具更新复用历史构建。
 - 大 Docker 归档优先从持有已验收文件、网络可用且已有授权凭据的主机上传，避免经另一台电脑中转 NAS 大文件。两种架构各自验收后，协调器按各架构的就绪信号启动上传，遇到可恢复故障时回查同一草稿并单路补传。[Docker 草稿上传协调器](#docker-草稿上传协调器)
 - 发布完成后的说明/验收记录更新不触发重建。保留实际源码和二进制身份；同版本替换仅限明确授权的 payload，不能移动 tag，也不能顺带重建、上传其余包。普通标签计划要求 tag 与 checkout 相同；替换使用明确的独立流程和真实来源证明，不能伪造标签身份。例见 [0.9.3 客户端替换记录](Rust_Release_0.9.3.md)。
@@ -204,12 +204,14 @@ tools/release-create.sh "$tag" --resume-draft --stage-independent --draft-id "$d
 
 #### 上传分段计时
 
-`--timings` 在计时启动后随独立上传者退出输出一行带 `RELEASE_UPLOAD_TIMING ` 前缀的 JSON，单位为毫秒。保留每个上传者已有的独立日志。计时属于单个任务，并行窗口另外用任务的起止时间衡量。
+`--timings` 随独立上传者退出输出一行带 `RELEASE_UPLOAD_TIMING ` 前缀的 JSON。已有分段耗时以毫秒记录。归档和 SHA256 的实际 POST 分别记录 UTC 起止时间与命令退出码。取两个架构归档 POST 时间区间的交集可计算传输重叠，任务派发到远端核验的窗口另行计算。
 
 | 字段 | 计时范围 |
 | --- | --- |
 | `read_hash_ms` | 本地读取、文件大小和 SHA256 校验，包括上传前后原有的复核。若调用方传入复制与复验耗时，此值包含两部分。 |
 | `post_ms` | 归档与校验文件 POST 的合计，可通过 `post_archive_ms` 和 `post_checksum_ms` 分别查看。包括流式读取、网络传输及 GitHub 响应。 |
+| `post_archive_started_utc`、`post_archive_finished_utc`、`post_archive_exit_code` | 一次归档 POST 的 UTC 起止和命令退出码。执行过的 POST 即使报错也保留记录。未执行时三个值为 `null`，无法读取 UTC 时间时缺失的时间点为 `null`。 |
+| `post_checksum_started_utc`、`post_checksum_finished_utc`、`post_checksum_exit_code` | 同一语义，作用于 SHA256 文件。每次续传尝试都有独立日志。 |
 | `remote_verify_ms` | 已有草稿发现、标签和资产元数据复核请求的合计。 |
 | `post_attempts`、`post_failures`、`exit_code` | POST 尝试次数、命令报错次数和整个校验任务的结果。远端已经接收的文件可以在 POST 报错后核验成功。 |
 | `failed_post_asset` | 末次失败且尚未核验成功的 POST 资产名。否则为空。协调器只用该资产的上传连接错误触发恢复。 |
@@ -218,11 +220,11 @@ tools/release-create.sh "$tag" --resume-draft --stage-independent --draft-id "$d
 
 #### 完整核验并显式发布
 
-协调者确认上传协调器已退出且全部文件对通过核验，再从拥有完整本地资产集的 checkout 执行显式发布。`all_assets` 包含合同要求的全部归档与 `.sha256` 路径。`--publish-staged` 核验完整资产集的名称、`uploaded` 状态、大小及 SHA256，按草稿 ID 更新发布状态，然后复核正式 Release。缺项、未完成状态或摘要冲突会阻止发布。如果发布请求结果不明，按同一个数字 ID 进行只读核验，再决定是否继续。
+协调者确认上传协调器已退出且全部文件对通过核验，再从拥有完整本地资产集的 checkout 执行显式发布。含 AMD64 Docker 资产时，将对应原生运行生成的 `amd64-cache-cleanup.json` 私下交给协调者，通过 `--amd64-cleanup-receipt` 提供。发布入口核对正式标签、提交、Linux x64 归档 SHA256、清理阶段结果和缓存预算。发布草稿时，清理收据必须匹配已经固定的原生归档摘要。完成本地校验后还会用同一摘要复核原草稿，再核验标签并发布。早期交接收据可用于打包和草稿上传，正式发布需用清理完成收据。`all_assets` 包含合同要求的全部归档与 `.sha256` 路径。`--publish-staged` 核验完整资产集的名称、`uploaded` 状态、大小及 SHA256，按草稿 ID 更新发布状态，然后复核正式 Release。缺项、未完成状态或摘要冲突会阻止发布。如果发布请求结果不明，按同一个数字 ID 进行只读核验，再决定是否继续。
 
 ```bash
 tools/release-create.sh "$tag" --resume-draft --publish-staged --draft-id "$draft_id" \
-  --notes-file "$notes" -- "${all_assets[@]}"
+  --notes-file "$notes" --amd64-cleanup-receipt "$amd64_cleanup_receipt" -- "${all_assets[@]}"
 ```
 
 #### 单上传者累计上传
@@ -240,7 +242,8 @@ tools/release-create.sh "$tag" --resume-draft --stage-pairs --dry-run --notes-fi
 tools/release-create.sh "$tag" --resume-draft --stage-pairs --notes-file "$notes" -- "${staged_assets[@]}"
 
 # 资产齐全后，核验完整集合并显式发布。
-tools/release-create.sh "$tag" --resume-draft --publish --notes-file "$notes" -- "${staged_assets[@]}"
+tools/release-create.sh "$tag" --resume-draft --publish --notes-file "$notes" \
+  --amd64-cleanup-receipt "$amd64_cleanup_receipt" -- "${staged_assets[@]}"
 ```
 
 `--stage-pairs` 仅处理草稿。每次输入都要包含完整的归档与 SHA256 文件对。若已上传其中一件后传输失败，待原进程结束，用同一组文件重跑该批，已匹配的文件会跳过。草稿出现状态不完整的资产记录或摘要冲突时，脚本停止，先检查原上传状态。单上传者的 `--publish` 必须与 `--resume-draft` 同用，按完整集合补齐缺项并核验后发布。
@@ -304,7 +307,11 @@ AMD64 单独持有一个已登记的 `CARGO_TARGET_DIR`，供连续版本使用�
 
 入口选用专用卷下的 `target-linux-amd64`，首次登记空目标后沿用同一卷。Plan 和 Run 都在固定发布 checkout 中探测 Rust 工具链，支持从其他目录用绝对路径调用入口。Run 以固定主机和 checkout 身份核对登记，并串行访问同一个持久卷。即使父进程中断，仍在运行的子阶段也会持有共享卷锁，另一标签须等该子阶段退出后才能进入。默认的 `-BuildCacheLimitGiB 8` 可按逻辑预算调整，作用于原有 `server-unix.json` 的成功后缓存维护；各标签使用独立的 `.rust-validation/release-pipeline/<tag>/linux-x64-server` 收据。运行 Docker 前继续消费该次原生服务端验收 JSON。
 
-Plan 和 Run 都在启动原生发布计划前，使用 `-BaselineReceipt` 对照上一轮通过验收的 `amd64-build-inputs.json`。检查包括镜像 ID、实际 Rust/Cargo 工具链、`CARGO_HOME`、构建器设置的 Rust 参数和目标 `CXXFLAGS`，含各自的 remap 顺序。AMD64 入口先拒绝环境变量和 Cargo 配置中的编译器与 wrapper 覆盖，配置检查由 Cargo 读取工作区、父目录、`CARGO_HOME` 和 include。随后探测 `rustup which rustc` 解析出的绝对路径，所有发布阶段子进程使用该路径，并显式关闭两个 wrapper。输入漂移会在编译前停止。
+Plan、Probe 和 Run 都在启动原生工作前，使用 `-BaselineReceipt` 对照上一轮通过验收的 `amd64-build-inputs.json`。检查包括镜像 ID、实际 Rust/Cargo 工具链、`CARGO_HOME`、构建器设置的 Rust 参数和目标 `CXXFLAGS`，含各自的 remap 顺序。AMD64 入口先拒绝环境变量和 Cargo 配置中的编译器与 wrapper 覆盖，配置检查由 Cargo 读取工作区、父目录、`CARGO_HOME` 和 include。随后探测 `rustup which rustc` 解析出的绝对路径，所有发布阶段子进程使用该路径，并显式关闭两个 wrapper。输入漂移会在编译前停止。
+
+Beta 在固定容器和发布 checkout 中执行 `-Action Probe`。探测在专用卷内登记一个全新的隔离 target，用实际 Cargo 和固定的编译器运行最小离线编译探测，再验证该 target 可按所有权规则维护。Beta 探针和正式构建分别将 `CARGO_BUILD_BUILD_DIR` 固定到各自的 `CARGO_TARGET_DIR`，保证中间产物与 `.rustc_info.json` 落入同一登记目录。正常发布 target 与下一版热缓存独立保留。
+
+正式阶段可用 `-Action Run -DeferCleanup` 在原生包验收后先完成交接。宿主从同一标签的 `linux-x64-server/native-handoff/` 读取 `amd64-native-handoff.json`。用目录内的归档、打包报告和原生验收报告作为 `-ServerArchive`、`-ServerReport` 和 `-ServerValidation`，由 Docker packager 核验。在归档和报告已完成交接、各自持有的资源互不干扰时，宿主可同时启动 Docker 打包和原生 `-Action Run`。后者使用相同标签、输入、预算和运行目录，继续完成缓存维护，并生成 `amd64-cache-cleanup.json`。正常单次 `Run` 依旧从构建走到缓存维护。清理失败时保留已验收归档和原有尝试记录，复查租约并用原命令恢复。
 
 Run 的私有构建日志逐项记录 `Fresh` 和 `Compiling`，验收通过后在当前标签的运行目录保存编译器路径、wrapper 状态及其他输入，供下一轮预检使用。旧收据可用来核对已记录的工具链版本和 remap。历史收据缺少镜像或工具版本字段时，记录历史可证实的工具链、参数和产物身份，再单独登记已核验的当前镜像和工具版本。保留这些私有收据及它们的来源。
 
@@ -317,9 +324,14 @@ pwsh -NoProfile -File tools/release-linux-amd64.ps1 -Action Register \
 pwsh -NoProfile -File tools/release-linux-amd64.ps1 -Action Plan -Tag "$tag" \
   -CacheRoot "$cache_root" -ExpectedHostName "$build_host" -BuildCacheLimitGiB 8 \
   -BaselineReceipt "$previous_inputs"
-pwsh -NoProfile -File tools/release-linux-amd64.ps1 -Action Run -Tag "$tag" \
+# Beta 候选使用同一固定容器和实际编译器验证空 target。
+pwsh -NoProfile -File tools/release-linux-amd64.ps1 -Action Probe -Tag "$beta_tag" \
+  -CacheRoot "$cache_root" -ExpectedHostName "$build_host" -BaselineReceipt "$previous_inputs"
+# 正式标签需要提前交接时先运行以下命令。
+pwsh -NoProfile -File tools/release-linux-amd64.ps1 -Action Run -DeferCleanup -Tag "$tag" \
   -CacheRoot "$cache_root" -ExpectedHostName "$build_host" -BuildCacheLimitGiB 8 \
   -BaselineReceipt "$previous_inputs"
+# 交接完成后，去掉 -DeferCleanup，以相同参数继续原生计划的清理。
 ```
 
 AMD64 容器可在 x64 Linux 主机上原生执行，也可在 ARM64 主机上仿真。验收收据记录实际运行环境。Linux ARM64 继续使用单独的原生计划、build target 和运行目录。
@@ -362,13 +374,15 @@ if ($LASTEXITCODE) { throw "Linux AMD64 release job exited with code $LASTEXITCO
 
 AMD64 和 ARM64 分别在容器内完成 Cargo 中间产物维护，退回宿主后核对对应运行的 `build-cache-cleanup` 收据。AMD64 固定 target 沿用配置的 `BuildCacheLimitGiB`，默认 8 GiB，磁盘吃紧时可在下一轮为该 target 指定更低的预算。ARM64 独立 target 用 `Intermediate` 和 0 GiB 预算。原生包、运行收据、Cargo registry 和 Rust 工具链继续供打包、续跑或者下轮复用。若某个计划为同 target 的后续阶段延后了维护，最后一个消费该 target 的计划成功后负责执行一次。
 
-`package-server-docker.ps1` 每次新建镜像时使用自己命名的 Buildx builder，进程结束即移除该 builder 及其缓存。导出 Docker 归档并核对交付副本后，删除本次导出的原始和规范化 tar、压缩临时副本及构建上下文。归档、SHA256、私有日志和报告仍用于验收和上传。发布收尾时分别记录 Cargo 逻辑清理量与宿主系统盘的实际变化。清理异常时从原日志定位本次资源，保留已验证产物并复核清理结果。详见[Docker 构建与验证](Rust_Linux_Docker_Release.md#构建与验证)。
+`package-server-docker.ps1` 每次新建镜像时使用自己命名的 Buildx builder，进程结束即移除该 builder 及其缓存。导出 Docker 归档并核对交付副本后，删除本次导出的原始和规范化 tar、压缩临时副本及构建上下文。归档、SHA256、私有日志和报告仍用于验收和上传。私有打包尝试目录保存 `image-checkpoint.private.json`，它在导出前记录已核验的镜像 ID、标签、提交、架构、原生归档和二进制摘要。导出或压缩失败时，用 `-ImageCheckpoint <日志中的收据路径>` 续导。打包器核对原生归档与两份二进制的 SHA256、标签、提交、架构以及已载入镜像的 ID 和内容。续导默认继承收据记录的 FFmpeg 选项。显式传入的 `-ExistingImageId` 或 `-WithoutFfmpeg` 必须与收据一致。
+
+Mac 上在发布专用 builder 和导出临时文件清理前后分别采样。私有 `builder-cleanup-space.private.json` 与 `scratch-cleanup-space.private.json` 分别记录系统盘 Data 卷可用字节和本地 Docker 磁盘镜像实际分配字节。后端无法识别或指标不可读时标记不可用，保留已取得的样本。这些是宿主配对采样，同时发生的其他写入也会计入变化。Cargo 维护收据另记逻辑清理量。清理异常时从原日志定位本次资源，保留已验证产物并复核清理结果。详见[Docker 构建与验证](Rust_Linux_Docker_Release.md#构建与验证)。
 
 ### 发布流程模拟测试
 
 修改执行器时运行 `pwsh tools/test-release-pipeline.ps1`，只使用自有 Git/文件夹/伪命令验证续跑、输出边界、参数、环境与产物失效，不编译应用或访问真实库。安装器使用 `tools/test-local-release-install.ps1` 验证拒绝不完整包；提供 `-RuntimePayload <已验收包>` 时在自有临时 checkout 中验证安装、重复执行、启动与数据保留，不更新工作区的真实安装。计划路由变化还需预览对应 `Plan`；本机脚本语法通过不代表 Mac、Linux 或硬件验收通过。
 
-`test-release-pipeline.ps1 -Scope Profiles` 用伪工具验证 Windows ASIO 选择、Mac Beta 和正式标签收据、正式客户端先验收、服务端失败后续跑以及最后一次 8 GiB 清理。`test-release-linux-amd64.ps1` 模拟卷登记、父进程中断后的同卷互斥、版本间 target 复用、预算转发及镜像、工具链和 remap 输入漂移。`bash tools/test-release-create.sh` 离线测试独立文件对、失败补传和分段计时。`pwsh -NoProfile -File tools/test-release-stage-docker.ps1` 用模拟 GitHub 和上传进程验证 Docker 与原生包共用双路、第三路排队、断线后排空并回查原草稿、单路补缺、冲突暂停及重跑。
+`test-release-pipeline.ps1 -Scope Profiles` 用伪工具验证 Windows ASIO 选择、Mac Beta 和正式标签收据、正式客户端先验收、服务端失败后续跑以及最后一次 8 GiB 清理。`test-release-linux-amd64.ps1` 模拟卷登记、父进程中断后的同卷互斥、版本间 target 复用、预算转发、空 target 的编译器与所有权探测、提前交接及清理完成收据，也检查镜像、工具链和 remap 输入漂移。`test-server-docker.ps1` 模拟 Mac 磁盘采样和原镜像续导。`bash tools/test-release-create.sh` 离线测试独立文件对、失败补传、POST 起止时间及 AMD64 清理发布门槛。`pwsh -NoProfile -File tools/test-release-stage-docker.ps1` 用模拟 GitHub 和上传进程验证 Docker 与原生包共用双路、第三路排队、断线后排空并回查原草稿、单路补缺、冲突暂停及重跑。
 
 许可证前置入口用 `pwsh tools/test-release-license-preflight.ps1` 检查实际解析器在隔离元数据下的各产品/目标路由及缺件拒绝；配合 Profiles 回归检查每次续跑重新预检、失败阻断，以及材料恢复后成功构建/包/验收/安装收据的复用。这些合成测试不编译应用或访问真实库。
 
