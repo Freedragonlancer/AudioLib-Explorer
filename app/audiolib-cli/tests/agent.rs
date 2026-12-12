@@ -1,0 +1,580 @@
+// app/audiolib-cli/tests/agent.rs
+//! Exercise exactly the protocol available to a skill in a different working directory.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+fn call(root: &Path, args: &[&str], payload: Option<Value>, code: i32) -> Value {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_AudioLibCli"));
+    command
+        .current_dir(root)
+        .env("AUDIOLIB_DATA_DIR", root.join("profile"))
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if payload.is_some() {
+        command.args(["--input", "-"]).stdin(Stdio::piped());
+    }
+    let mut child = command.spawn().unwrap();
+    if let Some(value) = payload {
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(value.to_string().as_bytes())
+            .unwrap();
+    }
+    let result = child.wait_with_output().unwrap();
+    let out = serde_json::from_slice::<Value>(&result.stdout)
+        .unwrap_or_else(|_| panic!("{args:?}: {}", String::from_utf8_lossy(&result.stderr)));
+    assert_eq!(result.status.code(), Some(code), "{args:?}: {out}");
+    assert_eq!(out["success"], code == 0);
+    if args.contains(&"agent") {
+        assert_eq!(out["api_version"], 1);
+        assert!(out["request_id"].is_string());
+    }
+    out
+}
+
+fn wav(path: &Path, seed: i16) {
+    let mut data = b"RIFF".to_vec();
+    data.extend(32_036u32.to_le_bytes());
+    data.extend(b"WAVEfmt ");
+    data.extend(16u32.to_le_bytes());
+    data.extend(1u16.to_le_bytes());
+    data.extend(2u16.to_le_bytes());
+    data.extend(8000u32.to_le_bytes());
+    data.extend(32000u32.to_le_bytes());
+    data.extend(4u16.to_le_bytes());
+    data.extend(16u16.to_le_bytes());
+    data.extend(b"data");
+    data.extend(32000u32.to_le_bytes());
+    for frame in 0i16..8000 {
+        data.extend((frame + seed).to_le_bytes());
+        data.extend((-frame - seed).to_le_bytes());
+    }
+    fs::write(path, data).unwrap();
+}
+
+fn fixture(root: &Path) -> PathBuf {
+    let profile = root.join("profile");
+    fs::create_dir(&profile).unwrap();
+    fs::write(profile.join("settings.json"), "{}").unwrap();
+    let sounds = root.join("素材 and sounds");
+    fs::create_dir(&sounds).unwrap();
+    wav(&sounds.join("metal door 开.wav"), 11);
+    wav(&sounds.join("wood door.BWF"), 22);
+    wav(&sounds.join("scifi explosion.wav"), 33);
+    wav(&sounds.join("glass shatter.wav"), 44);
+    fs::write(
+        sounds.join("aaa door.mp3"),
+        include_bytes!("../../../crates/audiolib-audio/src/fixtures/mp3/cbr-info.mp3"),
+    )
+    .unwrap();
+    call(root, &["db", "create", "profile/library.db"], None, 0);
+    call(
+        root,
+        &["agent", "scan", "--path", sounds.to_str().unwrap()],
+        None,
+        0,
+    );
+    sounds
+}
+#[test]
+fn discovery_validation_and_skill_are_library_independent() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let caps = call(root, &["agent", "capabilities"], None, 0);
+    for op in caps["data"]["operations"].as_array().unwrap() {
+        let spec = call(root, &["agent", "describe", op.as_str().unwrap()], None, 0);
+        assert!(spec["data"]["input_schema"]["properties"].is_object());
+    }
+    let reply = call(
+        root,
+        &["agent", "search"],
+        Some(json!({"queries":[{"text":"wind"}],"filters":{"typo":42}})),
+        2,
+    );
+    assert_eq!(reply["error_code"], "INVALID_INPUT");
+    assert_eq!(
+        call(root, &["agent", "search", "--query", "ice"], None, 1)["error_code"],
+        "LIBRARY_UNAVAILABLE"
+    );
+    call(
+        root,
+        &["agent", "skill", "export", "--to", "skills"],
+        None,
+        0,
+    );
+    let skill = root.join("skills/audiolib-explorer");
+    assert!(skill.join("SKILL.md").is_file());
+    assert!(!skill.join("local-cli.json").exists());
+    let bound = call(
+        root,
+        &[
+            "agent",
+            "skill",
+            "export",
+            "--to",
+            "user skills",
+            "--bind-cli",
+        ],
+        None,
+        0,
+    );
+    let installed = root.join("user skills/audiolib-explorer");
+    assert_eq!(bound["data"]["bound"], true);
+    let binding: Value =
+        serde_json::from_slice(&fs::read(installed.join("local-cli.json")).unwrap()).unwrap();
+    assert_eq!(binding.as_object().unwrap().len(), 1);
+    let cli = Path::new(binding["cli_path"].as_str().unwrap());
+    assert!(cli.is_absolute());
+    assert_eq!(
+        cli.canonicalize().unwrap(),
+        Path::new(env!("CARGO_BIN_EXE_AudioLibCli"))
+            .canonicalize()
+            .unwrap()
+    );
+    let other = root.join("another project");
+    fs::create_dir(&other).unwrap();
+    let process = Command::new(cli)
+        .current_dir(&other)
+        .env("AUDIOLIB_DATA_DIR", root.join("profile"))
+        .env_remove("AUDIOLIB_CLI")
+        .args(["agent", "capabilities"])
+        .output()
+        .unwrap();
+    assert!(process.status.success());
+    let response: Value = serde_json::from_slice(&process.stdout).unwrap();
+    assert_eq!(response["api_version"], 1);
+    fs::write(skill.join("SKILL.md"), "user-edited").unwrap();
+    call(
+        root,
+        &["agent", "skill", "export", "--to", "skills"],
+        None,
+        1,
+    );
+    assert_eq!(
+        fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+        "user-edited"
+    );
+    assert!(!root.join("profile/library.db").exists());
+    assert!(!root.join("profile/settings.json").exists());
+}
+#[test]
+fn search_groups_filter_before_paging_and_preserve_source_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sounds = fixture(root);
+    let search = call(
+        root,
+        &[
+            "agent", "search", "--query", "door", "--limit", "1", "--sort", "filename",
+        ],
+        None,
+        0,
+    );
+    assert_eq!(search["data"]["groups"][0]["total_count"], 2);
+    assert_eq!(
+        search["data"]["results"][0]["filename"],
+        "metal door 开.wav"
+    );
+    let cursor = search["data"]["groups"][0]["next_cursor"].as_str().unwrap();
+    let next = call(
+        root,
+        &[
+            "agent", "search", "door", "--limit", "1", "--sort", "filename", "--cursor", cursor,
+        ],
+        None,
+        0,
+    );
+    assert_eq!(next["data"]["results"][0]["filename"], "wood door.BWF");
+    assert!(next["data"]["groups"][0]["next_cursor"].is_null());
+    assert_eq!(next["data"]["groups"][0]["total_count"], 2);
+    let stale = call(
+        root,
+        &[
+            "agent", "search", "metal", "--limit", "1", "--sort", "filename", "--cursor", cursor,
+        ],
+        None,
+        1,
+    );
+    assert_eq!(stale["error_code"], "STALE_CURSOR");
+    let all = call(
+        root,
+        &["agent", "search", "--query", "door", "--type", "all"],
+        None,
+        0,
+    );
+    assert_eq!(all["data"]["groups"][0]["total_count"], 3);
+    let mixed = call(
+        root,
+        &["agent", "search"],
+        Some(json!({"queries":[{"text":"door"},{"text":"metal","kind":"layer","layer":"attack"}]})),
+        0,
+    );
+    assert_eq!(mixed["data"]["returned_count"], 2);
+    let metal = mixed["data"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["filename"] == "metal door 开.wav")
+        .unwrap();
+    assert_eq!(metal["matched_queries"], json!([0, 1]));
+    let reference = metal["asset_ref"].as_str().unwrap();
+    let path = call(root, &["agent", "resolve", "--ref", reference], None, 0);
+    assert_eq!(
+        Path::new(path["data"]["path"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        sounds.join("metal door 开.wav").canonicalize().unwrap()
+    );
+    let copy = root.join("other.db");
+    fs::copy(root.join("profile/library.db"), &copy).unwrap();
+    let mismatch = call(
+        root,
+        &[
+            "--database",
+            "other.db",
+            "agent",
+            "info",
+            "--ref",
+            reference,
+        ],
+        None,
+        1,
+    );
+    assert_eq!(mismatch["error_code"], "STALE_ASSET");
+    call(
+        root,
+        &["agent", "edit"],
+        Some(json!({"refs":[reference],"favorite":true,"tags":"take one"})),
+        0,
+    );
+    let after = call(root, &["agent", "info", "--ref", reference], None, 0);
+    assert_eq!(after["data"]["favorite"], true);
+    assert_eq!(after["data"]["tags"], "take one");
+    let ai = call(
+        root,
+        &["agent", "ai-search", "科幻爆炸", "--layers"],
+        None,
+        0,
+    );
+    assert!(
+        ai["data"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["filename"] == "scifi explosion.wav")
+    );
+    assert_eq!(
+        call(root, &["agent", "search", "--query", "zzzzzz"], None, 0)["data"]["returned_count"],
+        0
+    );
+    wav(&sounds.join("metal door 开.wav"), 77);
+    assert_eq!(
+        call(root, &["agent", "resolve", "--ref", reference], None, 1)["error_code"],
+        "STALE_ASSET"
+    );
+}
+
+#[test]
+fn export_preserves_source_and_samples_and_reports_independent_failures() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sounds = fixture(root);
+    let search = call(root, &["agent", "search", "metal"], None, 0);
+    let asset = &search["data"]["results"][0]["asset_ref"];
+    let original = sounds.join("metal door 开.wav");
+    let bytes = fs::read(&original).unwrap();
+    let payload = json!({"destination":"Project","items":[
+        {"asset_ref":asset,"mode":"copy"},
+        {"asset_ref":asset,"mode":"slice","start_frame":7,"end_frame":131,"filename":"cut.wav"},
+        {"asset_ref":asset,"mode":"slice","start_seconds":0.125,"end_seconds":0.25,"filename":"cut.wav"},
+        {"asset_ref":asset,"mode":"slice","start_frame":5,"end_frame":4},
+        {"asset_ref":asset,"mode":"copy","filename":"../escaped.wav"}
+    ]});
+    let answer = call(root, &["agent", "export"], Some(payload), 3);
+    let data = &answer["data"];
+    assert_eq!(data["succeeded"], 3);
+    assert_eq!(data["failed"], 2);
+    let rows = &data["items"];
+    let read = |n: usize| fs::read(rows[n]["path"].as_str().unwrap()).unwrap();
+    assert_eq!(read(0), bytes);
+    assert_eq!(&read(1)[44..], &bytes[44 + 7 * 4..44 + 131 * 4]);
+    assert_eq!(&read(2)[44..], &bytes[44 + 1000 * 4..44 + 2000 * 4]);
+    assert_ne!(rows[1]["path"], rows[2]["path"]);
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    assert!(!root.join("escaped.wav").exists());
+    assert!(Path::new(data["manifest"].as_str().unwrap()).is_file());
+    assert!(
+        fs::read_dir(root.join("Project"))
+            .unwrap()
+            .all(|entry| entry.unwrap().path().is_file())
+    );
+}
+
+#[test]
+fn long_original_names_keep_slice_and_collision_suffixes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sounds = fixture(root);
+    let name = format!("soundtrack {}.wav", "z".repeat(171));
+    wav(&sounds.join(&name), 18);
+    call(
+        root,
+        &["agent", "scan", "--path", sounds.to_str().unwrap()],
+        None,
+        0,
+    );
+    let found = call(root, &["agent", "search", "soundtrack"], None, 0);
+    let item = json!({"asset_ref":found["data"]["results"][0]["asset_ref"],"mode":"slice","start_frame":2,"end_frame":12});
+    let output = call(
+        root,
+        &["agent", "export"],
+        Some(json!({"destination":"Clips","items":[item,item]})),
+        0,
+    );
+    let rows = output["data"]["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, suffix) in rows.iter().zip(["_slice_001.wav", "_slice_001_001.wav"]) {
+        assert_eq!(row["frames"], 10);
+        let path = Path::new(row["path"].as_str().unwrap());
+        assert!(
+            path.is_file()
+                && path
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .ends_with(suffix)
+        );
+    }
+}
+
+struct Server {
+    url: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let result = self.worker.take().unwrap().join();
+        if !std::thread::panicking() {
+            result.unwrap();
+        }
+    }
+}
+fn mock(reply: impl Fn(&str) -> (Vec<u8>, String) + Send + 'static) -> Server {
+    use std::{
+        io::{BufRead, BufReader, Read},
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let worker = std::thread::spawn(move || {
+        while !flag.load(Ordering::Acquire) {
+            let (mut stream, _) = match socket.accept() {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(e) => panic!("{e}"),
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let mut input = BufReader::new(&stream);
+            let mut header = String::new();
+            while !header.ends_with("\r\n\r\n") && header.len() < 32768 {
+                if input.read_line(&mut header).unwrap() == 0 {
+                    break;
+                }
+            }
+            if header.is_empty() {
+                continue;
+            }
+            let length = header
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")?
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                })
+                .unwrap_or(0);
+            let mut body = vec![0; length];
+            input.read_exact(&mut body).unwrap();
+            let (output, extra) = reply(&format!("{header}{}", String::from_utf8_lossy(&body)));
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n\r\n",
+                output.len()
+            )
+            .unwrap();
+            if !header.starts_with("HEAD ") {
+                stream.write_all(&output).unwrap();
+            }
+        }
+    });
+    Server {
+        url,
+        stop,
+        worker: Some(worker),
+    }
+}
+#[test]
+fn configured_generation_is_explicit_and_uses_real_filtered_hits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fixture(root);
+    let api = mock(|request| {
+        assert!(request.starts_with("POST /v1/chat/completions "));
+        assert!(!request.contains("metal door 开.wav"));
+        let plan = audiolib_ai::reference::ReferenceIndex::embedded()
+            .local_plan("科幻爆炸", true)
+            .unwrap();
+        let answer = json!({"choices":[{"finish_reason":"stop","message":{"content":serde_json::to_string(&plan).unwrap()}}]});
+        (
+            answer.to_string().into_bytes(),
+            "Content-Type: application/json".to_owned(),
+        )
+    });
+    let mut store = audiolib_ai::storage::ProfileStore::open(&root.join("profile")).unwrap();
+    let profile = audiolib_ai::config::Profile {
+        base_url: format!("{}/v1", api.url),
+        model: "test".into(),
+        timeout_seconds: 4,
+        ..Default::default()
+    };
+    store.save(profile, None).unwrap();
+    let query = call(
+        root,
+        &[
+            "agent",
+            "ai-search",
+            "科幻爆炸",
+            "--engine",
+            "configured",
+            "--layers",
+        ],
+        Some(json!({"filters":{"sample_rate":8000}})),
+        0,
+    );
+    assert!(query["data"]["returned_count"].as_u64().unwrap() > 0);
+    let rejected = call(
+        root,
+        &["agent", "ai-search", "科幻爆炸", "--engine", "configured"],
+        Some(json!({"filters":{"sample_rate":44100}})),
+        0,
+    );
+    assert_eq!(rejected["data"]["returned_count"], 0);
+}
+
+#[test]
+fn server_snapshot_is_scoped_and_original_download_never_uses_preview() {
+    use audiolib_core::config::{ActiveSource, AppConfig};
+    use audiolib_remote::{CacheState, RemoteCache};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sounds = fixture(root);
+    let profile = root.join("profile");
+    let original = fs::read(sounds.join("metal door 开.wav")).unwrap();
+    let content = original.clone();
+    let api = mock(move |req| {
+        if req.starts_with("GET /api/v1/library ") {
+            return (
+                json!({"library_id":"owned-agent","schema_version":8,"revision":1})
+                    .to_string()
+                    .into_bytes(),
+                "Content-Type: application/json".into(),
+            );
+        }
+        assert!(req.lines().next().unwrap().contains("/stream?download=1"));
+        assert!(
+            req.to_ascii_lowercase()
+                .contains("x-audiolib-library-id: owned-agent")
+        );
+        (content.clone(),"Content-Type: audio/wav\r\nETag: \"original-test-1\"\r\nContent-Disposition: attachment; filename=\"metal.wav\"".into())
+    });
+    let mut cfg = AppConfig::load_in(profile.clone()).unwrap();
+    let id = cfg.data_source.add_profile("test", &api.url).unwrap();
+    cfg.data_source.profile_mut(&id).unwrap().library_id = Some("owned-agent".into());
+    cfg.data_source
+        .set_active(&ActiveSource::Profile(id.clone()))
+        .unwrap();
+    cfg.save().unwrap();
+    let cache = RemoteCache::new(&profile);
+    let state = CacheState {
+        library_id: "owned-agent".into(),
+        server_url: cfg.data_source.server_url.clone(),
+        revision: 1,
+        schema_version: 8,
+        database_file: "snapshot.db".into(),
+        ..Default::default()
+    };
+    let settings = fs::read(profile.join("settings.json")).unwrap();
+    assert_eq!(
+        call(root, &["agent", "search", "metal"], None, 1)["error_code"],
+        "SNAPSHOT_REQUIRED"
+    );
+    fs::create_dir_all(cache.library_dir("owned-agent")).unwrap();
+    // Capture a complete snapshot even when the scan is still in the WAL.
+    use audiolib_core::DataProvider;
+    audiolib_db::SqliteProvider::open(&profile.join("library.db"))
+        .unwrap()
+        .backup_library(&cache.database_path(&state))
+        .unwrap();
+    cache.save_state(&state).unwrap();
+    let search = call(root, &["agent", "search", "metal"], None, 0);
+    assert_eq!(search["data"]["returned_count"], 1, "{search}");
+    let asset = search["data"]["results"][0]["asset_ref"].as_str().unwrap();
+    assert_eq!(
+        call(
+            root,
+            &[
+                "agent",
+                "resolve",
+                "--source",
+                "local:default",
+                "--ref",
+                asset
+            ],
+            None,
+            1
+        )["error_code"],
+        "STALE_ASSET"
+    );
+    let path = call(root, &["agent", "resolve", "--ref", asset], None, 0);
+    assert_eq!(path["data"]["cached"], true);
+    assert_eq!(
+        fs::read(path["data"]["path"].as_str().unwrap()).unwrap(),
+        original
+    );
+    let export = call(
+        root,
+        &["agent", "export"],
+        Some(
+            json!({"destination":"cuts","items":[{"asset_ref":asset,"mode":"slice","start_frame":123,"end_frame":456}]}),
+        ),
+        0,
+    );
+    assert_eq!(export["data"]["items"][0]["frames"], 333);
+    assert_eq!(fs::read(profile.join("settings.json")).unwrap(), settings);
+}

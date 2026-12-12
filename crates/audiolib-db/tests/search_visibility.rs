@@ -63,6 +63,44 @@ fn fixture(records: i64) -> (tempfile::TempDir, PathBuf, SqliteProvider) {
     (directory, source, provider)
 }
 
+#[test]
+fn wav_membership_spans_distinct_queries_and_expires_after_an_external_write() {
+    let (root, _, provider) = fixture(64);
+    let conn = Connection::open(root.path().join("library.db")).unwrap();
+    audiolib_db::register_library_functions(&conn).unwrap();
+    conn.execute_batch(
+        "UPDATE audio_files SET missing=0;
+         UPDATE audio_files SET filename='wood 1.mp3' WHERE id=1;
+         UPDATE audio_files SET filename='wood 3.BWF' WHERE id=3;",
+    )
+    .unwrap();
+    let count = |query: &str, wav_only: bool| {
+        let page = provider
+            .search(&SearchRequest {
+                query: query.into(),
+                filters: SearchFilters {
+                    wav_only,
+                    ..Default::default()
+                },
+                limit: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(page.total_count_exact);
+        page.total_count
+    };
+    assert_eq!(count("metal", true), 32);
+    assert_eq!(count("wood", true), 31);
+    assert_eq!(count("wood", false), 32);
+    conn.execute_batch(
+        "UPDATE audio_files SET filename='wood 1.WAV' WHERE id=1;
+         UPDATE audio_files SET missing=1 WHERE id=2;",
+    )
+    .unwrap();
+    assert_eq!(count("wood", true), 32);
+    assert_eq!(count("metal", true), 31);
+}
+
 fn set_non_present(conn: &Connection, count: i64) {
     conn.execute(
         "UPDATE audio_files SET missing=CASE WHEN id<=?1 THEN

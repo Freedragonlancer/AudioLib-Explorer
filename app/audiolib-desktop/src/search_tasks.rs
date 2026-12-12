@@ -1416,6 +1416,15 @@ impl Controller {
         )
     }
 
+    /// A finished page and tree must share a known revision before caching.
+    pub(super) fn ai_task_revision_split(&self) -> bool {
+        let state = self.task_workspace.lock().unwrap();
+        !state.loading
+            && !state.restoring
+            && state.page_complete
+            && (state.page_revision.is_none() || state.page_revision != state.folders_revision)
+    }
+
     /// Inspect a published task cache without issuing another provider query.
     pub(super) fn ai_task_batch_has_results(&self, id: &str) -> Option<bool> {
         self.task_workspace

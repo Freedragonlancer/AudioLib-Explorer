@@ -44,6 +44,8 @@ fn ranking_fingerprint(ids: &[i64]) -> u64 {
 
 #[derive(Default)]
 pub(crate) struct RankingCache {
+    /// One complete present WAV/BWF bitmap, at most 1 MiB per provider.
+    pub(crate) wav: Option<(CacheRevision, Arc<crate::id_membership::IdMembership>)>,
     generations: VecDeque<CacheRevision>,
     entries: VecDeque<Entry>,
     ids: usize,

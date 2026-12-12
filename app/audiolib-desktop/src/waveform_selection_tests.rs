@@ -231,6 +231,14 @@ fn child_displayed_source() {
     });
     let selected = f.c.slice.lock().unwrap().selection.clone().unwrap();
     assert_eq!(selected.source.file.id, f.a.id);
+    let response =
+        f.c.ipc(serde_json::json!({"command":"agent","action":"context"}));
+    let range = &response["data"]["selection"];
+    assert_eq!(range["range"], serde_json::json!(selected.range));
+    assert_eq!(
+        audiolib_ipc::asset_id(range["asset_ref"].as_str().unwrap()).unwrap(),
+        f.a.id
+    );
     assert_eq!(
         (selected.range.start_frame, selected.range.end_frame),
         (200, 600)

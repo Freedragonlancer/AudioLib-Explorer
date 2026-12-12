@@ -93,6 +93,7 @@ LAN acceptance waits for the user's deployment notification. Full-library eviden
 |-------|----------------|
 | [Desktop entry point](../app/audiolib-desktop/src/main.rs) | Startup, instance lease and Slint event loop |
 | [Desktop controller](../app/audiolib-desktop/src/controller.rs) | Background work, current-library generations and UI actions |
+| [Agent CLI API v1](Rust_Agent_API.md) | 按自然语言查库、获取 WAV、分段导出、联动桌面与分发 [Agent Skill](../.agents/skills/audiolib-explorer/SKILL.md) |
 | [CLI entry point](../app/audiolib-cli/src/main.rs) | Search, scanning, library management and local playback control |
 | [Core contracts](../crates/audiolib-core/src/lib.rs) | DataProvider, owned DTOs and validation |
 | [Library contracts](../crates/audiolib-core/src/library.rs) | Management, transfer and history DTOs |
