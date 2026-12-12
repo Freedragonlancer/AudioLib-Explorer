@@ -164,9 +164,11 @@ $extractRoot = Join-Path $testRoot 'package'
 $ownedProcesses = [Collections.Generic.List[Diagnostics.Process]]::new()
 $server = $null; $http = $null; $handler = $null; $testOwned = $false
 $savedUpdateDisable = $env:AUDIOLIB_UPDATE_DISABLE
+$savedDefer = $env:AUDIOLIB_DEFER_SCHEMA9
 try {
     # Startup acceptance uses only its isolated fixture, never the public network.
     $env:AUDIOLIB_UPDATE_DISABLE = '1'
+    $env:AUDIOLIB_DEFER_SCHEMA9 = $null
     Assert-Within $testRoot $tempParent
     if (Test-Path -LiteralPath $testRoot) { throw 'Server validation temporary directory already exists.' }
     New-Item -ItemType Directory -Path $testRoot | Out-Null
@@ -338,6 +340,7 @@ try {
         ('waveform_cache_dir = ' + (ConvertTo-Json -InputObject (Join-Path $testRoot 'waveforms') -Compress))
     )
     Set-Content -LiteralPath $config -Value $configLines -Encoding utf8NoBOM
+    $previousBackups = @(Get-ChildItem -LiteralPath $testRoot -File -Filter 'audiolib-rollback-mig9-*.db' | ForEach-Object Name)
     $server = Start-OwnedProcess $binary @('--config', $config) 'server' $testRoot
     $baseUrl = "http://127.0.0.1:$port/api/v1"
     $handler = [Net.Http.HttpClientHandler]::new(); $handler.UseProxy = $false
@@ -351,8 +354,13 @@ try {
         Start-Sleep -Milliseconds 200
     } while ([datetime]::UtcNow -lt $deadline)
     if ($null -eq $health -or $health.status -cne 'ok' -or $health.version -cne $version -or
-        $health.api_version -cne 'v1' -or $health.schema_version -ne 8 -or $health.commit -cne $shortCommit) { throw 'Extracted server health identity/API/schema check failed.' }
+        $health.api_version -cne 'v1' -or $health.schema_version -ne 9 -or $health.commit -cne $shortCommit) { throw 'Extracted server health identity/API/schema check failed.' }
     $capabilities = Read-Endpoint '/capabilities'
+    if ($capabilities.library_schema.current -ne 9 -or $capabilities.schema_migration.state -cne 'done' -or
+        @(Get-ChildItem -LiteralPath $testRoot -File -Filter 'audiolib-rollback-mig9-*.db' |
+            Where-Object { $_.Name -notin $previousBackups -and $_.Length -gt 0 }).Count -ne 1) {
+        throw 'Extracted server did not finish automatic schema-9 migration with a retained backup.'
+    }
     if ($capabilities.compatibility.features.album_entities -ne 1 -or
         $capabilities.compatibility.features.album_entity_artwork -ne 1 -or
         $capabilities.compatibility.features.Contains('metadata_storage')) {
@@ -360,7 +368,7 @@ try {
     }
     $library = Read-Endpoint '/library'
     if ($server.HasExited -or $library.library_id -isnot [string] -or !$library.library_id -or
-        $library.schema_version -ne 8 -or $library.identity_bound_writes -isnot [bool] -or !$library.identity_bound_writes -or
+        $library.library_schema -ne 9 -or $library.schema_version -ne 8 -or $library.identity_bound_writes -isnot [bool] -or !$library.identity_bound_writes -or
         $library.stats.audio_files -ne 1 -or $library.database -cne [IO.Path]::GetFileName($database)) { throw 'Extracted server could not serve its isolated synthetic library.' }
     if ($library.snapshot_format.id -cne 'ale-s8-cld1-t3-m2-p1-a1' -or
         $library.snapshot_format.format.schema_version -ne 8 -or
@@ -374,11 +382,12 @@ try {
         success=$true; tag=$Tag; version=$version; target=$Target; commit=$commit
         archive_sha256=$archiveHash; binary_sha256=$report.binary_sha256;migrator_sha256=$report.migrator_sha256
         layout_revision=2;automatic_upgrade_compatible=$false;manual_bootstrap_required=$true;minimum_updater_version='0.9.0';old_updater_policy='refused'
-        checks=@('archive checksum/report schema','new layout accepted and frozen old updater genuinely refused','public archive contents','extracted binaries/hash','production migrator excludes test-hooks','owned migrator status/start/status/rollback/status 8/9/8','isolated health API v1/schema 8/commit','schema 8 shared albums/plain Metadata format','synthetic library available')
+        checks=@('archive checksum/report schema','new layout accepted and frozen old updater genuinely refused','public archive contents','extracted binaries/hash','production migrator excludes test-hooks','owned migrator status/start/status/rollback/status 8/9/8','isolated health API v1/schema 9/commit','automatic server migration 8/9 with retained backup','legacy schema 8 shared albums/plain Metadata format','synthetic library available')
         shutdown=$(if ($IsWindows) { 'owned test process termination; graceful drain not tested' } else { 'owned test process SIGTERM with bounded termination fallback' })
     }
 } finally {
     $env:AUDIOLIB_UPDATE_DISABLE = $savedUpdateDisable
+    $env:AUDIOLIB_DEFER_SCHEMA9 = $savedDefer
     if ($null -ne $http) { $http.Dispose() }
     if ($null -ne $handler) { $handler.Dispose() }
     # Only Process objects returned by this invocation's Start-Process are stopped.

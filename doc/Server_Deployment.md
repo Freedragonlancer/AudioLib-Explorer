@@ -109,16 +109,16 @@ Drain scans and requested Metadata writes, then stop the service (systemd stop, 
 
 Native Windows x64, macOS arm64 and Linux x64 packages can install a newer release from the admin page after the 0.9 layout is already in place. That layout places `audiolib-migrate` next to `audiolib-server`. A pre-0.9 updater rejects that extra binary, so the first move onto a 0.9 package is a manual extract while the old process is stopped. Docker upgrades replace the image.
 
-Version 1.1.1 keeps the write targets from 1.1.0. Local writers stay on schema 8 (`ale-s8-cld1-t3-m2-p1-a1`). Schema 9 (`ale-s9-cld1-t3-m2-p1-a1-sd1`) is published only by an explicit server migration. Update clients that can read schemas 8 and 9, install the server, then migrate the real database:
+In 1.2.0 the server upgrades supported older libraries to schema 8 and then runs the schema 9 migration before readiness. Local writers stay on schema 8. Back up the data first, upgrade clients and allow time for both migrations. Set `AUDIOLIB_DEFER_SCHEMA9=1` in the server environment to postpone the second step. Remove it and restart or start the migration explicitly when ready. Check the status before a manual start.
 
 ```sh
 audiolib-migrate status --db /path/to/library.db
 audiolib-migrate start --db /path/to/library.db
 ```
 
-On Windows the tool is `audiolib-migrate.exe`. `pause`, `resume`, `cancel` and `rollback` take the same `--db`. `startup` matches `start`, and with `AUDIOLIB_DEFER_SCHEMA9=1` it records schema 8 as deferred instead of migrating. The admin HTTP API accepts `start`, `pause`, `resume`, `cancel` and `rollback`; it rejects `startup`. Routes are `GET /admin/api/migration/status` and `POST /admin/api/migration/<action>`. They use the LAN admin guard and `manage_mode`.
+On Windows the tool is `audiolib-migrate.exe`. `pause`, `resume`, `cancel` and `rollback` take the same `--db`. `startup` resumes interrupted work. It honors an administrator's pause, cancellation or rollback across restarts. Use `resume` or `start` to override that decision. While upgrading, `/health` reports `starting` and ordinary library requests return 503. After readiness check `/capabilities` for `library_schema.current=9` and `schema_migration.state=done`. A legacy WAV-only snapshot may still advertise schema 8. The admin HTTP API accepts `start`, `pause`, `resume`, `cancel` and `rollback`; it rejects `startup`. Routes are `GET /admin/api/migration/status` and `POST /admin/api/migration/<action>`. They use the LAN admin guard and `manage_mode`.
 
-Before writing, the migration checks that free space is at least 1.3 times the library size. It stores an online backup named `audiolib-rollback-mig9-*.db` beside the library, validates it, and leaves it in place. `rollback` restores derived schema-9 objects from that backup and keeps annotations written after the backup. Swapping in an older binary does not downgrade a schema 9 file; use the matching backup. The migration contract is [Schema 9 server migration](Rust_Schema9_Migration.md).
+Before writing, the migration checks that free space is at least 1.3 times the library size. It stores an online backup named `audiolib-rollback-mig9-*.db` beside the library, validates it, and leaves it in place. `rollback` validates that backup and reverses the derived changes in a transaction, preserving later annotations. Swapping in an older binary does not downgrade a schema 9 file; use the matching backup. The migration contract is [Schema 9 server migration](Rust_Schema9_Migration.md).
 
 `server/deploy/redeploy-server.sh` is the generic binary swap with a backup, a health check and a rollback of the binaries when the library schema still allows it.
 

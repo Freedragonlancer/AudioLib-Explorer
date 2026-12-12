@@ -290,13 +290,14 @@ pub fn open_in_background(
                 tracing::info!(library = %config.library_db.display(), attempt, "Opening library");
                 // A panic inside the open must not leave the service `starting` forever.
                 let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    AppState::open_with_progress_cancellable(
+                    AppState::open_configured(
                         &config,
                         security.clone(),
                         &service.inner.stopping,
                         |stage| {
                             service.set_upgrade_progress(stage);
                         },
+                        true,
                     )
                 }))
                 .unwrap_or_else(|_| {

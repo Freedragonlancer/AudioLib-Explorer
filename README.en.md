@@ -143,7 +143,7 @@ curl -fsS "http://<server-host>:<port>/api/v1/health"
 
 **Libraries on the server.** Add a root in `[[roots]]`, on the LAN admin page, or from the client when `manage_mode` allows it. Removing a root deletes indexed records and leaves the audio files in place. Clients see new rows after the snapshot sync.
 
-**Upgrades.** Drain scans and requested Metadata writes before stopping the process. Keep the config, library, SQLite sidecars, tokens and audio directories. Native Windows, macOS arm64 and Linux x64 servers can update from the admin page once `audiolib-migrate` is already beside `audiolib-server`. The first move from a pre-0.9 package is a manual extract. Ordinary local writers stay on schema 8. Schema 9 is an explicit migration:
+**Upgrades.** Drain scans and requested Metadata writes before stopping the process. Keep the config, library, SQLite sidecars, tokens and audio directories. Native Windows, macOS arm64 and Linux x64 servers can update from the admin page once `audiolib-migrate` is already beside `audiolib-server`. The first move from a pre-0.9 package is a manual extract. Ordinary local writers stay on schema 8. Starting with 1.2.0 the server upgrades supported legacy libraries to schema 8 and then to schema 9 before readiness. Back up the library and update clients first. Set `AUDIOLIB_DEFER_SCHEMA9=1` to defer the second step, check the status and start it manually during a maintenance window. Administrative pauses, cancellations and rollbacks survive restart. See [server deployment](doc/Server_Deployment.md).
 
 ```sh
 audiolib-migrate status --db /path/to/library.db

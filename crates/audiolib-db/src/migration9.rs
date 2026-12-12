@@ -61,6 +61,10 @@ struct Saved {
     protocol: u32,
     library_id: String,
     backup: Option<String>,
+    // Old receipts did not distinguish shutdown from an administrator's pause.
+    // Treat those pauses conservatively until an explicit resume.
+    #[serde(default)]
+    resume_on_startup: bool,
     report: Report,
 }
 
@@ -276,6 +280,7 @@ fn load(path: &Path, conn: &Connection) -> Result<Saved> {
             protocol: 1,
             library_id: id,
             backup: None,
+            resume_on_startup: false,
             report: Report::default(),
         }),
         Err(e) => Err(e.into()),
@@ -419,7 +424,7 @@ fn classify(error: &Error) -> Failure {
 /// Execute one operation. `Start`/`Resume` block until a durable stop or completion;
 /// HTTP schedules them on a worker. Every outcome uses the same report type.
 pub fn execute(path: &Path, action: Action, options: &Options, cancel: &AtomicBool) -> Report {
-    match execute_inner(path, action, options, cancel) {
+    match execute_inner(path, action, options, cancel, None, &mut |_| {}) {
         Ok(report) => report,
         Err(e) => {
             tracing::warn!(error = %e, "Schema-9 migration operation failed");
@@ -432,14 +437,13 @@ fn execute_inner(
     action: Action,
     options: &Options,
     cancel: &AtomicBool,
+    expected_library: Option<&str>,
+    progress: &mut dyn FnMut(crate::SnapshotUpgradeProgress),
 ) -> Result<Report> {
     let path = path.canonicalize()?;
     if action == Action::Status {
         return status(&path);
     }
-    let conn = open(&path, false)?;
-    let mut saved = load(&path, &conn)?;
-    saved.report = status(&path)?;
     let _owner = match Owner::acquire(&path) {
         Ok(owner) => owner,
         Err(Error::Busy(_)) => {
@@ -447,26 +451,26 @@ fn execute_inner(
                 storage::request_control(&path, action)?;
                 return status(&path);
             }
-            saved.report.error_code = Some(
-                if matches!(saved.report.state, State::Running | State::Switching) {
+            let mut report = status(&path)?;
+            report.error_code = Some(
+                if matches!(report.state, State::Running | State::Switching) {
                     Failure::AlreadyRunning
                 } else {
                     Failure::Locked
                 },
             );
-            return Ok(saved.report);
+            return Ok(report);
         }
         Err(e) => return Err(e),
     };
-    if action == Action::Startup
-        && std::env::var("AUDIOLIB_DEFER_SCHEMA9").as_deref() == Ok("1")
-        && version(&conn)? == 8
-    {
-        saved.report.state = State::Deferred;
-        saved.report.error_code = None;
-        save(&path, &saved)?;
-        return Ok(saved.report);
+    // Read only after obtaining ownership. Status synthesizes a paused view of
+    // orphaned workers and must never overwrite their durable recovery intent.
+    let conn = open(&path, false)?;
+    let mut saved = load(&path, &conn)?;
+    if expected_library.is_some_and(|id| id != saved.library_id) {
+        return Err(invalid("Server library changed before startup migration"));
     }
+    saved.report.switch = Some(markers(&conn)?);
     if action == Action::Rollback {
         return storage::rollback(&path, saved);
     }
@@ -482,9 +486,26 @@ fn execute_inner(
             "Schema-9 migration requires a validated schema-8 library",
         ));
     }
+    if action == Action::Startup {
+        if matches!(saved.report.state, State::Cancelled | State::RolledBack)
+            || (saved.report.state == State::Paused
+                && !saved.resume_on_startup
+                && saved.report.error_code.is_none())
+        {
+            return Ok(saved.report);
+        }
+        if std::env::var("AUDIOLIB_DEFER_SCHEMA9").as_deref() == Ok("1") {
+            saved.report.state = State::Deferred;
+            saved.report.error_code = None;
+            save(&path, &saved)?;
+            return Ok(saved.report);
+        }
+    }
+    saved.resume_on_startup = false;
     if action == Action::Pause {
         if exists(&conn, "v9_checkpoint")? {
             saved.report.state = State::Paused;
+            saved.report.error_code = None;
             save(&path, &saved)?;
         }
         return Ok(saved.report);
@@ -497,9 +518,17 @@ fn execute_inner(
         save(&path, &saved)?;
         return Ok(saved.report);
     }
-    let result = run(&path, &mut saved, options, cancel);
+    let result = run(
+        &path,
+        &mut saved,
+        options,
+        cancel,
+        action == Action::Startup,
+        progress,
+    );
     if let Err(e) = result {
         if matches!(e, Error::Cancelled) {
+            saved.resume_on_startup = true;
             saved.report.state = State::Paused;
             saved.report.error_code = None;
         } else {
@@ -510,7 +539,15 @@ fn execute_inner(
     Ok(saved.report)
 }
 
-fn run(path: &Path, saved: &mut Saved, options: &Options, cancel: &AtomicBool) -> Result<()> {
+fn run(
+    path: &Path,
+    saved: &mut Saved,
+    options: &Options,
+    cancel: &AtomicBool,
+    startup: bool,
+    progress: &mut dyn FnMut(crate::SnapshotUpgradeProgress),
+) -> Result<()> {
+    use crate::SnapshotUpgradeProgress as Stage;
     let isolation = AdministrationLease::shared(path)?;
     let parent = parent_dir(path)?;
     saved.report.error_code = None;
@@ -537,6 +574,7 @@ fn run(path: &Path, saved: &mut Saved, options: &Options, cancel: &AtomicBool) -
     let _ = options;
     drop(begin_write(&conn, cancel)?);
     let resume = exists(&conn, "v9_checkpoint")?;
+    storage::validate_objects(&conn, resume)?;
     if !resume {
         // A new attempt gets a fresh recovery point, including writes made after
         // an earlier cancellation/rollback. Older backups remain on disk.
@@ -549,7 +587,18 @@ fn run(path: &Path, saved: &mut Saved, options: &Options, cancel: &AtomicBool) -
         let free = crate::space::free_space(parent);
         #[cfg(feature = "test-hooks")]
         let free = hooks::number("AUDIOLIB_MIGRATION_FAKE_FREE_BYTES").or(free);
-        let required = fs::metadata(path)?.len().saturating_mul(13).div_ceil(10);
+        // PRAGMA includes committed WAL pages not yet in the main file.
+        let logical_bytes: u64 = conn
+            .query_row(
+                "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
+                [],
+                |row| count(row, 0),
+            )
+            .map_err(db_error)?;
+        let required = logical_bytes
+            .max(fs::metadata(path)?.len())
+            .saturating_mul(13)
+            .div_ceil(10);
         if free.is_none_or(|free| free < required) {
             saved.report = failed(saved.report.clone(), Failure::InsufficientSpace);
             save(path, saved)?;
@@ -559,8 +608,10 @@ fn run(path: &Path, saved: &mut Saved, options: &Options, cancel: &AtomicBool) -
         saved.report.state = State::BackingUp;
         save(path, saved)?;
         let start = Instant::now();
+        progress(Stage::BackingUp);
         if let Err(error) = storage::backup(path, &conn, saved, cancel) {
             if matches!(error, Error::Cancelled) {
+                saved.resume_on_startup = true;
                 saved.report.state = State::Paused;
             } else {
                 saved.report = failed(saved.report.clone(), Failure::BackupFailed);
@@ -573,6 +624,7 @@ fn run(path: &Path, saved: &mut Saved, options: &Options, cancel: &AtomicBool) -
             .phases
             .insert("backup".into(), start.elapsed().as_secs_f64() * 1000.0);
         if cancel.load(Ordering::Acquire) {
+            saved.resume_on_startup = true;
             saved.report.state = State::Paused;
             save(path, saved)?;
             return Ok(());
@@ -582,7 +634,11 @@ fn run(path: &Path, saved: &mut Saved, options: &Options, cancel: &AtomicBool) -
         storage::validate_backup(path, saved)?;
     }
     crate::register_library_functions(&conn)?;
-    storage::clear_control(&conn, cancel)?;
+    // A pause/cancel admitted just before a crash survives the restart.
+    // The loop checks it before the next batch, including the final empty batch.
+    if resume && !startup {
+        storage::clear_control(&conn, cancel)?;
+    }
     saved.report.progress = conn
         .query_row(
             "SELECT done,total FROM v9_checkpoint WHERE singleton=1",
@@ -697,6 +753,10 @@ fn run(path: &Path, saved: &mut Saved, options: &Options, cancel: &AtomicBool) -
                 / 1000.0,
         );
         save(path, saved)?;
+        progress(Stage::Indexing {
+            completed: saved.report.progress.done,
+            total: saved.report.progress.total,
+        });
         #[cfg(feature = "test-hooks")]
         {
             hooks::abort(&format!("abort:batch_boundary:{batch}"));
@@ -717,6 +777,7 @@ fn run(path: &Path, saved: &mut Saved, options: &Options, cancel: &AtomicBool) -
     if stop(path, &conn, saved, cancel)? {
         return Ok(());
     }
+    progress(Stage::Compacting);
     let optimize = Instant::now();
     #[cfg(feature = "test-hooks")]
     hooks::abort("abort:optimize");
@@ -733,6 +794,7 @@ fn run(path: &Path, saved: &mut Saved, options: &Options, cancel: &AtomicBool) -
         .phases
         .insert("optimize".into(), optimize.elapsed().as_secs_f64() * 1000.0);
     drop(isolation);
+    progress(Stage::Publishing);
     storage::publish(path, &mut conn, saved, cancel)?;
     Ok(())
 }
@@ -760,6 +822,7 @@ fn stop_requested(
         storage::discard(path)?;
         saved.report.state = State::Cancelled;
     } else if cancel.load(Ordering::Acquire) || cmd.as_deref() == Some("pause") {
+        saved.resume_on_startup = cmd.as_deref() != Some("pause");
         saved.report.state = State::Paused;
     } else {
         return Ok(false);
@@ -797,6 +860,60 @@ pub fn search(
 }
 
 impl crate::SqliteProvider {
+    /// Complete the deployment upgrade before starting any library workers.
+    /// Only the server process opts in. Local writers and embedded opens retain
+    /// schema 8, including while an administrator has suspended migration.
+    pub fn upgrade_server_on_startup(
+        self,
+        cancel: &AtomicBool,
+        mut progress: impl FnMut(crate::SnapshotUpgradeProgress),
+    ) -> Result<Self> {
+        if !self.server_schema9 || self.read_only {
+            return Err(invalid("Startup migration requires a server writer"));
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        if version(&self.writer.lock().unwrap_or_else(|e| e.into_inner()))? == 9 {
+            return Ok(self);
+        }
+        let path = self.database_path().to_owned();
+        let id = self.album_namespace();
+        drop(self);
+        let report = execute_inner(
+            &path,
+            Action::Startup,
+            &Options::default(),
+            cancel,
+            Some(&id),
+            &mut progress,
+        )?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        let expected = match (report.state, report.error_code) {
+            (State::Done, None) => 9,
+            (State::Paused | State::Cancelled | State::RolledBack | State::Deferred, None) => 8,
+            (state, error) => {
+                return Err(invalid(&format!(
+                    "Server schema-9 startup migration: {state:?} ({error:?})"
+                )));
+            }
+        };
+        // Never publish an old writer or its cached schema after a switch.
+        let _lease = AdministrationLease::shared(&path)?;
+        let conn = open(&path, false)?;
+        if version(&conn)? != expected || identity(&conn)? != id {
+            return Err(invalid("Server library changed during startup migration"));
+        }
+        drop(conn);
+        let provider = Self::open_server_existing(&path, cancel, progress)?;
+        if provider.album_namespace() != id {
+            return Err(invalid("Server library changed during startup reopen"));
+        }
+        Ok(provider)
+    }
+
     /// Open an existing server library. Schema 9 is explicitly admitted only here;
     /// desktop/ordinary local writer opens retain their schema-8 refusal contract.
     pub fn open_server_existing(

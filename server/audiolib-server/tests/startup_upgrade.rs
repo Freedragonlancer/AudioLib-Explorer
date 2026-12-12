@@ -354,3 +354,91 @@ fn server_startup_rejects_future_formats_without_migrating_the_database() {
         );
     }
 }
+
+#[test]
+fn deployment_upgrades_legacy_once_and_respects_rollback_on_restart() {
+    use audiolib_db::migration9::{self, Action, Options, State};
+    use audiolib_server::{Readiness, RetryPolicy, Service, open_in_background};
+    let _startup = STARTUP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for format in ["schema3", "p1", "z1"] {
+        let (root, config) = startup_fixture(format);
+        for (boot, expected) in [9, 9, 8].into_iter().enumerate() {
+            let service = Service::starting_with(Security::from_config(&config, None));
+            let worker = open_in_background(
+                service.clone(),
+                config.clone(),
+                RetryPolicy {
+                    initial: Duration::from_secs(1),
+                    max: Duration::from_secs(1),
+                },
+                runtime.handle().clone(),
+            )
+            .unwrap();
+            let limit = std::time::Instant::now() + Duration::from_secs(30);
+            while !worker.is_finished() && std::time::Instant::now() < limit {
+                if let Readiness::Failed(error) = service.readiness() {
+                    service.request_stop();
+                    worker.join().unwrap().unwrap();
+                    panic!("Deployment failed for {format}: {error}");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if !worker.is_finished() {
+                service.request_stop();
+                panic!("Deployment timed out for {format}");
+            }
+            worker.join().unwrap().unwrap();
+            let state = service.app_state().unwrap();
+            assert_eq!(
+                state.provider().library_info().unwrap().schema_version,
+                expected,
+                "{format}"
+            );
+            let audio = state.audio(42).unwrap();
+            assert!(audio.favorite);
+            assert_eq!(audio.notes, "retained annotation");
+            assert_eq!(audio.tags, "retained tags");
+            assert_eq!(
+                audio.attributes["unknown_startup_extension"]["retained"],
+                serde_json::json!([1, true, "value"])
+            );
+            let backups = std::fs::read_dir(root.path())
+                .unwrap()
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("audiolib-rollback-mig9-")
+                        && entry.path().extension().is_some_and(|ext| ext == "db")
+                })
+                .count();
+            assert_eq!(backups, 1, "{format}");
+            service.request_stop();
+            state.shutdown(Duration::from_secs(5)).unwrap();
+            drop(state);
+            drop(service);
+            if expected == 9 {
+                assert!(SqliteProvider::open_existing(&config.library_db).is_err());
+                let reader = SqliteProvider::open_read_only(&config.library_db).unwrap();
+                assert_eq!(reader.library_info().unwrap().schema_version, 9);
+            }
+            if boot == 1 {
+                assert_eq!(
+                    migration9::execute(
+                        &config.library_db,
+                        Action::Rollback,
+                        &Options::default(),
+                        &AtomicBool::new(false)
+                    )
+                    .state,
+                    State::RolledBack
+                );
+            }
+        }
+    }
+}
