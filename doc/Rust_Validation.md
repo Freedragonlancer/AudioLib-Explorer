@@ -1,5 +1,11 @@
 # Rust 验证报告
 
+## 1.2.0 Agent CLI 与独立 Skill
+
+应用候选 `b0bbfee` 完成 Windows 便携包检查和远端 beta 冒烟 10/10。后续发布脚本和文档提交沿用相同应用和内嵌 Skill 的验证。晋升前 `2a69eee` 与正式 `923296f` 源码树一致。独立 ZIP 排除本地绑定，资产验证 90 项通过。正式版核验八个归档、八份校验文件、固定安装和跨项目 CLI 调用。
+
+[Agent 专项覆盖与限制](Rust_Agent_API.md#验证范围) · [平台验收和发布记录](Rust_Release_1.2.0.md)
+
 ## 1.1.11 Beta 与平台验收
 
 冻结 Beta `e042316` 与正式 `v1.1.11` 的 `727c2bb` 源码树一致。Windows ASIO 的 11 项 Waveform 和列选项定向回归、隔离播放 IPC，以及 Beta portable 8/8 通过。冻结 Beta 原生 Classic 确认列表与三个开关，指针试听和 Studio 交互由下方的开发回归覆盖。Windows 远端 Beta 冒烟 10/10，配置根内音频读取 20/20。macOS Beta 服务端原生验收 9/9，资料库身份、修订和配置根实读通过。
