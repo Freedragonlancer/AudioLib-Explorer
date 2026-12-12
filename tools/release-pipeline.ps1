@@ -323,10 +323,11 @@ try {
         $start.FileName = Join-Path $PSHOME ('pwsh' + $(if ($IsWindows) {'.exe'} else {''}))
         $start.UseShellExecute=$false; $start.CreateNoWindow=$true; $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
         if ($PinnedRustc) {
-            # Cargo's empty wrapper overrides must be present, including on pwsh 7.3.
+            # The AMD64 preflight rejects configured wrappers. An empty path
+            # prevents Cargo from caching the pinned compiler fingerprint.
             $start.Environment['RUSTC'] = $PinnedRustc
-            $start.Environment['RUSTC_WRAPPER'] = ''
-            $start.Environment['RUSTC_WORKSPACE_WRAPPER'] = ''
+            [void]$start.Environment.Remove('RUSTC_WRAPPER')
+            [void]$start.Environment.Remove('RUSTC_WORKSPACE_WRAPPER')
         }
         foreach ($argument in @('-NoProfile','-File',(Join-Path $PSScriptRoot 'release-stage.ps1'),'-CommandFile',$commandFile)) { $start.ArgumentList.Add($argument) }
         $streams = @()
