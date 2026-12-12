@@ -110,10 +110,20 @@ verify_amd64_cleanup() {
   [ "$includes_amd64" = 1 ] || return 0
   [ -n "$amd64_cleanup_receipt" ] || die 'AMD64 Docker publication requires --amd64-cleanup-receipt'
   [ "$native_count" = 1 ] || die 'AMD64 Docker publication requires exactly one accepted Linux x64 native archive'
-  commit=$(git -C "$root" rev-parse --verify "refs/tags/${tag}^{commit}") || die 'Cannot resolve the frozen release commit for AMD64 cleanup verification'
+  local revision="refs/tags/$tag"
+  local native_input=(-NativeArchive "$native_archive")
+  if [ "$resume" = 1 ]; then
+    # Match the digest pinned by verify_local and fetch_snapshot, even if
+    # the handoff path is replaced after those reads.
+    find_local "AudioLibServer-$tag-linux-x64.tar.gz"
+    [ "$found_index" -ge 0 ] || die 'Missing verified AMD64 native archive'
+    native_input=(-NativeArchiveSha256 "${local_hashes[found_index]}")
+    revision=$tag_object
+  fi
+  commit=$(git -C "$root" rev-parse --verify "${revision}^{commit}") || die 'Cannot resolve the frozen release commit for AMD64 cleanup verification'
   [[ $commit =~ ^[a-f0-9]{40}$ ]] || die 'Invalid release commit for AMD64 cleanup verification'
   pwsh -NoLogo -NoProfile -File "$root/tools/verify-release-amd64-cleanup.ps1" -Receipt "$amd64_cleanup_receipt" \
-    -Tag "$tag" -Commit "$commit" -NativeArchive "$native_archive" || die 'AMD64 cache cleanup verification failed'
+    -Tag "$tag" -Commit "$commit" "${native_input[@]}" || die 'AMD64 cache cleanup verification failed'
 }
 if [ "$resume" = 0 ] && [ "$draft" = 0 ]; then verify_amd64_cleanup; fi
 # A create preview is intentionally fully offline. Resume previews need the
@@ -450,12 +460,12 @@ if [ "$dry" = 1 ]; then
   exit 0
 fi
 for ((index=0; index<local_count; index++)); do verify_local "$index"; done
+if [ "$publish" = 1 ] || [ "$publish_staged" = 1 ]; then verify_amd64_cleanup; fi
 verify_notes
 fetch_snapshot
 [ "$remote_local_count" = "$local_count" ] || die 'Draft asset set remains incomplete after uploads'
 verify_tag
 if [ "$publish" = 1 ] || [ "$publish_staged" = 1 ]; then
-  verify_amd64_cleanup
   if [ "$publish_staged" = 1 ]; then
     run_github "${publish_command[@]}" || echo 'Publication response failed; verifying the pinned release before any retry.' >&2
   else

@@ -136,7 +136,7 @@ Docker 继续通过 `package-server-docker.ps1` / `validate-server-docker.ps1` �
 
 - Windows、Mac、Linux 在独立构建/输出目录上并行；共用 Cargo target 或同一个 `dist/latest` 子树的任务顺序执行。Mac 客户端和服务端同样需要避免共享 target 上的编译争用。
 - Linux x64/arm64 共用 `server-unix.json` 的 `unix-server` 计划名。两者显式使用不同 `-RunDirectory`，并核对 Target/Suffix、构建缓存及输出隔离，不能只换 VariablesFile 后沿用默认运行目录。
-- 某架构 Linux 包验收通过即可启动该架构 Docker，无需等待其他平台。Docker 导出/压缩失败可使用已有 `-ExistingImageId sha256:...` 恢复；入口仍会检查原生包和镜像内二进制身份。
+- 某架构 Linux 包验收通过即可启动该架构 Docker，无需等待其他平台。Docker 导出或压缩失败时，使用 `-ImageCheckpoint <原尝试的收据路径>` 恢复。入口会重验原生包和镜像内二进制身份。
 - 同一 Run 负责判断哪些收据可复用。打包失败时保留构建，验收驱动失败时保留实际 payload；输入变化导致管线判定失效时按其结果执行，不删除状态或手写通过收据。新预检改变了计划身份，首次使用新版计划时已有旧收据可能失效，不承诺跨这次工具更新复用历史构建。
 - 大 Docker 归档优先从持有已验收文件、网络可用且已有授权凭据的主机上传，避免经另一台电脑中转 NAS 大文件。两种架构各自验收后，协调器按各架构的就绪信号启动上传，遇到可恢复故障时回查同一草稿并单路补传。[Docker 草稿上传协调器](#docker-草稿上传协调器)
 - 发布完成后的说明/验收记录更新不触发重建。保留实际源码和二进制身份；同版本替换仅限明确授权的 payload，不能移动 tag，也不能顺带重建、上传其余包。普通标签计划要求 tag 与 checkout 相同；替换使用明确的独立流程和真实来源证明，不能伪造标签身份。例见 [0.9.3 客户端替换记录](Rust_Release_0.9.3.md)。
@@ -220,7 +220,7 @@ tools/release-create.sh "$tag" --resume-draft --stage-independent --draft-id "$d
 
 #### 完整核验并显式发布
 
-协调者确认上传协调器已退出且全部文件对通过核验，再从拥有完整本地资产集的 checkout 执行显式发布。含 AMD64 Docker 资产时，将对应原生运行生成的 `amd64-cache-cleanup.json` 私下交给协调者，通过 `--amd64-cleanup-receipt` 提供。发布入口核对正式标签、提交、Linux x64 归档 SHA256、清理阶段结果和缓存预算。早期交接收据可用于打包和草稿上传，正式发布需用清理完成收据。`all_assets` 包含合同要求的全部归档与 `.sha256` 路径。`--publish-staged` 核验完整资产集的名称、`uploaded` 状态、大小及 SHA256，按草稿 ID 更新发布状态，然后复核正式 Release。缺项、未完成状态或摘要冲突会阻止发布。如果发布请求结果不明，按同一个数字 ID 进行只读核验，再决定是否继续。
+协调者确认上传协调器已退出且全部文件对通过核验，再从拥有完整本地资产集的 checkout 执行显式发布。含 AMD64 Docker 资产时，将对应原生运行生成的 `amd64-cache-cleanup.json` 私下交给协调者，通过 `--amd64-cleanup-receipt` 提供。发布入口核对正式标签、提交、Linux x64 归档 SHA256、清理阶段结果和缓存预算。发布草稿时，清理收据必须匹配已经固定的原生归档摘要。完成本地校验后还会用同一摘要复核原草稿，再核验标签并发布。早期交接收据可用于打包和草稿上传，正式发布需用清理完成收据。`all_assets` 包含合同要求的全部归档与 `.sha256` 路径。`--publish-staged` 核验完整资产集的名称、`uploaded` 状态、大小及 SHA256，按草稿 ID 更新发布状态，然后复核正式 Release。缺项、未完成状态或摘要冲突会阻止发布。如果发布请求结果不明，按同一个数字 ID 进行只读核验，再决定是否继续。
 
 ```bash
 tools/release-create.sh "$tag" --resume-draft --publish-staged --draft-id "$draft_id" \
@@ -309,7 +309,7 @@ AMD64 单独持有一个已登记的 `CARGO_TARGET_DIR`，供连续版本使用�
 
 Plan、Probe 和 Run 都在启动原生工作前，使用 `-BaselineReceipt` 对照上一轮通过验收的 `amd64-build-inputs.json`。检查包括镜像 ID、实际 Rust/Cargo 工具链、`CARGO_HOME`、构建器设置的 Rust 参数和目标 `CXXFLAGS`，含各自的 remap 顺序。AMD64 入口先拒绝环境变量和 Cargo 配置中的编译器与 wrapper 覆盖，配置检查由 Cargo 读取工作区、父目录、`CARGO_HOME` 和 include。随后探测 `rustup which rustc` 解析出的绝对路径，所有发布阶段子进程使用该路径，并显式关闭两个 wrapper。输入漂移会在编译前停止。
 
-Beta 在固定容器和发布 checkout 中执行 `-Action Probe`。探测在专用卷内登记一个全新的隔离 target，用实际 Cargo 和固定的编译器运行最小离线编译探测，再验证该 target 可按所有权规则维护。正常发布 target 与下一版热缓存独立保留。
+Beta 在固定容器和发布 checkout 中执行 `-Action Probe`。探测在专用卷内登记一个全新的隔离 target，用实际 Cargo 和固定的编译器运行最小离线编译探测，再验证该 target 可按所有权规则维护。Beta 探针和正式构建分别将 `CARGO_BUILD_BUILD_DIR` 固定到各自的 `CARGO_TARGET_DIR`，保证中间产物与 `.rustc_info.json` 落入同一登记目录。正常发布 target 与下一版热缓存独立保留。
 
 正式阶段可用 `-Action Run -DeferCleanup` 在原生包验收后先完成交接。宿主从同一标签的 `linux-x64-server/native-handoff/` 读取 `amd64-native-handoff.json`。用目录内的归档、打包报告和原生验收报告作为 `-ServerArchive`、`-ServerReport` 和 `-ServerValidation`，由 Docker packager 核验。在归档和报告已完成交接、各自持有的资源互不干扰时，宿主可同时启动 Docker 打包和原生 `-Action Run`。后者使用相同标签、输入、预算和运行目录，继续完成缓存维护，并生成 `amd64-cache-cleanup.json`。正常单次 `Run` 依旧从构建走到缓存维护。清理失败时保留已验收归档和原有尝试记录，复查租约并用原命令恢复。
 
@@ -374,7 +374,7 @@ if ($LASTEXITCODE) { throw "Linux AMD64 release job exited with code $LASTEXITCO
 
 AMD64 和 ARM64 分别在容器内完成 Cargo 中间产物维护，退回宿主后核对对应运行的 `build-cache-cleanup` 收据。AMD64 固定 target 沿用配置的 `BuildCacheLimitGiB`，默认 8 GiB，磁盘吃紧时可在下一轮为该 target 指定更低的预算。ARM64 独立 target 用 `Intermediate` 和 0 GiB 预算。原生包、运行收据、Cargo registry 和 Rust 工具链继续供打包、续跑或者下轮复用。若某个计划为同 target 的后续阶段延后了维护，最后一个消费该 target 的计划成功后负责执行一次。
 
-`package-server-docker.ps1` 每次新建镜像时使用自己命名的 Buildx builder，进程结束即移除该 builder 及其缓存。导出 Docker 归档并核对交付副本后，删除本次导出的原始和规范化 tar、压缩临时副本及构建上下文。归档、SHA256、私有日志和报告仍用于验收和上传。私有打包尝试目录保存 `image-checkpoint.private.json`，它在导出前记录已核验的镜像 ID、标签、提交、架构、原生归档和二进制摘要。导出或压缩失败时，从日志指出的收据取 `image_id`，在身份一致的原镜像上用 `-ExistingImageId` 续导。打包器重新核对该 ID、原生包和镜像内容。
+`package-server-docker.ps1` 每次新建镜像时使用自己命名的 Buildx builder，进程结束即移除该 builder 及其缓存。导出 Docker 归档并核对交付副本后，删除本次导出的原始和规范化 tar、压缩临时副本及构建上下文。归档、SHA256、私有日志和报告仍用于验收和上传。私有打包尝试目录保存 `image-checkpoint.private.json`，它在导出前记录已核验的镜像 ID、标签、提交、架构、原生归档和二进制摘要。导出或压缩失败时，用 `-ImageCheckpoint <日志中的收据路径>` 续导。打包器核对原生归档与两份二进制的 SHA256、标签、提交、架构以及已载入镜像的 ID 和内容。续导默认继承收据记录的 FFmpeg 选项。显式传入的 `-ExistingImageId` 或 `-WithoutFfmpeg` 必须与收据一致。
 
 Mac 上在发布专用 builder 和导出临时文件清理前后分别采样。私有 `builder-cleanup-space.private.json` 与 `scratch-cleanup-space.private.json` 分别记录系统盘 Data 卷可用字节和本地 Docker 磁盘镜像实际分配字节。后端无法识别或指标不可读时标记不可用，保留已取得的样本。这些是宿主配对采样，同时发生的其他写入也会计入变化。Cargo 维护收据另记逻辑清理量。清理异常时从原日志定位本次资源，保留已验证产物并复核清理结果。详见[Docker 构建与验证](Rust_Linux_Docker_Release.md#构建与验证)。
 

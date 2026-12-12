@@ -14,6 +14,7 @@ param(
     # Resume only an explicitly identified immutable image; labels and its actual
     # server binary hash are rechecked against the accepted native package.
     [ValidatePattern('^sha256:[0-9a-f]{64}$')][string]$ExistingImageId,
+    [ValidateNotNullOrEmpty()][string]$ImageCheckpoint,
     [switch]$WithoutFfmpeg,
     [switch]$ValidateInputsOnly
 )
@@ -289,6 +290,38 @@ foreach ($check in @('version', 'allowlist', 'unlinked_paths', 'privacy', 'archi
     if ($report.checks[$check] -isnot [bool] -or !$report.checks[$check]) { throw 'Native package boundary proof is incomplete.' }
 }
 if ($validation.binary_sha256 -ine $report.binary_sha256 -or $validation.migrator_sha256 -ine $report.migrator_sha256 -or $validation.checks -isnot [array] -or !$validation.checks.Count -or 'owned migrator status/start/status/rollback/status 8/9/8' -cnotin $validation.checks) { throw 'Native runtime proof is incomplete.' }
+# Checkpoint identity binds the image to the entire accepted package, including
+# files that the executable probes alone cannot distinguish.
+if ($ExistingImageId -and !$ImageCheckpoint) {
+    throw 'Resuming an existing image requires its verified -ImageCheckpoint.'
+}
+if ($ImageCheckpoint) {
+    $checkpoint = Read-Json $ImageCheckpoint
+    if ($checkpoint -isnot [Collections.IDictionary] -or $checkpoint.schema_version -isnot [long] -or
+        $checkpoint.schema_version -ne 1 -or $checkpoint.status -cne 'image-verified' -or
+        $checkpoint.image_id -isnot [string] -or $checkpoint.image_id -cnotmatch '\Asha256:[0-9a-f]{64}\z' -or
+        $checkpoint.with_ffmpeg -isnot [bool]) {
+        throw 'Invalid verified Docker image checkpoint.'
+    }
+    $expected = [ordered]@{
+        tag=$Tag; commit=$ExpectedCommit; platform=$Platform; target=$target; image_tag=$imageTag
+        native_archive_sha256=$archiveHash; binary_sha256=$report.binary_sha256.ToLowerInvariant()
+        migrator_sha256=$report.migrator_sha256.ToLowerInvariant()
+    }
+    foreach ($key in $expected.Keys) {
+        if ($checkpoint[$key] -isnot [string] -or $checkpoint[$key] -cne $expected[$key]) {
+            throw "Docker image checkpoint mismatch for $key."
+        }
+    }
+    if ($ExistingImageId -and $ExistingImageId -cne $checkpoint.image_id) {
+        throw 'Requested image ID differs from the verified checkpoint.'
+    }
+    if ($PSBoundParameters.ContainsKey('WithoutFfmpeg') -and [bool]$WithoutFfmpeg -eq $checkpoint.with_ffmpeg) {
+        throw 'Requested FFmpeg option differs from the verified checkpoint.'
+    }
+    $ExistingImageId = $checkpoint.image_id
+    $WithoutFfmpeg = !$checkpoint.with_ffmpeg
+}
 # Pin the tiny public context to the requested source revision. No .git directory is copied.
 Push-Location $taskRoot
 try {
@@ -399,7 +432,7 @@ foreach($component in @(@{name='audiolib-server';sha256=$report.binary_sha256},@
     if (($hashProbe.Text -split '\s+')[0] -cne $component.sha256.ToLowerInvariant()) { throw 'Image executable differs from the accepted native package.' }
 }
 # Retain the verified identity even if docker save or normalization fails.
-# Resuming through -ExistingImageId rechecks the native package and the live image.
+# Resuming from the checkpoint rechecks the native package and the live image.
 Write-DockerPrivateReceipt 'image-checkpoint.private.json' ([ordered]@{
     schema_version=1; status='image-verified'; verified_at_utc=[DateTime]::UtcNow.ToString('o')
     tag=$Tag; commit=$ExpectedCommit; platform=$Platform; target=$target

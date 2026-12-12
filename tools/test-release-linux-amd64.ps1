@@ -68,7 +68,7 @@ $null = New-Item -ItemType Directory -Path $fixture
 $savedEnvironment = @{}
 $nativeFlag = 'CXXFLAGS_x86_64-unknown-linux-gnu'
 $compilerSelectors = @('RUSTC','CARGO_BUILD_RUSTC','RUSTC_WRAPPER','CARGO_BUILD_RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER','CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER')
-foreach ($name in @('CARGO_HOME','AUDIOLIB_RELEASE_BUILDER_IMAGE_ID','CARGO_ENCODED_RUSTFLAGS','AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256','CARGO_TERM_VERBOSE','RUSTUP_TOOLCHAIN','CARGO_CACHE_RUSTC_INFO','PATH','AUDIOLIB_MOCK_PROBE_RESULT',$nativeFlag) + $compilerSelectors) {
+foreach ($name in @('CARGO_HOME','AUDIOLIB_RELEASE_BUILDER_IMAGE_ID','CARGO_ENCODED_RUSTFLAGS','AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256','CARGO_TERM_VERBOSE','RUSTUP_TOOLCHAIN','CARGO_CACHE_RUSTC_INFO','CARGO_BUILD_BUILD_DIR','PATH','AUDIOLIB_MOCK_PROBE_RESULT',$nativeFlag) + $compilerSelectors) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 try {
@@ -79,6 +79,8 @@ try {
     $env:CARGO_TERM_VERBOSE = 'false'
     $env:RUSTUP_TOOLCHAIN = '1.97.1'
     $env:CARGO_CACHE_RUSTC_INFO = $null
+    $outsideBuild = Join-Path $fixture 'unregistered-build'
+    $env:CARGO_BUILD_BUILD_DIR = $outsideBuild
     $source = Join-Path $fixture 'source'
     $tools = Join-Path $source 'tools'
     $cache = Join-Path $fixture 'cache'
@@ -111,7 +113,7 @@ try {
         '        @{status="passed";commit=$commit;stages=@{"build-cache-cleanup"=@{status="passed";source_commit=$commit;log_directory=$attempt}}}|ConvertTo-Json -Depth 5|Set-Content -LiteralPath (Join-Path $run "state.json")',
         '    }',
         '}',
-        '@{action=$Action;tag=$Tag;root=$Root;plan=$PlanFile;run=$RunDirectory;budget=$BuildCacheLimitGiB;checks=$ChecksFile;target=$env:CARGO_TARGET_DIR;triple=$env:CARGO_BUILD_TARGET;input_hash=$env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256;verbose_cargo=$env:CARGO_TERM_VERBOSE;compiler=$PinnedRustc}|ConvertTo-Json -Compress',
+        '@{action=$Action;tag=$Tag;root=$Root;plan=$PlanFile;run=$RunDirectory;budget=$BuildCacheLimitGiB;checks=$ChecksFile;target=$env:CARGO_TARGET_DIR;build_dir=$env:CARGO_BUILD_BUILD_DIR;triple=$env:CARGO_BUILD_TARGET;input_hash=$env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256;verbose_cargo=$env:CARGO_TERM_VERBOSE;compiler=$PinnedRustc}|ConvertTo-Json -Compress',
         'exit 0'
     )
     Set-Content -LiteralPath (Join-Path $tools 'synthetic-accept.ps1') -Value @'
@@ -216,6 +218,7 @@ $proof | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $archive
             $run.input_hash -cnotmatch '^[a-f0-9]{64}$' -or $env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256 -cne 'parent-before-release' -or
             $run.verbose_cargo -cne 'true' -or $env:CARGO_TERM_VERBOSE -cne 'false' -or
             $run.compiler -cne $rustcPath -or $env:RUSTC -or
+            $run.build_dir -cne $target -or $env:CARGO_BUILD_BUILD_DIR -cne $outsideBuild -or
             $env:CARGO_TARGET_DIR -cne $priorTarget -or $env:CARGO_BUILD_TARGET -cne $priorTriple) {
             throw 'Run did not use the stable target, tag-specific receipts, and positive budget.'
         }
@@ -285,7 +288,8 @@ $root = Split-Path -Parent (Split-Path -Parent $target)
 if ($env:RUSTC -cne (Join-Path (Split-Path -Parent $root) 'synthetic-rustc.ps1') -or
     $env:RUSTC_WRAPPER -cne '' -or $env:RUSTC_WORKSPACE_WRAPPER -cne '' -or
     $env:RUSTUP_TOOLCHAIN -cne '1.97.1-x86_64-unknown-linux-gnu' -or $env:CARGO_CACHE_RUSTC_INFO -cne '1' -or
-    $env:CARGO_TARGET_DIR -cne $target -or [IO.Path]::GetDirectoryName($target) -notmatch 'amd64-beta-probe-[a-f0-9]{32}$' -or
+    $env:CARGO_BUILD_BUILD_DIR -cne $target -or $env:CARGO_TARGET_DIR -cne $target -or
+    [IO.Path]::GetDirectoryName($target) -notmatch 'amd64-beta-probe-[a-f0-9]{32}$' -or
     (@(Get-ChildItem -LiteralPath $target -Force).Name -join ',') -cne '.audiolib-build-owner.json' -or
     !$manifest.StartsWith([IO.Path]::GetDirectoryName($target)+[IO.Path]::DirectorySeparatorChar,[StringComparison]::Ordinal) -or
     (Get-Location).ProviderPath -cne (Join-Path (Split-Path -Parent $root) 'source')) {
@@ -309,6 +313,7 @@ exit 0
     $probe = & $route @probeArgs | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or $probe.status -cne 'passed' -or $probe.tag -cne 'v1.2.9' -or
         $probe.compiler_info_sha256 -cnotmatch '^[a-f0-9]{64}$' -or $probe.cleanup_status -cne 'passed' -or
+        $env:CARGO_BUILD_BUILD_DIR -cne $outsideBuild -or (Test-Path -LiteralPath $outsideBuild) -or
         $probe.ownership -cne 'registered' -or @(Get-ChildItem -LiteralPath $cache -Directory -Filter 'amd64-beta-probe-*').Count -or
         !(Test-Path -LiteralPath $probeReceipt) -or [IO.File]::ReadAllText($marker) -cne $retainedMarker) {
         throw 'Empty-target probe did not prove cleanup while retaining the persistent target.'
@@ -341,7 +346,17 @@ exit 0
             & {
                 function cargo { & $actualCargo @args }
                 . (Join-Path $tools 'release-cargo-compiler.ps1')
-                Set-Content -LiteralPath $projectConfig -Value '[build]', 'jobs = 1'
+                Set-Content -LiteralPath $projectConfig -Value '[build]', 'jobs = 1', 'build-dir = "outside-config"'
+                # Check the actual Cargo config precedence, without compiling anything.
+                $priorBuildDirectory = $env:CARGO_BUILD_BUILD_DIR
+                try {
+                    $env:CARGO_BUILD_BUILD_DIR = $run.build_dir
+                    $metadata = & $actualCargo metadata --offline --no-deps --format-version 1 |
+                        ConvertFrom-Json -AsHashtable
+                    if ($LASTEXITCODE -ne 0 -or $metadata.build_directory -cne $target) {
+                        throw 'Cargo config redirected intermediates away from the registered target.'
+                    }
+                } finally { $env:CARGO_BUILD_BUILD_DIR = $priorBuildDirectory }
                 Assert-AudioLibCargoCompilerPolicy
                 $configDrifts = @(
                     @{Path=$projectConfig; Text=@('[build]', 'rustc = "/alternate/compiler"')}
@@ -377,7 +392,9 @@ param([string]$Tag)
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
 $target = Join-Path (Split-Path -Parent $source) 'cache/target-linux-amd64'
-if ($env:CARGO_TARGET_DIR -cne $target) { throw 'The synthetic stage was routed to a different target.' }
+if ($env:CARGO_TARGET_DIR -cne $target -or $env:CARGO_BUILD_BUILD_DIR -cne $target) {
+    throw 'The synthetic stage was routed outside the registered target.'
+}
 $compiler = Join-Path (Split-Path -Parent $source) 'synthetic-rustc.ps1'
 if ($env:RUSTC -cne $compiler -or $env:RUSTC_WRAPPER -cne '' -or $env:RUSTC_WORKSPACE_WRAPPER -cne '') {
     throw 'The synthetic stage did not inherit the approved compiler and empty wrapper selections.'

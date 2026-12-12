@@ -416,7 +416,7 @@ $packArguments = @{
     Tag=$Tag; ExpectedCommit=$packCommit; Platform='linux/amd64'; ServerArchive=$packNativeArchive
     ServerReport=$reportPath; ServerValidation=$runtimePath
 }
-$resumeCheckpoint = $null
+$resumeCheckpointPath = $null
 foreach ($case in @('success','build-failure','cleanup-failure','image-binary-mismatch','export-failure','resume','inputs-only')) {
     $packFake = @{
         case=$case; builder=$null; scratch=$null; imagePresent=($case -ceq 'resume'); unexpected=$null
@@ -425,7 +425,32 @@ foreach ($case in @('success','build-failure','cleanup-failure','image-binary-mi
     }
     $packArguments.OutputDirectory = Join-Path $root ('package-' + $case)
     $packArguments.DockerCommand = 'Invoke-FakePackagingDocker'
-    if ($case -ceq 'resume') { $packArguments.ExistingImageId = $resumeCheckpoint.image_id }
+    if ($case -ceq 'export-failure') { $packArguments.WithoutFfmpeg = $true }
+    if ($case -ceq 'resume') {
+        $packArguments.ImageCheckpoint = $resumeCheckpointPath
+        $wrongArchive = Join-Path $root 'different-native-archive.json'
+        $otherCheckpoint = Get-Content -LiteralPath $resumeCheckpointPath -Raw | ConvertFrom-Json -AsHashtable
+        $otherCheckpoint.native_archive_sha256 = '0' * 64
+        $otherCheckpoint | ConvertTo-Json | Set-Content -LiteralPath $wrongArchive
+        $invalidResumes = @(
+            @{options=@{ExistingImageId=$packImageId}; error='requires its verified -ImageCheckpoint'}
+            @{options=@{ImageCheckpoint=$wrongArchive}; error='checkpoint mismatch for native_archive_sha256'}
+            @{options=@{ImageCheckpoint=$resumeCheckpointPath; WithoutFfmpeg=$false}; error='FFmpeg option differs'}
+            @{options=@{ImageCheckpoint=$resumeCheckpointPath; ExistingImageId=('sha256:' + 'f'*64)}; error='image ID differs'}
+        )
+        foreach ($invalid in $invalidResumes) {
+            $attempt = $packArguments.Clone()
+            $attempt.Remove('ImageCheckpoint')
+            $attempt += $invalid.options
+            $caught = $null
+            try { $null = & $packager @attempt } catch { $caught = $_.Exception.Message }
+            if (!$caught -or !$caught.Contains($invalid.error) -or $packFake.scratch -or
+                $packFake.checkedBinaries.Count -or $packFake.buildx.Count) {
+                throw "Invalid Docker resume was not rejected before export: $caught"
+            }
+            $passed++
+        }
+    }
     if ($case -ceq 'inputs-only') {
         $packArguments.ValidateInputsOnly = $true
         $packArguments.DockerCommand = $dockerStub
@@ -434,7 +459,8 @@ foreach ($case in @('success','build-failure','cleanup-failure','image-binary-mi
     $failure = $null
     $packResult = $null
     try { $packResult = & $packager @packArguments | ConvertFrom-Json -AsHashtable } catch { $failure = $_.Exception.Message }
-    $null = $packArguments.Remove('ExistingImageId')
+    $null = $packArguments.Remove('ImageCheckpoint')
+    $null = $packArguments.Remove('WithoutFfmpeg')
     $null = $packArguments.Remove('ValidateInputsOnly')
     $expectedSequence = if ($case -cin @('resume','inputs-only')) { '' } else { 'create,build,rm' }
     if ($packFake.unexpected -or ($packFake.buildx -join ',') -cne $expectedSequence -or
@@ -452,6 +478,9 @@ foreach ($case in @('success','build-failure','cleanup-failure','image-binary-mi
     } elseif ($case -cin @('success','resume')) {
         if ($failure -or !$packResult -or !$packResult.success) { throw "Simulated packaging did not succeed: $case ($failure)" }
         $receipt = Get-Content -LiteralPath $packResult.report -Raw | ConvertFrom-Json -AsHashtable
+        if ($case -ceq 'resume' -and ($receipt.with_ffmpeg -or $packFake.checkpoint.with_ffmpeg)) {
+            throw 'Resuming a verified image changed its FFmpeg setting.'
+        }
         $published = $packResult.archive
         if ($failure -or !$packResult.success -or $receipt.image_id -cne $packImageId -or
             (Get-Hash $published) -cne $packResult.sha256 -or
@@ -487,8 +516,9 @@ foreach ($case in @('success','build-failure','cleanup-failure','image-binary-mi
         }
     }
     if ($case -ceq 'export-failure') {
-        $resumeCheckpoint = Get-Content -LiteralPath (Join-Path $packFake.scratch 'image-checkpoint.private.json') -Raw | ConvertFrom-Json -AsHashtable
-        if ($resumeCheckpoint.image_id -cne $packImageId -or !$packFake.checkpoint) {
+        $resumeCheckpointPath = Join-Path $packFake.scratch 'image-checkpoint.private.json'
+        $resumeCheckpoint = Get-Content -LiteralPath $resumeCheckpointPath -Raw | ConvertFrom-Json -AsHashtable
+        if ($resumeCheckpoint.image_id -cne $packImageId -or $resumeCheckpoint.with_ffmpeg -or !$packFake.checkpoint) {
             throw 'Export failure did not leave the verified checkpoint available for resume.'
         }
     } elseif ($case -cin @('build-failure','cleanup-failure','image-binary-mismatch')) {

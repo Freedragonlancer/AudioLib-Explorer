@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Receipt,
     [Parameter(Mandatory)][string]$Tag,
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{40}\z')][string]$Commit,
-    [Parameter(Mandatory)][string]$NativeArchive
+    [Parameter(Mandatory,ParameterSetName='Create')][string]$NativeArchive,
+    [Parameter(Mandatory,ParameterSetName='Resume')][ValidatePattern('\A[0-9a-f]{64}\z')][string]$NativeArchiveSha256
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -30,9 +31,14 @@ if (($budget -isnot [long] -and $budget -isnot [double]) -or ![double]::IsFinite
     $remaining -lt 0 -or $remaining -gt [long]($budget * 1GB)) {
     throw 'AMD64 cleanup receipt exceeds the recorded cache budget or has invalid counts.'
 }
-Assert-AudioLibUnlinkedPath $NativeArchive
-$archive = Get-Item -LiteralPath $NativeArchive -Force
-if ($archive.PSIsContainer -or $archive.Name -cne "AudioLibServer-$Tag-linux-x64.tar.gz" -or
-    (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash -ine $proof.archive_sha256) {
+if ($PSCmdlet.ParameterSetName -eq 'Create') {
+    Assert-AudioLibUnlinkedPath $NativeArchive
+    $archive = Get-Item -LiteralPath $NativeArchive -Force
+    if ($archive.PSIsContainer -or $archive.Name -cne "AudioLibServer-$Tag-linux-x64.tar.gz") {
+        throw 'Invalid AMD64 native archive for the requested release.'
+    }
+    $NativeArchiveSha256 = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
+}
+if ($proof.archive_sha256 -isnot [string] -or $NativeArchiveSha256 -ine $proof.archive_sha256) {
     throw 'AMD64 cleanup receipt native archive SHA256 does not match the release payload.'
 }

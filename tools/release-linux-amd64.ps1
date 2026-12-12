@@ -69,6 +69,7 @@ $stageLockPath = Join-Path $cache '.audiolib-linux-amd64-stage.lock'
 $lease = $null
 $owner = $null
 $savedTarget = $env:CARGO_TARGET_DIR
+$savedBuildDirectory = $env:CARGO_BUILD_BUILD_DIR
 $savedBuildTarget = $env:CARGO_BUILD_TARGET
 $savedBuildInputsKey = $env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256
 $savedCargoVerbose = $env:CARGO_TERM_VERBOSE
@@ -151,7 +152,9 @@ try {
         }
     }
 
+    # Cargo may otherwise place intermediates and .rustc_info.json outside the registered target.
     $env:CARGO_TARGET_DIR = $target
+    $env:CARGO_BUILD_BUILD_DIR = $target
     $env:CARGO_BUILD_TARGET = $triple
     if ($env:AUDIOLIB_RELEASE_BUILDER_IMAGE_ID -cnotmatch '^sha256:[a-f0-9]{64}$') {
         throw 'Launch the AMD64 build with run-release-container.ps1 and its pinned -ExpectedImageId.'
@@ -270,6 +273,7 @@ try {
     exit 0
 } finally {
     $env:CARGO_TARGET_DIR = $savedTarget
+    $env:CARGO_BUILD_BUILD_DIR = $savedBuildDirectory
     $env:CARGO_BUILD_TARGET = $savedBuildTarget
     $env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256 = $savedBuildInputsKey
     $env:CARGO_TERM_VERBOSE = $savedCargoVerbose

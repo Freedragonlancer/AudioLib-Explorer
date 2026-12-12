@@ -177,6 +177,9 @@ cat > "$test_root/bin/pwsh" <<'FAKE_PWSH'
 #!/usr/bin/env bash
 set -euo pipefail
 if [ "${4##*/}" = verify-release-amd64-cleanup.ps1 ]; then
+  if [ -n "${AUDIOLIB_SWAP_NATIVE:-}" ]; then
+    cp "$AUDIOLIB_RELEASE_CREATE_STATE/replacement" "$AUDIOLIB_SWAP_NATIVE"
+  fi
   exec "$AUDIOLIB_RELEASE_CREATE_REAL_PWSH" "$@"
 fi
 [ "$#" = 7 ] && [ "$1" = -NoLogo ] && [ "$2" = -NoProfile ] && [ "$3" = -File ] && [ "$5" = -Tag ] && [ "$7" = -ListExpectedAssets ] || exit 97
@@ -749,6 +752,16 @@ for suffix in '' '-rc.2'; do
     reject_draft 'Remote asset is incomplete' publish_staged_command -- "${all_assets[@]}"
     mv "$state/all-uploaded" "$state/assets"
     reject_draft 'requires --amd64-cleanup-receipt' publish_staged_command -- "${all_assets[@]}"
+    # Replace the native path after local verification. A receipt for the
+    # replacement must never authorize the original draft bytes.
+    native="$payload/AudioLibServer-$tag-linux-x64.tar.gz"
+    cp "$native" "$state/original"
+    printf 'replacement bytes\n' > "$state/replacement"
+    sed "s/$(hash_file "$native")/$(hash_file "$state/replacement")/" "$cleanup_receipt" > "$state/replacement-cleanup.json"
+    AUDIOLIB_SWAP_NATIVE="$native" reject_draft 'AMD64 cache cleanup verification failed' publish_staged_command \
+      --amd64-cleanup-receipt "$state/replacement-cleanup.json" -- "${all_assets[@]}"
+    cmp "$state/replacement" "$native" || fail 'native replacement race was not exercised'
+    mv "$state/original" "$native"
     for change in 's/"cleanup_stage_status":"passed"/"cleanup_stage_status":"failed"/' \
                   's/"budget_met":true/"budget_met":"true"/' \
                   's/"cache_remaining_bytes":12/"cache_remaining_bytes":8589934593/' \

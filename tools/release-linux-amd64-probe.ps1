@@ -28,11 +28,10 @@ function Invoke-AudioLibAmd64EmptyTargetProbe {
     $probeLease = Enter-AudioLibBuildLease $root
     try {
         $commandFile = Join-Path $probeRoot 'command.json'
-        $buildDirectoryConfig = 'build.build-dir=' + (ConvertTo-Json -InputObject $probeTarget -Compress)
         [ordered]@{
             root=$root; lock_path=(Join-Path $probeRoot 'child.lock'); shared_stage_lock_path=$stageLockPath
             command='cargo'; arguments=@('build','--offline','--locked','--release','--target',$triple,
-                '--target-dir',$probeTarget,'--manifest-path',$manifest,'--config',$buildDirectoryConfig)
+                '--target-dir',$probeTarget,'--manifest-path',$manifest)
         } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $commandFile -Encoding utf8NoBOM
         $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME ('pwsh' + $(if ($IsWindows) { '.exe' } else { '' }))))
         $start.UseShellExecute = $false
@@ -42,6 +41,7 @@ function Invoke-AudioLibAmd64EmptyTargetProbe {
         $start.Environment['RUSTC_WRAPPER'] = ''
         $start.Environment['RUSTC_WORKSPACE_WRAPPER'] = ''
         $start.Environment['CARGO_TARGET_DIR'] = $probeTarget
+        $start.Environment['CARGO_BUILD_BUILD_DIR'] = $probeTarget
         $start.Environment['CARGO_ENCODED_RUSTFLAGS'] = $flags.rust_flags -join [char]31
         foreach ($argument in @('-NoProfile','-File',(Join-Path $PSScriptRoot 'release-stage.ps1'),'-CommandFile',$commandFile)) {
             $start.ArgumentList.Add($argument)
