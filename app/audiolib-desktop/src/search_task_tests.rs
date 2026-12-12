@@ -2,6 +2,8 @@
 //! Isolated controller regressions for task identity, saved definitions and persistence.
 use super::super::*;
 
+#[path = "agent_control_tests.rs"]
+mod agent_control;
 #[path = "ai_search_tests.rs"]
 mod ai_search;
 #[path = "album_review_tests.rs"]
@@ -181,7 +183,9 @@ fn fixture() -> Fixture {
     }
 }
 
+#[track_caller]
 fn wait_for(ui: &AppWindow, ready: impl Fn(&AppWindow) -> bool + 'static) {
+    let caller = std::panic::Location::caller();
     let started = Instant::now();
     let weak = ui.as_weak();
     let completed = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -194,8 +198,9 @@ fn wait_for(ui: &AppWindow, ready: impl Fn(&AppWindow) -> bool + 'static) {
             let Some(ui) = weak.upgrade() else { return };
             assert!(
                 started.elapsed() < Duration::from_secs(12),
-                "Task transition timed out: {}",
-                ui.get_status()
+                "Task transition timed out at {caller}: {} (searching={}, restoring={}, batch={}, AI={})",
+                ui.get_status(), ui.get_searching(), ui.get_task_restoring(),
+                ui.get_ai_batch_searching(), ui.get_ai_status()
             );
             // The testing backend updates timers before consuming a queued Quit.
             // A repeated tick must not leave another Quit for the next wait.

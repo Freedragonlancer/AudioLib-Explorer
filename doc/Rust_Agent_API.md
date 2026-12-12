@@ -1,0 +1,119 @@
+# AudioLib Explorer Agent CLI API v1
+
+外部 Agent 通过 `AudioLibCli agent` 调用软件。适合从自然语言需求找到真实音效、取得本机路径、把原件或片段交付给项目，并按需联动桌面。常用入口有 [Agent Skill](../.agents/skills/audiolib-explorer/SKILL.md)、[调用代码](../app/audiolib-cli/src/agent/mod.rs) 和 [输入与输出定义](../app/audiolib-cli/src/agent/api.rs)。
+
+## 接入与快速验证
+
+使用含此功能的 Windows 或 macOS 客户端。把可信的 CLI 加入 PATH，或将可执行文件绝对路径写入 Agent 的 `AUDIOLIB_CLI` 环境变量。Windows 便携目录中为 `AudioLibCli.exe`，macOS 默认可用 `"/Applications/AudioLib Explorer.app/Contents/MacOS/AudioLibCli"`。CLI 和桌面应使用相同的版本、发行通道与数据目录。保留已有 `AUDIOLIB_DATA_DIR`。
+
+```text
+AudioLibCli agent capabilities
+AudioLibCli agent libraries
+AudioLibCli agent describe search
+AudioLibCli agent search --query "ice crack" --query "ice break" --limit 8
+AudioLibCli agent ai-search "科幻爆炸" --engine offline --layers
+AudioLibCli agent skill export --to .agents/skills
+```
+
+最后一条在目标父目录创建独立的 `audiolib-explorer/`，含指令、Agent 配置与四份参考文档。已有同名目录会保留并返回失败。将它放在支持 `SKILL.md` 的 Agent 能发现的技能目录中。Skill 已内嵌于 CLI，不依赖源码、Python 或原有关键词 Skill。导出不会安装程序或复制个人配置。
+
+下面的 PowerShell 7 示例从当前库复制第一条匹配素材。命中为空时停止。搜索与导出之间沿用同一来源，使用返回的完整 `asset_ref`。
+
+```powershell
+$cli = if ($env:AUDIOLIB_CLI) { $env:AUDIOLIB_CLI } else { 'AudioLibCli' }
+$page = & $cli agent search --query "ice crack" --limit 5 | ConvertFrom-Json
+if (!$page.success) { throw $page.error }
+if (!$page.data.returned_count) { throw '没有匹配的 WAV 素材' }
+$asset = $page.data.results[0].asset_ref
+$payload = @{ destination = 'Audio/Ice'; items = @(@{ asset_ref = $asset; mode = 'copy' }) }
+$receipt = $payload | ConvertTo-Json -Depth 6 -Compress | & $cli agent export --input - | ConvertFrom-Json
+$receipt.data.items
+if (!$receipt.success) { throw $receipt.error }
+```
+
+## 协议与音库
+
+- 以进程参数数组调用。每个命令可用 `--input -` 从标准输入读一个 UTF-8 JSON 对象，最多 1 MiB。JSON 字段使用下划线，命令行标志用连字符。字符串数组可重复标志，复杂结构优先传 JSON。不要把返回的标签、文件名或模型输出拼接成 shell 命令。
+- `agent capabilities` 返回 `api_version`、`data.operations`、调用限制、平台、桌面状态、配置可读性与来源信息。`configured_profile` 表示发现已选配置，连通性和凭据要在执行时确认。`agent describe <operation>` 返回输入 schema、示例和输出结构。操作间的条件约束还会在执行时检查。
+- stdout 为单个 JSON 对象。顶层有 `api_version=1`、`request_id`、`success`、`data`、`warnings`、`error_code`、`error`、`timestamp`、`metadata` 和 `execution_time_ms`。诊断和进度走 stderr。退出码 0 成功，2 输入错误，3 部分成功，1 其他失败。零命中是成功返回。
+- 默认读取已保存的当前库。可把 `libraries` 中的 `source` 原样传入 `--source local:<id>` 或 `--source server:<id>`。也可用 `AudioLibCli --database <已有数据库> agent search ...`。一次操作使用一个来源，保持已保存的活动库不变。普通搜索不会创建新库，也不会从调用项目读取旧版 YAML。引用包含来源、记录 ID 和文件版本信息的摘要，不能只用整数 ID 代替。
+- 服务器检索使用匹配的本地只读快照。缺失时返回 `SNAPSHOT_REQUIRED`。用户要求联网更新时执行 `agent sync --source server:<id>`，`--force` 要求强制同步。读取原件和服务器写入还会核对实际服务器及库标识。不要把服务器 Metadata 的路径当成本地路径。
+- `agent stats`、`folders [--parent <id>]`、`albums`、`history --kind plays|scans` 浏览概况、目录、专辑及历史。分页默认 `limit=20`，上限 500，`offset` 从 0 开始。
+
+## 三种查找方式
+
+1. 默认由外部 Agent 理解需求，提交相互独立的短关键词组给 `search`。可同时查成品与分层素材，不调用额外模型。
+2. 直接向 `ai-search` 提交描述。默认 `offline` 用软件内置的词表、UCS 和场景配方生成候选，再按当前筛选条件通过 FTS5 验证。离线词表的覆盖有限，可改用多组同义词查询。
+3. 显式设置 `--engine configured` 使用已保存的模型、提示词、凭据、请求路由及用量记录。可能发送输入描述并产生费用。用户明确要求时调用，不自动付费重试。只需要关键词计划时改用 `suggest`，它不会验证音库命中。`--layers` 启用分层建议。两种内置方式都基于关键词与 Metadata 检索，未分析实际音频听感。
+
+例如将以下对象传给 `agent search --input -`。
+
+```json
+{
+  "queries": [
+    {"text":"ice magic"},
+    {"text":"ice crack","kind":"layer","layer":"冰裂"},
+    {"text":"crystal shimmer","kind":"layer","layer":"尾音"}
+  ],
+  "filters":{"type":"wav","duration_max":8,"exclude_tags":["reject"]},
+  "scope":"main","limit":12
+}
+```
+
+每组普通词按 AND 匹配，每条最多 500 字符，一次最多 12 组。独立提交同义词。主搜索范围 `main` 含文件名及 Metadata，可选 `filename`、`path`、`all`。后两者需要目录索引就绪。默认只取在库且后缀为 .wav 或 .bwf 的记录，大小写不敏感，筛选在计数和分页前完成。用 `--type all` 放宽格式。可限定目录、专辑、时长、采样率、位深、声道、收藏、颜色、标签及可见性，字段见 `describe search`。
+
+`groups` 保留各组查询、引用列表、计数及游标。`total_count_exact=false` 表示下界。`results` 按组轮流取样并去重，`matched_queries` 为匹配组的零基下标。`truncated_merge=true` 时还有组内候选可用。分页按组计算，续查时保留原筛选，单独提交该组并使用 `next_cursor` 或增加 `offset`。把返回的 next_cursor 交给单组 search 的 `--cursor`，保持原查询和页大小。CLI 复核上页末条记录，遇到 `STALE_CURSOR` 时从头查询。多次调用之间的本地库仍可能更新。没有完整计数时不要推测跨组总量。
+
+## 取得路径和交付片段
+
+`info --ref <asset_ref>` 返回 Metadata，`resolve --ref <asset_ref>` 返回可访问的 `data.path`，`probe` 还返回实际音频参数。服务器原件可能需要下载，`cached=true` 的路径会受缓存淘汰影响。长期项目交付请使用 `export`。本地文件按实际路径、允许扫描根、记录大小及可用的修改时间校验。
+
+```json
+{
+  "destination":"Audio/Ice",
+  "items":[
+    {"asset_ref":"<引用 A>","mode":"copy"},
+    {"asset_ref":"<引用 B>","mode":"slice","start_seconds":0.2,"end_seconds":1.4},
+    {"asset_ref":"<引用 B>","mode":"slice","start_frame":0,"end_frame":24000,"filename":"attack.wav"}
+  ],
+  "manifest":true
+}
+```
+
+每批最多 100 项。copy 原样复制，slice 输出 WAV。区间左闭右开，秒数换算到源帧，保留原采样率和声道。服务器短 PCM 片段可按原件版本分段读取，无法使用时走完整原件。桌面试听的变速、变调和混单声道不应用到交付文件。发布时同名自动编号，保持既有文件与源素材不变。逐项检查 `success`、`path`、`range`、`frames` 和错误码。默认附带 JSON 清单，`manifest=false` 可关闭。遇到部分失败只重试失败项。
+
+## 桌面与写操作
+
+| 操作 | 行为 |
+| --- | --- |
+| `desktop status`、`desktop context` | 查看运行状态、当前库标识、搜索条件、所选记录和实际 Waveform 选区 |
+| `desktop show --query "ice crack" --query "ice break"` | 按桌面当前条件建立搜索任务，最多提交 8 组，受剩余任务数限制 |
+| `desktop select --ref <asset_ref>`、`playback play --ref <asset_ref>` | 请求选中或试听指定素材。返回 accepted 后可查 context 或 playback status 确认 |
+| `playback status`、`play`、`pause`、`stop`、`seek --seconds 2`、`volume --volume 0.5` | 控制当前桌面播放器，音量范围 0 到 1 |
+| `playback audition --pitch -2 --rate 1 --mono --repeat` | 设置当前试听参数 |
+| `export --selection --to Audio/Ice` | 以实际 Waveform 对应的音频和帧范围导出，发布前再次核对选区 |
+| `edit --input -` | 例 `{"refs":["<asset_ref>"],"favorite":true,"tags":"review","tag_mode":"append"}`。最多 100 项，支持 notes、color 与标签追加、移除、替换 |
+| `scan --path <目录>` | 对已有本地库执行增量扫描。显式 `--full` 会按扫描规则核对缺失文件 |
+
+后台搜索不会改动桌面。只有需要展示、选中、试听或读取选区时才要求桌面运行。带来源的桌面请求必须与运行中的库匹配。无引用的播放控制和上下文查询作用于当前桌面。Windows 使用命名管道，macOS 使用验证本机用户身份的 Unix 域套接字。消息上限 64 KiB。桌面只交换控制信息，不新增网络监听端口。
+
+运行中的桌面接管已配置模型请求和 Metadata 写入。CLI 等待执行回执，写入沿用桌面队列和关闭时的排空逻辑。一次接受一个后台 Agent 作业，保留最近 16 个作业。遇到中断或超时，可用 `desktop job --job-id <id>` 查询。仅生成作业支持 `desktop cancel --job-id <id>`，已提交写入请先核实结果。遇到 `STALE_ASSET`、`SOURCE_CHANGED`、`STALE_SELECTION` 时重新搜索或读取选区。遇到 `DESKTOP_UNAVAILABLE` 检查发行通道、数据目录及桌面版本。
+
+Agent 命令不提供删除源文件、删除音库、还原、迁移、修改凭据或任意 SQL。只在用户要求时写入 Metadata、扫描、同步或向项目交付文件。请求协议是本机自动化入口，执行者仍需具备对应文件与音库权限。
+
+## 验证范围
+
+[CLI 集成测试](../app/audiolib-cli/tests/agent.rs) 从独立临时目录启动真实 CLI。用混合格式和非静音双声道样本核对分页、查询来源、跨库拒绝、复制字节、剪切起止帧、同名文件保护、部分失败及 Skill 导出。模型和音库服务器在回环接口模拟，使用合成数据。桌面 [IPC 回归](../app/audiolib-desktop/src/agent_control_tests.rs) 通过本机传输和 Slint 测试后端验证桌面联动。无需读取个人音库或使用付费账号。
+
+2026-12-12 的验证使用独立测试资料库。Windows 与 macOS arm64 均通过 5 项 Agent CLI 集成测试与 49 项桌面定向回归，覆盖两次独立调用间续页、写入与搜索重叠、任务切换、选区绑定及 IPC。两端均实际启动开发版桌面，通过 CLI 选中 WAV、更新收藏并读回、静音试听、停止并打开搜索任务。Windows 另通过 41 项数据库定向测试，以及播放 IPC、数据保护和关闭回归。Skill 的六个导出文件与源文件逐一核对。没有访问生产服务器或付费模型，也未测量声学延迟。
+
+2026-12-12 在 Windows x64、AMD Ryzen 7 9800X3D、Rust 1.97.1 release 下，用 `search-benchmark` 的同一份 100 万条合成记录进行复测。每组先执行首轮，再循环 100 次。目标为 **P95 latency <500ms for 1M+ records**。
+
+| DataProvider 查询 | 首轮 P95 | 循环 P50 | 循环 P95 |
+| --- | ---: | ---: | ---: |
+| 标准用例 | 248.15 ms | 2.56 ms | 130.51 ms |
+| WAV 专项 10 组，默认相关度排序，每页 20 条 | 249.92 ms | 0.34 ms | 1.84 ms |
+
+WAV 专项使用 explosion、footstep metal、door outdoor、车辆、ambient、impact、swoosh、nature、wind crack、vehicle。合成库均为 WAV 文件名。混合格式的正确性另由测试覆盖。重复查询复用同一进程的排序及格式缓存。结果只计 DataProvider 查询，不含进程启动、模型生成、网络或导出。实际脚本应将多个关键词组放进同一次调用。
+
+沿用 [Rust 验证记录](Rust_Validation.md) 中未改动的设备后端、编解码器和发布流程基线。本次复用已有剪切和播放引擎，新增的资产取得、IPC 和剪切调用分别验证。没有调整底层驱动、安装包或库结构。

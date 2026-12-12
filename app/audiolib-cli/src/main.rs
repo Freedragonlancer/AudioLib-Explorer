@@ -1,5 +1,6 @@
 // app/audiolib-cli/src/main.rs
 //! Rust command-line library operations and local desktop transport control.
+mod agent;
 mod migration;
 use audiolib_core::{
     BatchMetadataRequest, DataProvider, FileVisibility, LibraryExportFormat, MaintenanceAction,
@@ -79,6 +80,11 @@ impl From<ExportFormat> for LibraryExportFormat {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Machine API. Use 'agent capabilities' or 'agent describe <operation>'.
+    Agent {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     Search {
         #[arg(long, value_enum, default_value = "present")]
         visibility: Visibility,
@@ -515,6 +521,46 @@ fn desktop_profile_running(reply: &Value, settings: &std::path::Path) -> bool {
             })
 }
 
+fn run_scan(
+    provider: Arc<SqliteProvider>,
+    config: &AppConfig,
+    path: &std::path::Path,
+    no_recursive: bool,
+    full: bool,
+    workers: usize,
+) -> anyhow::Result<Value> {
+    let cancellation = ScanCancellation::default();
+    let signal = cancellation.clone();
+    ctrlc::set_handler(move || signal.cancel())?;
+    let options = ScanOptions {
+        recursive: !no_recursive,
+        incremental: !full,
+        batch_size: 200,
+        workers,
+        allowed_roots: config.allowed_scan_roots.clone(),
+    };
+    let service = ScanService::new(provider);
+    let mut last_update = Instant::now();
+    Ok(json!(service.scan(path, &options, &cancellation, |progress| {
+                if last_update.elapsed().as_millis() > 500 {
+                    eprintln!(
+                        "scan: discovered={} processed={} added={} updated={} errors={} vendor_tables={} vendor_matched={} vendor_updated={} vendor_unmatched={} vendor_ambiguous={}",
+                        progress.discovered,
+                        progress.processed,
+                        progress.added,
+                        progress.updated,
+                        progress.errors,
+                        progress.vendor_metadata.tables,
+                        progress.vendor_metadata.matched,
+                        progress.vendor_metadata.updated,
+                        progress.vendor_metadata.unmatched,
+                        progress.vendor_metadata.ambiguous
+                    );
+                    last_update = Instant::now();
+                }
+            })?))
+}
+
 fn operation(args: &Arguments) -> anyhow::Result<Value> {
     if let Command::Db {
         command: DbCommand::Migration { command },
@@ -685,6 +731,7 @@ fn operation(args: &Arguments) -> anyhow::Result<Value> {
                 folder_id: *folder,
                 include_subfolders: !direct_only,
                 filters: SearchFilters {
+                    wav_only: false,
                     visibility: (*visibility).into(),
                     sample_rate: *sample_rate,
                     bit_depth: *bit_depth,
@@ -719,38 +766,14 @@ fn operation(args: &Arguments) -> anyhow::Result<Value> {
             no_recursive,
             full,
             workers,
-        } => {
-            let cancellation = ScanCancellation::default();
-            let signal = cancellation.clone();
-            ctrlc::set_handler(move || signal.cancel())?;
-            let options = ScanOptions {
-                recursive: !no_recursive,
-                incremental: !full,
-                batch_size: 200,
-                workers: *workers,
-                allowed_roots: config.allowed_scan_roots.clone(),
-            };
-            let service = ScanService::new(provider.clone());
-            let mut last_update = Instant::now();
-            json!(service.scan(path, &options, &cancellation, |progress| {
-                if last_update.elapsed().as_millis() > 500 {
-                    eprintln!(
-                        "scan: discovered={} processed={} added={} updated={} errors={} vendor_tables={} vendor_matched={} vendor_updated={} vendor_unmatched={} vendor_ambiguous={}",
-                        progress.discovered,
-                        progress.processed,
-                        progress.added,
-                        progress.updated,
-                        progress.errors,
-                        progress.vendor_metadata.tables,
-                        progress.vendor_metadata.matched,
-                        progress.vendor_metadata.updated,
-                        progress.vendor_metadata.unmatched,
-                        progress.vendor_metadata.ambiguous
-                    );
-                    last_update = Instant::now();
-                }
-            })?)
-        }
+        } => run_scan(
+            provider.clone(),
+            &config,
+            path,
+            *no_recursive,
+            *full,
+            *workers,
+        )?,
         Command::Stats => json!(provider.stats()?),
         Command::Albums { limit } => {
             let mut albums = provider.album_facets(&SearchRequest::default())?;
@@ -998,6 +1021,15 @@ fn print_result(value: &Value, format: Format) {
 /// `remote status|test|sync`. Secrets are loaded from the protected secrets file and
 /// never printed; only whether they are set.
 fn remote_operation(config: &AppConfig, command: &RemoteCommand) -> anyhow::Result<Value> {
+    let saved = audiolib_remote::load_profile_secrets(&config.data_root(), &config.data_source)?;
+    remote_with_secrets(config, command, saved)
+}
+
+fn remote_with_secrets(
+    config: &AppConfig,
+    command: &RemoteCommand,
+    saved: audiolib_remote::RemoteSecrets,
+) -> anyhow::Result<Value> {
     // `--url` overrides the saved address for this run only (normalised, https by default).
     let override_url = match command {
         RemoteCommand::Status { url }
@@ -1022,7 +1054,6 @@ fn remote_operation(config: &AppConfig, command: &RemoteCommand) -> anyhow::Resu
     }
     let settings = &overridden;
     let data_root = config.data_root();
-    let saved = audiolib_remote::load_profile_secrets(&data_root, &config.data_source)?;
     let secrets = if override_url.is_some() {
         saved.for_endpoint(&config.data_source, &settings.server_url)?
     } else {
@@ -1417,6 +1448,9 @@ fn remote_write_reply(
 
 fn main() -> std::process::ExitCode {
     let args = Arguments::parse();
+    if let Command::Agent { args: words } = &args.command {
+        return agent::main(words, &args.database);
+    }
     let start = Instant::now();
     let (mut reply, succeeded) = match operation(&args) {
         Ok(value) if value.get("success").is_some() => {

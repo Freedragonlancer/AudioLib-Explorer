@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+audiolib-audio = { path = "../audiolib-audio", default-features = false }
 audiolib-ai = { path = "../audiolib-ai" }
 audiolib-core = { path = "../audiolib-core" }
 audiolib-db = { path = "../audiolib-db", default-features = false }

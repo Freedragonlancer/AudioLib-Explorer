@@ -1,10 +1,10 @@
 // app/audiolib-desktop/src/ai_search.rs
 //! AI search presentation. All network, key protection and durable writes run off the UI.
 use super::*;
+use audiolib_ai::verify::ai_query_key;
 use audiolib_ai::{
     AiError, ConfigField,
     config::{ApiKey, DEFAULT_PROMPT, Profile, Protocol, RequestMode, validate_instruction},
-    provider,
     reference::ReferenceIndex,
     storage::ProfileStore,
 };
@@ -12,6 +12,7 @@ use audiolib_core::ai_search::{
     AiQueryKind, AiQueryPlan, MAX_AI_LAYERED_RECOMMENDATIONS, MAX_AI_MAIN_RECOMMENDATIONS,
     validate_ai_query,
 };
+pub(super) use audiolib_remote::ai_transport::AiTransport;
 
 #[path = "ai_settings.rs"]
 mod settings;
@@ -119,6 +120,7 @@ struct TaskBatch {
     started: Instant,
     status: slint::SharedString,
     scroll_settled: bool,
+    retried_revision: bool,
 }
 
 struct PendingApply {
@@ -849,138 +851,14 @@ impl Controller {
                 || self.ai_context() != *context
                 || !Arc::ptr_eq(provider, &self.provider())
         };
-        if cancelled() {
-            return Err(audiolib_core::Error::Cancelled);
-        }
-        let revision = provider
-            .search_revision()?
-            .ok_or(audiolib_core::Error::Cancelled)?;
-        let has_results = |text: &str| -> audiolib_core::Result<bool> {
-            if cancelled() {
-                return Err(audiolib_core::Error::Cancelled);
-            }
-            validate_ai_query(text)?;
-            let mut request = base.clone();
-            request.query = text.to_owned();
-            request.limit = 1;
-            request.offset = 0;
-            request.cursor = None;
-            request.page = None;
-            if request.needs_more_search_text() {
-                return Ok(false);
-            }
-            Ok(!provider
-                .search_cancellable(&request, cancel.clone())?
-                .results
-                .is_empty())
-        };
-        let mut seen = std::collections::HashSet::new();
-        let mut verified: Vec<audiolib_core::ai_search::AiQuery> = Vec::new();
-        let mut ranked_queries = std::mem::take(&mut plan.queries);
-        ranked_queries.retain(|query| allow_layers || query.kind == AiQueryKind::Main);
-        // Keep provider ranking across roles. If a later main query duplicates
-        // a verified layer, it owns that existing rank slot and provenance.
-        for mut query in ranked_queries.iter().cloned() {
-            if cancelled() {
-                return Err(audiolib_core::Error::Cancelled);
-            }
-            let mut matched = None;
-            for text in short_ai_query_variants(&query.text) {
-                if cancelled() {
-                    return Err(audiolib_core::Error::Cancelled);
-                }
-                if !seen.insert(ai_query_key(&text)) {
-                    if let Some(previous) = verified
-                        .iter_mut()
-                        .find(|previous| ai_query_key(&previous.text) == ai_query_key(&text))
-                    {
-                        if query.kind == AiQueryKind::Main && previous.kind == AiQueryKind::Layer {
-                            query.text = text;
-                            *previous = query.clone();
-                        }
-                        break;
-                    }
-                    continue;
-                }
-                if text.split_whitespace().count() == 1 && is_ai_query_modifier(&text) {
-                    continue;
-                }
-                if has_results(&text)? {
-                    matched = Some(text);
-                    break;
-                }
-            }
-            if let Some(text) = matched {
-                // One concise, verified variant represents this source scheme;
-                // its reason, layer and provenance remain unchanged.
-                query.text = text;
-                verified.push(query);
-            }
-        }
-        // Keep the role/rank order apart from its strongest verified single
-        // word, preserving the relative order of the remaining schemes.
-        if let Some(index) = verified
-            .iter()
-            .position(|query| query.text.split_whitespace().count() == 1)
-        {
-            let single = verified.remove(index);
-            verified.insert(0, single);
-        } else {
-            // A ranked scheme's core word may match even when its AND pair
-            // does not. Probe original candidates without broadening the scope,
-            // retaining the strongest matching source's reason and provenance.
-            let mut single = None;
-            for query in &ranked_queries {
-                if let Some(anchor) = query
-                    .text
-                    .split_whitespace()
-                    .find(|word| !is_ai_query_modifier(word))
-                    && has_results(anchor)?
-                {
-                    let mut anchored = query.clone();
-                    anchored.text = anchor.to_owned();
-                    single = Some(anchored);
-                    break;
-                }
-            }
-            if let Some(single) = single {
-                verified.insert(0, single);
-            } else {
-                verified.clear();
-            }
-        }
-        let mut final_seen = std::collections::HashSet::new();
-        verified.retain(|query| final_seen.insert(ai_query_key(&query.text)));
-        let limit = if verified
-            .iter()
-            .any(|query| query.kind == AiQueryKind::Layer)
-        {
-            MAX_AI_LAYERED_RECOMMENDATIONS
-        } else {
-            MAX_AI_MAIN_RECOMMENDATIONS
-        };
-        if let Some(main) = verified
-            .iter()
-            .position(|query| query.kind == AiQueryKind::Main)
-        {
-            if main >= limit {
-                let main = verified.remove(main);
-                verified.truncate(limit - 1);
-                verified.push(main);
-            }
-        } else {
-            // Layer-only hits cannot stand in for the requested main sound.
-            verified.clear();
-        }
-        verified.truncate(limit);
-        if verified.iter().all(|query| query.kind == AiQueryKind::Main) {
-            verified.truncate(MAX_AI_MAIN_RECOMMENDATIONS);
-        }
-        if cancelled() || provider.search_revision()? != Some(revision) {
-            return Err(audiolib_core::Error::Cancelled);
-        }
-        plan.queries = verified;
-        Ok(())
+        audiolib_ai::verify::verify_plan(
+            provider.as_ref(),
+            base,
+            cancel,
+            plan,
+            allow_layers,
+            cancelled,
+        )
     }
 
     fn start_ai_task_batch(
@@ -1011,6 +889,7 @@ impl Controller {
                 .as_ref()
                 .map_or_else(|| ui.get_ai_status(), |verified| verified.status.clone()),
             scroll_settled: false,
+            retried_revision: false,
         };
         ui.set_ai_batch_searching(true);
         ui.set_ai_batch_completed(0);
@@ -1089,6 +968,18 @@ impl Controller {
             self.cancel_ai_task_batch(ui);
             return;
         }
+        // A write between the page and its directory facets leaves two finished
+        // results that can never form a consistent cache. Refresh this tab once,
+        // only while the same batch still owns the controls and selection.
+        if ready == Some(false)
+            && !batch.retried_revision
+            && !ui.get_searching()
+            && !ui.get_task_restoring()
+            && self.ai_task_revision_split()
+        {
+            batch.retried_revision = true;
+            self.request_navigation_search(ui, true, false);
+        }
         if ready != Some(true) || ui.get_searching() || ui.get_task_restoring() {
             self.schedule_ai_task_batch(ui, token, batch);
             return;
@@ -1135,6 +1026,7 @@ impl Controller {
             return;
         }
         batch.index = completed;
+        batch.retried_revision = false;
         batch.scroll_settled = false;
         self.switch_ai_batch_task(&batch.ids[batch.index]);
         batch.request = self.ai_batch_expected_request(batch.request.scope);
@@ -1393,6 +1285,57 @@ impl Controller {
             return Err(AiError::Cancelled);
         }
         AiTransport::for_profile(profile, root, settings)
+    }
+
+    /// Admit one explicit CLI generation on the saved profile. Network work never holds the store lock.
+    pub(super) fn generate_for_agent(
+        &self,
+        intent: &str,
+        layers: bool,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<AiQueryPlan, String> {
+        if self.ai.busy.swap(true, Ordering::AcqRel) {
+            return Err("BUSY: AI is already active".into());
+        }
+        struct Busy<'a>(&'a AtomicBool);
+        impl Drop for Busy<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = Busy(&self.ai.busy);
+        *self.ai.cancel.lock().unwrap() = cancel.clone();
+        let cfg = self.config.lock().unwrap().clone();
+        let run = || -> audiolib_ai::Result<_> {
+            let job = {
+                let mut store = self.ai.lock_store();
+                if !self.available() || cancel.load(Ordering::Acquire) {
+                    return Err(AiError::Cancelled);
+                }
+                if store.is_none() {
+                    *store = Some(ProfileStore::open(&cfg.data_root())?);
+                }
+                audiolib_remote::ai_transport::Generation::prepare(
+                    store.as_mut().unwrap(),
+                    &cfg,
+                    intent,
+                    layers,
+                    &chrono::Utc::now().format("%Y-%m").to_string(),
+                )?
+            };
+            let output = job.execute(&cancel)?;
+            let mut store = self.ai.lock_store();
+            if !self.available() || cancel.load(Ordering::Acquire) {
+                return Err(AiError::Cancelled);
+            }
+            store.as_mut().ok_or(AiError::Storage)?.record_tokens(
+                job.profile_id(),
+                output.input_tokens,
+                output.output_tokens,
+            )?;
+            Ok(output.plan)
+        };
+        run().map_err(|e| format!("AI_UNAVAILABLE: {e}"))
     }
 
     fn ai_job(self: &Arc<Self>, ui: &AppWindow, job: Job) {
@@ -1917,91 +1860,6 @@ impl Controller {
     }
 }
 
-// Long legacy/model queries get at most three core-word alternatives, not
-// every pairwise combination. Ordinary manually entered searches are untouched.
-fn short_ai_query_variants(text: &str) -> Vec<String> {
-    let words = text.split_whitespace().collect::<Vec<_>>();
-    if words.len() <= 2 {
-        return if words.is_empty() {
-            Vec::new()
-        } else {
-            vec![words.join(" ")]
-        };
-    }
-    let mut seen = std::collections::HashSet::new();
-    let core = words
-        .into_iter()
-        .filter(|word| {
-            let normalized = word.to_ascii_lowercase();
-            !is_ai_query_modifier(word) && seen.insert(normalized)
-        })
-        .collect::<Vec<_>>();
-    let Some(anchor) = core.first() else {
-        return Vec::new();
-    };
-    let mut variants = Vec::with_capacity(3);
-    if let Some(second) = core.get(1) {
-        variants.push(format!("{anchor} {second}"));
-        if core.last() != Some(second) {
-            variants.push(format!("{anchor} {}", core.last().unwrap()));
-        }
-    }
-    variants.push((*anchor).to_owned());
-    variants
-}
-
-fn is_ai_query_modifier(word: &str) -> bool {
-    matches!(
-        word.to_ascii_lowercase().as_str(),
-        "very"
-            | "really"
-            | "extremely"
-            | "heavy"
-            | "heavily"
-            | "strong"
-            | "strongly"
-            | "intense"
-            | "loud"
-            | "quiet"
-            | "soft"
-            | "faint"
-            | "subtle"
-            | "gentle"
-            | "distant"
-            | "near"
-            | "nearby"
-            | "close"
-            | "far"
-            | "remote"
-            | "large"
-            | "big"
-            | "small"
-            | "huge"
-            | "massive"
-            | "tiny"
-            | "constant"
-            | "steady"
-            | "continuous"
-            | "sustained"
-            | "scifi"
-            | "sci-fi"
-            | "low"
-            | "high"
-            | "sub"
-            | "deep"
-    )
-}
-
-fn ai_query_key(text: &str) -> String {
-    let mut words = text
-        .split_whitespace()
-        .map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>();
-    words.sort_unstable();
-    words.dedup();
-    words.join(" ")
-}
-
 fn same_batch_request(left: &SearchRequest, right: &SearchRequest, main_to_all: bool) -> bool {
     left.query == right.query
         && same_verified_scope(left, right, main_to_all)
@@ -2026,73 +1884,6 @@ fn same_batch_controls(left: &BatchControls, right: &BatchControls, restoring: b
         && left.selected == right.selected
         && left.checked == right.checked
         && (restoring || left.scroll == right.scroll)
-}
-
-// One dispatch point for model discovery, connection probes and generation.
-// Server mode never falls back to a client-side provider request.
-pub(super) enum AiTransport {
-    Client,
-    Server(Box<audiolib_remote::RemoteClient>),
-}
-
-impl AiTransport {
-    fn for_profile(
-        profile: &Profile,
-        root: &std::path::Path,
-        settings: &audiolib_core::config::DataSourceSettings,
-    ) -> audiolib_ai::Result<Self> {
-        if profile.request_mode == RequestMode::Client {
-            return Ok(Self::Client);
-        }
-        // Local-library mode retains the most recently selected server. Reading
-        // its connection and credentials does not alter library/source state.
-        let id = settings
-            .legacy_profile_id()
-            .ok_or(AiError::RelayUnavailable)?;
-        let server = settings.profile(&id).ok_or(AiError::RelayUnavailable)?;
-        let secrets = audiolib_remote::load_profile_secrets(root, settings)
-            .map_err(|_| AiError::RelayUnavailable)?;
-        let token = secrets.token_for(&id);
-        if token.is_empty() {
-            return Err(AiError::RelayUnavailable);
-        }
-        let client = audiolib_remote::RemoteClient::new(&server.server_url, token)
-            .map_err(|_| AiError::RelayUnavailable)?;
-        Ok(Self::Server(Box::new(client)))
-    }
-
-    fn models(
-        &self,
-        profile: &Profile,
-        key: &ApiKey,
-        cancel: &AtomicBool,
-    ) -> audiolib_ai::Result<Vec<String>> {
-        match self {
-            Self::Client => provider::models(profile, key, cancel),
-            Self::Server(client) => client.ai_models(profile, key, cancel),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn generate(
-        &self,
-        profile: &Profile,
-        key: &ApiKey,
-        intent: &str,
-        layers: bool,
-        guidance: &str,
-        session: &str,
-        cancel: &AtomicBool,
-    ) -> audiolib_ai::Result<provider::Output> {
-        match self {
-            Self::Client => {
-                provider::generate(profile, key, intent, layers, guidance, session, cancel)
-            }
-            Self::Server(client) => {
-                client.ai_generate(profile, key, intent, layers, guidance, session, cancel)
-            }
-        }
-    }
 }
 
 fn draft(ui: &AppWindow, model_required: bool) -> audiolib_ai::Result<Profile> {

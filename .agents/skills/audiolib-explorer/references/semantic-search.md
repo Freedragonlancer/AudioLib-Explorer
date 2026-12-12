@@ -1,0 +1,14 @@
+# 从描述到素材
+
+声音事件、动作、材质、空间与距离是独立线索。先用 3–5 组短词查成品。复杂需求再拆低频、音头、纹理、运动和尾音等有用层次。可执行 `agent suggest "科幻爆炸" --engine offline --layers` 查内置词表、配方和 UCS。离线无匹配时自行组词。若明确要求软件参与检索，运行 `agent ai-search "科幻爆炸" --engine offline --layers` 或指定 configured。一次生成即可，不自动重试付费调用。
+
+普通搜索示例 `AudioLibCli agent search --query "ice crack" --query "ice break" --limit 12`。复杂请求通过 `agent search --input -` 传入以下结构。
+
+```json
+{"queries":[{"text":"ice magic"},{"text":"ice crack","kind":"layer","layer":"冰裂"},{"text":"energy charge","kind":"layer","layer":"蓄力"},{"text":"crystal shimmer","kind":"layer","layer":"尾音"}],"filters":{"type":"wav","duration_max":8},"limit":20}
+```
+
+- 每组普通词为 AND，最多 12 组，每条最多 500 字符。不要使用引号、布尔表达式或通配符。不同拼写和同义词分别查。英文可匹配片段，wind 也可能命中 window。
+- 默认 main 搜文件名和 Metadata。filename 只查文件名，path 只查目录，all 包含路径。默认 wav 包括 BWF，显式 type=all 可查其他格式。排除标签只针对库标签，无法保证排除某种声音。
+- results 是轮流合并并去重的候选，matched_queries 是 groups 的零基序号。分层数量不足时检查对应组的 asset_refs，用 info 查看细节或单独续查该组。total_count_exact 为 false 表示下界。按组将 next_cursor 传给 search 的 `--cursor` 或增加 offset，保持原条件和页大小。若返回 STALE_CURSOR，重新检索。
+- 零命中先去修饰词，再换同义词，再拆素材层。最多三轮，保留声源、硬筛选和用户所选范围。标明设计替代层，勿冒充原始声源。

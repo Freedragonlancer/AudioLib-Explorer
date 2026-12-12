@@ -62,6 +62,15 @@ impl IdMembership {
         Self::Sparse(HashSet::with_capacity(capacity))
     }
 
+    /// Cover every possible ID in a pinned snapshot, or decline the cache.
+    /// Only complete domains are reusable between different query rankings.
+    pub(crate) fn complete_range(min: i64, max: i64) -> Option<Self> {
+        let span = usize::try_from(i128::from(max) - i128::from(min) + 1).ok()?;
+        (1..=MAX_DENSE_SPAN)
+            .contains(&span)
+            .then(|| Self::Dense(DenseMembership::new(min, span)))
+    }
+
     /// Choose one or two dense domains without reordering the BM25 identities.
     /// Combined bitmap allocations stay within 1 MiB, including word rounding.
     /// All ranked IDs must fit; sparse/extreme domains retain the original HashSet.

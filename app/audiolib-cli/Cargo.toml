@@ -10,6 +10,12 @@ name = "AudioLibCli"
 path = "src/main.rs"
 
 [dependencies]
+audiolib-ai = { path = "../../crates/audiolib-ai" }
+chrono.workspace = true
+serde.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+tempfile.workspace = true
 audiolib-core = { path = "../../crates/audiolib-core" }
 audiolib-db = { path = "../../crates/audiolib-db" }
 audiolib-audio = { path = "../../crates/audiolib-audio", features = ["playback"] }
@@ -21,7 +27,6 @@ clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
 
 [dev-dependencies]
-tempfile.workspace = true
 rusqlite.workspace = true
 
 [features]

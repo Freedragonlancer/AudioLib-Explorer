@@ -518,16 +518,21 @@ name = "audiolib-cli"
 version = "1.1.11"
 dependencies = [
  "anyhow",
+ "audiolib-ai",
  "audiolib-audio",
  "audiolib-core",
  "audiolib-db",
  "audiolib-ipc",
  "audiolib-remote",
+ "chrono",
  "clap",
  "ctrlc",
  "rusqlite",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -607,6 +612,7 @@ name = "audiolib-ipc"
 version = "1.1.11"
 dependencies = [
  "audiolib-core",
+ "libc",
  "serde_json",
  "sha2",
  "tokio",
@@ -618,6 +624,7 @@ name = "audiolib-remote"
 version = "1.1.11"
 dependencies = [
  "audiolib-ai",
+ "audiolib-audio",
  "audiolib-core",
  "audiolib-db",
  "audiolib-windows",

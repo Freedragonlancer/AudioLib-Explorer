@@ -1,0 +1,380 @@
+// app/audiolib-cli/src/agent/api.rs
+//! One vocabulary for JSON input, command-line flags and capability discovery.
+use super::*;
+use std::io::Read;
+
+pub(super) const OPS: &[&str] = &[
+    "capabilities",
+    "describe",
+    "libraries",
+    "stats",
+    "search",
+    "ai-search",
+    "suggest",
+    "albums",
+    "folders",
+    "info",
+    "probe",
+    "resolve",
+    "export",
+    "desktop",
+    "playback",
+    "edit",
+    "scan",
+    "history",
+    "sync",
+    "skill",
+];
+
+fn object(fields: Value) -> Value {
+    json!({"type":"object","additionalProperties":false,"properties":fields})
+}
+fn page(fields: &mut Value) {
+    fields["limit"] = json!({"type":"integer","minimum":1,"maximum":500});
+    fields["offset"] = json!({"type":"integer","minimum":0});
+}
+
+pub(super) fn describe(op: &str) -> Result<Value> {
+    ensure!(
+        OPS.contains(&op),
+        "Unknown operation. Use agent capabilities"
+    );
+    let s = json!({"type":"string","minLength":1});
+    let b = json!({"type":"boolean"});
+    let n = json!({"type":"number"});
+    let i = json!({"type":"integer"});
+    let refs = json!({"type":"array","items":s,"minItems":1,"maxItems":100});
+    let typ = json!({"type":"string","enum":["wav","all"]});
+    let mut f = json!({});
+    if !matches!(
+        op,
+        "capabilities" | "describe" | "libraries" | "skill" | "suggest"
+    ) {
+        f["source"] = s.clone();
+    }
+    let mut required = Vec::new();
+    let mut example = json!({});
+    let mut out = json!({"type":"object"});
+    let keyword = json!({"type":"string","minLength":1,"maxLength":500});
+    match op {
+        "search" | "ai-search" | "suggest" => {
+            if op != "suggest" {
+                page(&mut f);
+                f["scope"] = json!({"type":"string","enum":["main","filename","all","path"]});
+                f["folder"] = i.clone();
+                f["direct_only"] = b.clone();
+                f["type"] = typ.clone();
+                f["sort"] = json!({"type":"string","enum":["relevance","filename","duration","sample_rate","channels","tags","modified"]});
+                f["descending"] = b.clone();
+                f["filters"] = object(
+                    json!({"type":typ,"duration_min":n,"duration_max":n,"sample_rate":i,"bit_depth":i,"channels":i,
+                "album":s,"album_id":i,"include_tags":refs,"exclude_tags":refs,"tag_contains":s,"color":s,"favorites_only":b,"tagged_only":b,
+                "visibility":{"type":"string","enum":["present","all","missing"]}}),
+                );
+                out = json!({"type":"object","required":["source_key","results","groups","returned_count"],"properties":{
+                    "results":{"type":"array","items":{"type":"object","required":["asset_ref","filename","matched_queries"]}},
+                    "groups":{"type":"array","items":{"type":"object","required":["query","asset_refs","total_count","total_count_exact"]}}}});
+            }
+            f["intent"] = keyword.clone();
+            if op == "search" {
+                f["query"] = json!({"type":"array","items":keyword,"minItems":1,"maxItems":12});
+                f["cursor"] = s.clone();
+                let mut group = object(
+                    json!({"text":keyword,"kind":{"type":"string","enum":["main","layer"]},"layer":{"type":"string"}}),
+                );
+                group["required"] = json!(["text"]);
+                f["queries"] = json!({"type":"array","items":group,"maxItems":12,"minItems":1});
+                example = json!({"queries":[{"text":"ice crack"},{"text":"crystal shimmer","kind":"layer","layer":"tail"}],"limit":10});
+            } else {
+                required.push("intent");
+                f["layers"] = b.clone();
+                f["engine"] = json!({"type":"string","enum":["offline","configured"]});
+                example = json!({"intent":"科幻爆炸","engine":"offline","layers":true});
+            }
+        }
+        "describe" => {
+            f["operation"] = json!({"type":"string","enum":OPS});
+            example = json!({"operation":"search"});
+            required.push("operation");
+        }
+        "info" | "probe" | "resolve" => {
+            f["ref"] = s.clone();
+            required.push("ref");
+            example = json!({"ref":"<asset_ref>"});
+        }
+        "export" => {
+            let mut item = object(
+                json!({"asset_ref":s,"filename":s,"mode":{"type":"string","enum":["slice","copy"]},
+                "start_seconds":n,"end_seconds":n,"start_frame":i,"end_frame":i}),
+            );
+            item["required"] = json!(["asset_ref", "mode"]);
+            f["items"] = json!({"type":"array","items":item,"minItems":1,"maxItems":100});
+            f["destination"] = s.clone();
+            f["selection"] = b.clone();
+            f["manifest"] = b.clone();
+            required.push("destination");
+            example = json!({"destination":"Audio","items":[{"asset_ref":"<asset_ref>","mode":"slice","start_seconds":0.2,"end_seconds":1.4}]});
+        }
+        "edit" => {
+            f["refs"] = refs;
+            required.push("refs");
+            for key in ["tags", "color", "notes"] {
+                f[key] = json!({"type":"string"});
+            }
+            f["favorite"] = b.clone();
+            f["tag_mode"] = json!({"type":"string","enum":["append","remove","replace"]});
+            example = json!({"refs":["<asset_ref>"],"tags":"review","tag_mode":"append"});
+        }
+        "playback" => {
+            required.push("action");
+            f["action"] = json!({"type":"string","enum":["status","play","pause","stop","seek","volume","audition"]});
+            f["ref"] = s.clone();
+            f["volume"] = n.clone();
+            f["seconds"] = n.clone();
+            f["rate"] = n.clone();
+            f["pitch"] = n.clone();
+            f["mono"] = b.clone();
+            f["repeat"] = b.clone();
+            example = json!({"action":"play","ref":"<asset_ref>"});
+        }
+        "desktop" => {
+            required.push("action");
+            f["action"] =
+                json!({"type":"string","enum":["status","context","select","show","job","cancel"]});
+            f["ref"] = s.clone();
+            f["query"] = json!({"type":"array","items":keyword,"minItems":1,"maxItems":8});
+            f["job_id"] = s.clone();
+            example = json!({"action":"show","query":["metal door","heavy latch"]});
+        }
+        "history" => {
+            page(&mut f);
+            f["kind"] = json!({"type":"string","enum":["plays","scans"]});
+        }
+        "folders" | "albums" => {
+            page(&mut f);
+            if op == "folders" {
+                f["parent"] = i.clone();
+            }
+        }
+        "sync" => {
+            f["force"] = b.clone();
+        }
+        "scan" => {
+            f["path"] = s.clone();
+            required.push("path");
+            f["full"] = b.clone();
+            example = json!({"path":"Sounds"});
+        }
+        "skill" => {
+            f["action"] = json!({"type":"string","enum":["export"]});
+            f["destination"] = s;
+            required.extend(["action", "destination"]);
+            example = json!({"action":"export","destination":".agents/skills"});
+        }
+        "libraries" => {
+            out = json!({"type":"array","items":{"type":"object","required":["source","name","available","active"]}})
+        }
+        _ => {}
+    }
+    let mut schema = object(f);
+    schema["required"] = json!(required);
+    match op {
+        "search" => schema["oneOf"] = json!([{"required":["query"]},{"required":["queries"]}]),
+        "export" => {
+            schema["oneOf"] = json!([{"required":["items"]},{"required":["selection"],"properties":{"selection":{"const":true}}}]);
+            out = json!({"type":"object","required":["items","succeeded","failed"],"properties":{
+                "items":{"type":"array","items":{"type":"object","required":["success","asset_ref"],"properties":{
+                    "path":{"type":"string"},"frames":{"type":"integer"},"range":{"type":["object","null"]},"error_code":{"type":"string"}
+                }}},"succeeded":{"type":"integer"},"failed":{"type":"integer"},"manifest":{"type":"string"}
+            }});
+        }
+        "resolve" | "probe" => {
+            out["required"] = json!(["path", "asset_ref", "cached"]);
+            out["properties"] = json!({"path":{"type":"string"},"asset_ref":{"type":"string"},"cached":{"type":"boolean"},"audio":{"type":"object"}});
+        }
+        "capabilities" => {
+            out["required"] = json!(["version", "operations", "platform", "limits", "offline_ai"])
+        }
+        "describe" => {
+            out["required"] = json!(["operation", "input_schema", "output_schema", "example"])
+        }
+        "history" => out = json!({"type":"array","items":{"type":"object"}}),
+        "suggest" => out["required"] = json!(["intent", "queries"]),
+        "folders" | "albums" => out["required"] = json!([op]),
+        "skill" => out["required"] = json!(["directory", "files"]),
+        _ => {}
+    }
+    Ok(
+        json!({"operation":op,"input_schema":schema,"example":example,
+        "output_schema":{"type":"object","required":["api_version","success","data","error_code","request_id","warnings","execution_time_ms"],
+        "properties":{"success":{"type":"boolean"},"api_version":{"const":1},"data":{"anyOf":[out,{"type":"null"}]},"warnings":{"type":"array"},"request_id":{"type":"string"},"error":{"type":["string","null"]},"error_code":{"type":["string","null"]},"execution_time_ms":{"type":"number"}}}}),
+    )
+}
+
+fn validate(v: &Value, spec: &Value) -> Result<()> {
+    match spec["type"].as_str() {
+        Some("object") => {
+            let o = v.as_object().context("Expected a JSON object")?;
+            for (key, value) in o {
+                let def = &spec["properties"][key];
+                ensure!(!def.is_null(), "Unknown field: {key}");
+                validate(value, def).with_context(|| format!("Invalid {key}"))?;
+            }
+            for k in spec["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                ensure!(o.contains_key(k), "Missing {k}");
+            }
+        }
+        Some("array") => {
+            let a = v.as_array().context("Expected an array")?;
+            ensure!(
+                !a.is_empty() && a.len() <= spec["maxItems"].as_u64().unwrap_or(100) as usize,
+                "Invalid collection size"
+            );
+            for item in a {
+                validate(item, &spec["items"])?
+            }
+        }
+        Some("integer") => {
+            let x = v.as_i64().context("Expected an integer")?;
+            ensure!(
+                x >= spec["minimum"].as_i64().unwrap_or(i64::MIN)
+                    && x <= spec["maximum"].as_i64().unwrap_or(i64::MAX),
+                "Out of range"
+            );
+        }
+        Some("boolean") => ensure!(v.is_boolean(), "Expected a boolean"),
+        Some("number") => ensure!(v.is_number(), "Expected a number"),
+        _ => {
+            let t = v.as_str().context("Expected a string")?;
+            ensure!(
+                !t.contains('\0')
+                    && (spec["minLength"].is_null() || !t.trim().is_empty())
+                    && spec["maxLength"]
+                        .as_u64()
+                        .is_none_or(|max| t.chars().count() <= max as usize),
+                "Invalid string"
+            );
+        }
+    }
+    if let Some(values) = spec["enum"].as_array() {
+        ensure!(values.contains(v), "Expected one of {values:?}");
+    }
+    Ok(())
+}
+
+/// Parse flags with the same allowlist as the JSON input. No shell evaluation.
+pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
+    let op = args.first().map(String::as_str).unwrap_or("capabilities");
+    let description = describe(op)?;
+    let spec = &description["input_schema"];
+    let mut input = json!({});
+    let mut words = args.iter().skip(1).peekable();
+    while let Some(word) = words.next() {
+        if word == "--input" {
+            ensure!(
+                words.next().is_some_and(|x| x == "-"),
+                "Use --input - for JSON stdin"
+            );
+            let mut buf = Vec::new();
+            std::io::stdin().take(1_048_577).read_to_end(&mut buf)?;
+            ensure!(buf.len() <= 1_048_576, "Input exceeds 1 MiB");
+            let obj: Value = serde_json::from_slice(&buf).context("Invalid UTF-8 JSON")?;
+            for (k, v) in obj.as_object().context("Expected JSON object")? {
+                ensure!(input.get(k).is_none(), "Duplicate {k}");
+                input[k] = v.clone();
+            }
+            continue;
+        }
+        let flag = word.strip_prefix("--");
+        let key = match flag {
+            Some("to") => "destination".into(),
+            Some(name) => name.replace('-', "_"),
+            None => match op {
+                "describe" => "operation",
+                "ai-search" | "suggest" => "intent",
+                "search" => "query",
+                _ => "action",
+            }
+            .to_string(),
+        };
+        let property = &spec["properties"][&key];
+        ensure!(!property.is_null(), "Unsupported option for {op}: {key}");
+        let kind = property["type"].as_str().unwrap_or_default();
+        if kind == "boolean" && words.peek().is_none_or(|s| s.starts_with("--")) {
+            ensure!(input.get(&key).is_none(), "Duplicate {key}");
+            input[&key] = json!(true);
+            continue;
+        }
+        let value = if flag.is_some() {
+            words
+                .next()
+                .filter(|s| !s.starts_with("--"))
+                .context("Option requires a value")?
+        } else {
+            word
+        };
+        if kind == "array" && property["items"]["type"] == "string" {
+            input
+                .as_object_mut()
+                .unwrap()
+                .entry(&key)
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .context("Expected an array")?
+                .push(json!(value));
+        } else {
+            ensure!(input.get(&key).is_none(), "Duplicate {key}");
+            input[&key] = if kind == "string" {
+                json!(value)
+            } else {
+                serde_json::from_str(value).context("Expected JSON value")?
+            };
+        }
+    }
+    validate(&input, spec)?;
+    if matches!(op, "desktop" | "playback") {
+        let action = input["action"].as_str().unwrap();
+        let fields: &[&str] = match action {
+            "select" | "play" => &["ref", "source"],
+            "show" => &["query", "source"],
+            "job" | "cancel" => &["job_id"],
+            "seek" => &["seconds"],
+            "volume" => &["volume"],
+            "audition" => &["pitch", "rate", "mono", "repeat"],
+            _ => &[],
+        };
+        for key in input.as_object().unwrap().keys() {
+            ensure!(
+                key == "action" || fields.contains(&key.as_str()),
+                "Unexpected field {key} for {action}"
+            );
+        }
+        match action {
+            "select" | "job" | "cancel" | "volume" | "seek" => {
+                ensure!(!input[fields[0]].is_null(), "Missing {}", fields[0]);
+            }
+            "play" if !input["source"].is_null() => {
+                ensure!(!input["ref"].is_null(), "Specify ref with source")
+            }
+            "show" => {
+                for q in input["query"].as_array().context("Missing query")? {
+                    audiolib_core::ai_search::validate_ai_query(q.as_str().unwrap())?;
+                }
+            }
+            _ => {}
+        }
+        if let Some(volume) = input["volume"].as_f64() {
+            ensure!((0.0..=1.0).contains(&volume), "Volume must be 0..=1");
+        }
+        ensure!(
+            input["seconds"].as_f64().is_none_or(|s| s >= 0.),
+            "Seek time must be nonnegative"
+        );
+    }
+    Ok((op, input))
+}

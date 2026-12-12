@@ -1969,7 +1969,7 @@ impl SqliteProvider {
                 self.ranking_cache
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(cache_revision, query, ids.clone());
+                    .insert(&cache_revision, query, ids.clone());
             }
             ids
         };
@@ -1979,9 +1979,29 @@ impl SqliteProvider {
                     visibility: request.filters.visibility,
                     ..Default::default()
                 };
-        let (membership, exclude) = if visibility_only
-            && request.filters.visibility == FileVisibility::All
-        {
+        // A semantic search can issue several independent queries on the same
+        // provider. Reuse the format predicate only within its exact pinned revision.
+        let wav_only = rank_cache_eligible
+            && request.folder_id.is_none()
+            && request.filters
+                == audiolib_core::SearchFilters {
+                    wav_only: true,
+                    ..Default::default()
+                };
+        let cached_wav = wav_only
+            .then(|| {
+                self.ranking_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .wav
+                    .as_ref()
+                    .filter(|(key, _)| *key == cache_revision)
+                    .map(|(_, set)| set.clone())
+            })
+            .flatten();
+        let (membership, exclude) = if let Some(wav) = cached_wav {
+            (Some(wav), false)
+        } else if visibility_only && request.filters.visibility == FileVisibility::All {
             (None, false)
         } else {
             let mut filter_request = request.clone();
@@ -2046,7 +2066,27 @@ impl SqliteProvider {
             let mut rows = statement
                 .query(params_from_iter(&values))
                 .map_err(db_error)?;
-            let mut membership = if visibility_only {
+            // Ranking-local bitmaps may omit IDs outside that particular ranking.
+            // Establish the whole domain here before sharing a filter across queries.
+            let complete = if wav_only {
+                tx.query_row(
+                    "SELECT (SELECT min(id) FROM audio_files), (SELECT max(id) FROM audio_files)",
+                    [],
+                    |row| {
+                        Ok(id_membership::IdMembership::complete_range(
+                            row.get(0)?,
+                            row.get(1)?,
+                        ))
+                    },
+                )
+                .map_err(db_error)?
+            } else {
+                None
+            };
+            let cacheable = complete.is_some();
+            let mut membership = if let Some(all) = complete {
+                all
+            } else if visibility_only {
                 // Sparse missing IDs need no extra pass over a broad GUI ranking.
                 id_membership::IdMembership::sparse(0)
             } else {
@@ -2062,6 +2102,17 @@ impl SqliteProvider {
                 }
                 membership_rows += 1;
                 membership.insert(row.get(0).map_err(db_error)?);
+            }
+            let membership = Arc::new(membership);
+            if cacheable
+                && (matches!(cache_revision, search_cache::CacheRevision::Tracked(_))
+                    || self.observe_search_revision()? == revision)
+            {
+                check_cancel()?;
+                self.ranking_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .wav = Some((cache_revision, membership.clone()));
             }
             (Some(membership), exclude)
         };
@@ -3462,6 +3513,7 @@ pub fn path_scope_is_unfiltered(request: &SearchRequest) -> bool {
         && request.filters.color.is_none()
         && request.filters.album.is_none()
         && request.filters.album_id.is_none()
+        && !request.filters.wav_only
 }
 
 // Results and directory facets must compile exactly the same query and filters.
@@ -3509,6 +3561,10 @@ fn search_sql(
         values.push(Value::Integer(folder));
     }
     let filters = &request.filters;
+    if filters.wav_only {
+        conditions.push("substr(af.filename,-4) COLLATE NOCASE IN (?,?)".to_owned());
+        values.extend([Value::Text(".wav".into()), Value::Text(".bwf".into())]);
+    }
     for (column, value) in [
         ("sample_rate", filters.sample_rate.map(i64::from)),
         ("bit_depth", filters.bit_depth.map(i64::from)),
@@ -3639,7 +3695,7 @@ const AUDIO_SELECT: &str = "af.id,af.file_path,af.filename,af.folder_id,COALESCE
  af.bwf_time_reference,af.bwf_version,af.bwf_umid,af.ixml_scene,af.ixml_take,af.ixml_tape,
  af.ixml_circled,af.ixml_wild_track,af.ixml_no_good,af.codec,af.created_at,af.modified_at,
  af.peak_amplitude,af.rms_level,af.spectral_centroid,af.zero_crossing_rate,(af.missing IS NOT 0),
- NULL";
+ af.source_mtime_ns";
 
 fn album_expression(_conn: &Connection) -> Result<&'static str> {
     Ok("audiolib_album_key(af.metadata_json)")
@@ -3756,6 +3812,7 @@ fn audio_from_row(row: &Row<'_>) -> rusqlite::Result<AudioFile> {
         filename: row.get(2)?,
         folder_id: row.get(3)?,
         file_size: unsigned(row, 4)?,
+        source_mtime_ns: row.get(36)?,
         sample_rate: row.get(5)?,
         bit_depth: row.get(6)?,
         channels: row.get(7)?,

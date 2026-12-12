@@ -7,6 +7,7 @@ pub mod provider;
 pub mod reference;
 pub mod relay;
 pub mod storage;
+pub mod verify;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

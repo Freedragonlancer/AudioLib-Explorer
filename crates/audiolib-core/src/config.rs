@@ -870,6 +870,16 @@ impl AppConfig {
     }
 
     fn load_with_roots(root: PathBuf, roots: &[PathBuf]) -> Result<Self> {
+        Self::read_preferences(root, roots, true)
+    }
+
+    /// Inspect the saved profile without creating files or discovering a legacy library
+    /// from an unrelated Agent working directory.
+    pub fn load_for_agent() -> Result<Self> {
+        Self::read_preferences(Self::default_root()?, &[], false)
+    }
+
+    fn read_preferences(root: PathBuf, roots: &[PathBuf], initialize: bool) -> Result<Self> {
         let legacy_root = roots
             .iter()
             .find(|path| path.join("config/audiolib_config.yaml").is_file())
@@ -977,7 +987,7 @@ impl AppConfig {
             // migration keeps a one-time copy of the original file.
             if config.data_source.migrate_profiles() == ProfileMigration::Created {
                 let backup = config.paths.settings.with_extension("json.pre-profiles");
-                if !backup.exists() {
+                if initialize && !backup.exists() {
                     let _ = std::fs::copy(&config.paths.settings, &backup);
                 }
             }
@@ -997,8 +1007,10 @@ impl AppConfig {
         if !["cn", "en", "system"].contains(&config.language.as_str()) {
             config.language = system_language();
         }
-        for directory in [&root, &config.paths.cache, &config.paths.logs] {
-            std::fs::create_dir_all(directory)?;
+        if initialize {
+            for directory in [&root, &config.paths.cache, &config.paths.logs] {
+                std::fs::create_dir_all(directory)?;
+            }
         }
         Ok(config)
     }

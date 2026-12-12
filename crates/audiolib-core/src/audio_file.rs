@@ -88,6 +88,7 @@ mod tests {
             filename: "Vehicle 17.flac".into(),
             folder_id: Some(3),
             file_size: u64::MAX,
+            source_mtime_ns: Some(123),
             sample_rate: 96_000,
             bit_depth: 24,
             channels: 6,

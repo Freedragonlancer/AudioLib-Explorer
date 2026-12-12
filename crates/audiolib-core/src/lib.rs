@@ -204,6 +204,9 @@ pub struct AudioMetadata {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AudioFileData {
     pub id: i64,
+    /// Scanner fingerprint captured from this database, never accepted from wire Metadata.
+    #[serde(skip)]
+    pub source_mtime_ns: Option<i64>,
     pub file_path: String,
     pub filename: String,
     pub folder_id: Option<i64>,
@@ -247,6 +250,9 @@ pub const MAX_QUERY_TERMS: usize = 64;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SearchFilters {
+    /// Restrict candidates before counting and paging to WAV and BWF names.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wav_only: bool,
     #[serde(default)]
     pub visibility: FileVisibility,
     pub sample_rate: Option<u32>,

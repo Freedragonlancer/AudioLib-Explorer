@@ -1,0 +1,6 @@
+interface:
+  display_name: "AudioLib Explorer"
+  short_description: "搜索真实音效库、试听并将原始 WAV 或精确片段交付到项目目录"
+  default_prompt: "使用 $audiolib-explorer 找出适合冰魔法释放的 WAV，按声音层分组列出候选。"
+policy:
+  allow_implicit_invocation: true
