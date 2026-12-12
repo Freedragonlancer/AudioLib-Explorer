@@ -240,24 +240,30 @@ impl Column {
         })
     }
 
-    /// Cover both slopes at each sample centre. Four subcolumns with analytic
-    /// vertical coverage keep steep edges connected without averaging peaks away.
-    fn spans(self, left: Self, right: Self) -> [(f32, f32); 4] {
-        let half = |other: Self, offset: f32| {
-            let dh = other.high - self.high;
-            let dl = other.low - self.low;
-            (
-                self.high + dh * offset + dh.min(0.0) * 0.25,
-                self.low + dl * offset + dl.max(0.0) * 0.25,
-            )
+    /// Each column owns its own extrema. Joining adjacent *envelopes*
+    /// would paint a halo halfway up either side of an isolated transient.
+    /// Connect only actual sample points at sample-level zoom.
+    fn bounds(self, left: Self, right: Self, samples: bool) -> (f32, f32) {
+        if !samples || self.high != self.low {
+            return (self.high, self.low);
+        }
+        let midpoint = |p: Self| {
+            if p.high == p.low {
+                (self.high + p.high) * 0.5
+            } else {
+                self.high
+            }
         };
-        [
-            half(left, 0.25),
-            half(left, 0.0),
-            half(right, 0.0),
-            half(right, 0.25),
-        ]
+        let a = midpoint(left);
+        let b = midpoint(right);
+        (self.high.min(a).min(b), self.low.max(a).max(b))
     }
+}
+
+/// Tighten the edge ramp to a fraction of one physical pixel. A sample
+/// exactly between two rows still has visible coverage on both.
+fn edge_coverage(distance: f32) -> f32 {
+    ((0.75 - distance) / 0.35).clamp(0.0, 1.0)
 }
 
 /// Rasterize the spectral/normal image and optional Studio coverage in one pass.
@@ -337,49 +343,35 @@ pub(crate) fn render_waveform_layers(
             if let Some(mask) = &mut mask {
                 mask[mid].a = 45;
             }
-            if column.strength < 0.00001 {
+            let left = columns[x.saturating_sub(1)];
+            let right = columns[(x + 1).min(columns.len() - 1)];
+            let samples = data.samples_per_pixel == 1;
+            let (high, low) = column.bounds(left, right, samples);
+            if column.strength < 0.00001 && (!samples || high == low) {
                 continue;
             }
-            let neighbor = |i: usize| {
-                columns
-                    .get(i)
-                    .copied()
-                    .filter(|p| p.strength >= 0.00001)
-                    .unwrap_or(column)
-            };
-            let left = neighbor(x.wrapping_sub(1));
-            let right = neighbor(x + 1);
-            let color = if view.spectral {
+            // Keep the original spectral colour at the outline. Only the
+            // darker RMS interior can mix hues with neighbouring columns.
+            let interior = if view.spectral && !samples {
                 column.color_between(left, right)
             } else {
                 column.color
             };
-            let spans = column.spans(left, right);
-            let first = spans.iter().fold(column.high, |a, s| a.min(s.0)).floor() as u32;
-            let last = spans.iter().fold(column.low, |a, s| a.max(s.1)).ceil() as u32;
-            let inner_high = spans.iter().fold(column.high, |a, s| a.max(s.0));
-            let inner_low = spans.iter().fold(column.low, |a, s| a.min(s.1));
+            let first = high.floor() as u32;
+            let last = low.ceil() as u32;
             for y in first.max(top)..=last.min(bottom) {
                 let index = y as usize * width as usize + x;
                 let pos = y as f32;
-                let alpha = if pos >= inner_high && pos <= inner_low {
-                    1.0
-                } else {
-                    spans
-                        .iter()
-                        .map(|&(a, b)| (1.0 - (a - pos).max(pos - b)).clamp(0.0, 1.0))
-                        .sum::<f32>()
-                        * 0.25
-                };
-                if alpha <= 0.0 {
+                let alpha = edge_coverage((high - pos).max(pos - low));
+                if alpha < 1.0 / 128.0 {
                     continue;
                 }
                 let core = (column.rms - (pos - center).abs()).clamp(0.0, 1.0);
-                let shade = 1.0 - 0.22 * core;
                 let base = if index == mid { line } else { background };
                 let mix = |i: usize| {
-                    (f32::from(color[i]) * shade * alpha + f32::from(base[i]) * (1.0 - alpha))
-                        .round() as u8
+                    let edge = f32::from(column.color[i]);
+                    let ink = edge + core * (0.78 * f32::from(interior[i]) - edge);
+                    (ink * alpha + f32::from(base[i]) * (1.0 - alpha)).round() as u8
                 };
                 rgba[index] = slint::Rgba8Pixel::new(mix(0), mix(1), mix(2), 255);
                 if let Some(mask) = &mut mask {
@@ -725,10 +717,25 @@ mod tests {
         let (pixels, mask) = render_waveform_layers(&data, 960, 140, WaveView::default(), true);
         let mask = mask.unwrap();
         let coverage = |x: usize, y: usize| mask.as_slice()[y * 960 + x].a;
-        assert!(coverage(250, 8) > 0, "transient lost");
+        assert_eq!(coverage(250, 8), 255, "transient tip must stay sharp");
+        for x in [249, 251] {
+            assert_eq!(coverage(x, 40), 0, "a steep peak bled into its neighbour");
+            assert_eq!(coverage(x, 100), 0, "negative peak bled into its neighbour");
+        }
         assert_eq!(coverage(10, 68), 0);
         assert_eq!(coverage(200, 70), 255);
-        assert!((0..65).any(|y| (1..255).contains(&coverage(112, y))));
+        let mut fractional = false;
+        for x in 0..960 {
+            for rows in [0..70, 71..140] {
+                let partial = rows.filter(|&y| (1..255).contains(&coverage(x, y))).count();
+                assert!(partial <= 1, "soft fringe in column {x}");
+                fractional |= partial == 1;
+            }
+        }
+        assert!(
+            fractional,
+            "subpixel edges should not be rounded off entirely"
+        );
         let noise = pixels.as_slice()[70 * 960 + 440];
         assert_eq!((noise.r, noise.g, noise.b), (11, 11, 11));
         if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
@@ -740,6 +747,31 @@ mod tests {
                 image::ColorType::Rgba8,
             )
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn waveform_sample_trace_is_connected_at_a_zero_crossing() {
+        let data = WaveformData {
+            sample_rate: 48_000,
+            channels: 1,
+            frames: 3,
+            samples_per_pixel: 1,
+            peaks: vec![
+                [0.9, 0.0, -0.9]
+                    .into_iter()
+                    .map(|value| audiolib_audio::WaveformPeak {
+                        min: value,
+                        max: value,
+                        ..Default::default()
+                    })
+                    .collect(),
+            ],
+        };
+        let (_, mask) = render_waveform_layers(&data, 3, 100, WaveView::default(), true);
+        let mask = mask.unwrap();
+        for row in mask.as_slice().chunks_exact(3).take(90).skip(11) {
+            assert!(row.iter().any(|pixel| pixel.a >= 128), "disconnected trace");
         }
     }
 
