@@ -85,6 +85,171 @@ fn fixture(root: &Path) -> PathBuf {
     sounds
 }
 #[test]
+fn waveform_preserves_source_ranges_rms_colors_and_staleness() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sounds = fixture(root);
+    let hits = call(root, &["agent", "search", "metal"], None, 0);
+    let asset = hits["data"]["results"][0]["asset_ref"].as_str().unwrap();
+    let args = ["agent", "waveform", "--ref", asset];
+    let full = call(
+        root,
+        &args,
+        Some(json!({"buckets":64,"start_frame":100,"end_frame":293})),
+        0,
+    );
+    let data = &full["data"];
+    assert_eq!(data["origin"], "audiolib_local");
+    assert_eq!(data["total_frames"], 8000);
+    assert_eq!(data["bucket_frames"], 4);
+    assert_eq!(data["bucket_count"], 49);
+    assert_eq!(data["summary"][0]["peak_range"], json!([292, 293]));
+    let expected = 10.
+        * ((111..304)
+            .map(|v| (f64::from(v) / 32768.).powi(2))
+            .sum::<f64>()
+            / 193.)
+            .log10();
+    assert!((data["summary"][1]["rms_dbfs"].as_f64().unwrap() - expected).abs() < 0.0001);
+    assert_eq!(data["peaks"][1][0][0], -114. / 32768.);
+    assert_eq!(data["peaks"][0][0][1], 114. / 32768.);
+    assert_eq!(data["peaks"][0][0][5].as_array().unwrap().len(), 3);
+    let summary = call(
+        root,
+        &args,
+        Some(
+            json!({"summary_only":true,"start_seconds":0.0125,"end_seconds":0.036625,"colors":false,"buckets":64}),
+        ),
+        0,
+    );
+    assert!(summary["data"]["summary"][0]["peak_spectrum"].is_null());
+    assert_eq!(
+        data["summary"][0]["peak_spectrum"]["rgb"],
+        data["peaks"][0][48][5]
+    );
+    for key in [
+        "peak_range",
+        "peak_dbfs",
+        "rms_dbfs",
+        "crest_db",
+        "nonzero_rms_p95_p10_db",
+    ] {
+        assert_eq!(summary["data"]["summary"][0][key], data["summary"][0][key]);
+    }
+    assert!(summary["data"]["peaks"].is_null());
+    for bad in [
+        json!({"buckets":0}),
+        json!({"buckets":2049}),
+        json!({"start_seconds":0}),
+        json!({"start_frame":0,"end_frame":10,"start_seconds":0,"end_seconds":0.1}),
+        json!({"start_frame":8,"end_frame":8}),
+        json!({"start_frame":0,"end_frame":8001}),
+    ] {
+        assert_eq!(
+            call(root, &args, Some(bad), 2)["error_code"],
+            "INVALID_INPUT"
+        );
+    }
+    fs::write(sounds.join("metal door 开.wav"), b"changed").unwrap();
+    assert_eq!(call(root, &args, None, 1)["error_code"], "STALE_ASSET");
+}
+
+#[test]
+fn waveform_silence_has_no_fictitious_peak_or_level() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sounds = fixture(root);
+    let path = sounds.join("silence.wav");
+    wav(&path, 0);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[44..].fill(0);
+    fs::write(&path, bytes).unwrap();
+    call(
+        root,
+        &["agent", "scan", "--path", sounds.to_str().unwrap()],
+        None,
+        0,
+    );
+    let hits = call(root, &["agent", "search", "silence"], None, 0);
+    let asset = hits["data"]["results"][0]["asset_ref"].as_str().unwrap();
+    let reply = call(
+        root,
+        &["agent", "waveform", "--ref", asset, "--summary-only"],
+        None,
+        0,
+    );
+    for channel in reply["data"]["summary"].as_array().unwrap() {
+        for key in [
+            "peak_range",
+            "peak_dbfs",
+            "rms_dbfs",
+            "crest_db",
+            "peak_spectrum",
+            "nonzero_rms_p95_p10_db",
+        ] {
+            assert!(channel.get(key).unwrap().is_null());
+        }
+    }
+}
+
+#[test]
+fn reapeaks_pairs_truncated_spectrum_and_invalid_maps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("test.reapeaks");
+    let args = ["agent", "reapeaks", "--path", "test.reapeaks"];
+    let mut data = b"RPKN".to_vec();
+    data.extend([2, 2]);
+    data.extend(48000_u32.to_le_bytes());
+    data.extend([0; 8]);
+    for v in [120_i32, 3, -115, 2] {
+        data.extend(v.to_le_bytes());
+    }
+    for v in [
+        16384_i16, -8192, 24576, -8192, 100, -200, 16000, -32768, 3, 1, -1, -2,
+    ] {
+        data.extend(v.to_le_bytes());
+    }
+    for hz in [440_u32, 880, 220, 400] {
+        data.extend((hz | (16383 << 15)).to_le_bytes());
+    }
+    fs::write(&file, &data).unwrap();
+    let reply = call(root, &args, None, 0);
+    let d = &reply["data"];
+    assert_eq!(d["origin"], "reapeaks");
+    assert_eq!(d["cache"]["source_verified"], false);
+    assert!(d["total_frames"].is_null() && d["summary"][0]["rms_dbfs"].is_null());
+    assert_eq!(d["peaks"][0][0][1], 0.5);
+    assert_eq!(d["peaks"][1][1][0], -1.);
+    assert!(d["peaks"][1][0][2].is_null());
+    assert_eq!(d["peaks"][1][0][3], 880.);
+    assert!(d["peaks"][0][2][3].is_null());
+    assert_eq!(d["summary"][1]["peak_range"], json!([120, 240]));
+    data[3] = b'L';
+    fs::write(&file, &data).unwrap();
+    let d = call(
+        root,
+        &args,
+        Some(json!({"colors":false,"start_frame":1,"end_frame":6})),
+        0,
+    );
+    assert_eq!(d["data"]["end_frame"], 120);
+    assert_eq!(d["data"]["peaks"][1][0][1], 1.);
+    assert!(d["data"]["peaks"][1][0][3].is_null());
+    let mut extended = data.clone();
+    extended[34..36].copy_from_slice(&25600_i16.to_le_bytes());
+    fs::write(&file, &extended).unwrap();
+    assert_eq!(call(root, &args, None, 0)["data"]["peaks"][0][0][1], 2.);
+    data.pop();
+    fs::write(&file, &data).unwrap();
+    assert_eq!(call(root, &args, None, 1)["error_code"], "INVALID_PEAKS");
+    data[22..26].copy_from_slice(&u32::MAX.to_le_bytes());
+    fs::write(&file, &data).unwrap();
+    assert_eq!(call(root, &args, None, 1)["error_code"], "INVALID_PEAKS");
+    assert_eq!(fs::read(&file).unwrap(), data);
+}
+
+#[test]
 fn discovery_validation_and_skill_are_library_independent() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -112,6 +277,9 @@ fn discovery_validation_and_skill_are_library_independent() {
     );
     let skill = root.join("skills/audiolib-explorer");
     assert!(skill.join("SKILL.md").is_file());
+    for guide in ["sound-design.md", "waveform.md"] {
+        assert!(skill.join("references").join(guide).is_file());
+    }
     assert!(!skill.join("local-cli.json").exists());
     let bound = call(
         root,
@@ -506,6 +674,21 @@ fn server_snapshot_is_scoped_and_original_download_never_uses_preview() {
                 "Content-Type: application/json".into(),
             );
         }
+        if req.contains("/waveform?") {
+            assert!(
+                req.to_ascii_lowercase()
+                    .contains("x-audiolib-library-id: owned-agent")
+            );
+            assert!(req.contains("buckets=64&colors=0&start_frame=20&end_frame=21"));
+            let peak = json!({"min":-0.25,"max":0.25,"rms":0.25,"color":null});
+            return (
+                json!({"sample_rate":8000,"channels":2,"start_frame":20,"end_frame":21,
+                "frames":1,"total_frames":8000,"samples_per_pixel":1,"peaks":[[peak],[peak]]})
+                .to_string()
+                .into_bytes(),
+                "Content-Type: application/json".into(),
+            );
+        }
         assert!(req.lines().next().unwrap().contains("/stream?download=1"));
         assert!(
             req.to_ascii_lowercase()
@@ -561,6 +744,28 @@ fn server_snapshot_is_scoped_and_original_download_never_uses_preview() {
         )["error_code"],
         "STALE_ASSET"
     );
+    let peaks = call(
+        root,
+        &[
+            "agent",
+            "waveform",
+            "--ref",
+            asset,
+            "--buckets",
+            "64",
+            "--colors",
+            "false",
+            "--start-frame",
+            "20",
+            "--end-frame",
+            "21",
+        ],
+        None,
+        0,
+    );
+    assert_eq!(peaks["data"]["origin"], "audiolib_server");
+    assert_eq!(peaks["data"]["summary"][0]["peak_range"], json!([20, 21]));
+    assert!(peaks["data"]["peaks"][0][0][3].is_null());
     let path = call(root, &["agent", "resolve", "--ref", asset], None, 0);
     assert_eq!(path["data"]["cached"], true);
     assert_eq!(

@@ -14,7 +14,7 @@ fn check(cancel: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-fn local(lib: &Library, file: &AudioFile) -> Result<PathBuf> {
+pub(super) fn local(lib: &Library, file: &AudioFile) -> Result<PathBuf> {
     let path = audiolib_core::validate_audio_path(
         Path::new(&file.file_path),
         &lib.cfg.allowed_scan_roots,
@@ -28,7 +28,7 @@ fn local(lib: &Library, file: &AudioFile) -> Result<PathBuf> {
                     .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
                     .is_some_and(|d| d.as_nanos() == stamp as u128)
             }),
-        "STALE_ASSET: source changed, rescan before export"
+        "STALE_ASSET: source changed, rescan before using this asset"
     );
     Ok(path)
 }

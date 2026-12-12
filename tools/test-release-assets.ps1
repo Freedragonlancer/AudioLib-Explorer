@@ -186,7 +186,8 @@ try {
     Copy-Item -LiteralPath $validator,(Join-Path $PSScriptRoot 'package-agent-skill.ps1') -Destination $tools
     $pack = Join-Path $tools 'package-agent-skill.ps1'
     $fixtureFiles = @('SKILL.md','agents/openai.yaml','references/asset-export.md',
-        'references/cli-api.md','references/desktop-control.md','references/semantic-search.md')
+        'references/cli-api.md','references/desktop-control.md','references/semantic-search.md',
+        'references/waveform.md','references/sound-design.md')
     foreach ($file in $fixtureFiles) { [IO.File]::WriteAllText((Join-Path $skill $file), "public $file") }
     [IO.File]::WriteAllText("$skill/local-cli.json", '{"cli_path":"private"}')
     $PSNativeCommandUseErrorActionPreference = $true
