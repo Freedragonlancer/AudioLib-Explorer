@@ -3,6 +3,7 @@
 使用 `AudioLibCli agent describe <operation>` 获取输入 schema 和示例。所有操作支持 `--input -` 接收一个 UTF-8 JSON 对象，最大 1 MiB。直接标志用连字符，JSON 用下划线。stdout 只有一份 JSON。检查进程状态及 success，失败时读 error_code、error、data.items。退出 2 表示输入错误，3 表示部分失败，1 表示其他失败。
 
 - `libraries` 枚举来源，`stats` 获取概况，`folders --parent <id>` 和 `albums` 浏览分类，`history --kind plays` 或 scans 读取历史。默认跟随当前库。
+- `waveform --ref <asset_ref>` 和 `reapeaks --path <file.reapeaks>` 的分桶、区间、摘要与版本兼容见 [Waveform 分析](waveform.md)。`INVALID_PEAKS` 表示缓存损坏或不受支持，`INVALID_WAVEFORM` 表示波形结构或覆盖异常，不能当成静音。
 - `info --ref <asset_ref>` 获取完整 Metadata。不要用服务器记录里的 file_path 当作本机路径。STALE_ASSET、SOURCE_CHANGED 或 STALE_SELECTION 需要重新查找或重新读取选区。
 - 仅按明确请求执行 `edit --input -`，例如 `{"refs":["<asset_ref>"],"favorite":true,"tags":"review","tag_mode":"append"}`。标签默认为追加，可显式 remove 或 replace。notes 与 color 会替换现值，先确认覆盖意图。
 - 仅按明确请求执行本地 `scan --path <dir>` 或服务器 `sync`，默认增量。不要擅自执行全量扫描、数据库维护、移除、迁移或应用设置修改。
