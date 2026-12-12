@@ -1,8 +1,10 @@
 # AudioLib Explorer 版本规范
 
-当前正式版为 **1.2.0**，于 2026-12-12 10:39:46 UTC（北京时间 18:39:46） 发布。正式 main/tag 为 `923296f740f40e07e7f87086ff0f9b6241df9a55`，注释标签对象为 `83198a2be2fe4ac9ed7b88fe069b6eb7398544fc`。相对 1.1.11 升 MINOR，新增 Agent CLI v1 和独立 Skill ZIP。HTTP API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9` 均保持不变。[正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.2.0) · [1.2.0 发布记录](Rust_Release_1.2.0.md)
+当前正式版为 **1.3.0**，于 2026-12-12 20:37:18 UTC（北京时间 2026-12-13 04:37:18）发布。正式 main/tag 为 `0b047f522b48be69be3d9a7dafe2fa6f7b504986`，注释标签对象为 `b0d2d10daaeeb6860c344a57a8aa5dd6ad69bbc2`。相对 1.2.0 升 MINOR，新增原生 ReaPeaks 和 Agent 波形操作。服务端默认在就绪前执行 schema 8→9 迁移。HTTP API v1、本地写 schema 8 和快照读取 `3..=9` 保持兼容。[1.3.0 正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.3.0) · [1.3.0 发布记录](Rust_Release_1.3.0.md)
 
-上一正式版为 **1.1.11**，于2026-12-11 17:52:25 UTC（北京时间 2026-12-12 01:52:25）发布。正式 main/tag 为 `727c2bbc73f3ec693a6b7c1099995c75ea5a930c`，注释标签对象为 `065c17ecc8c289630c9e416c6004e3fbfbf43d70`。从 1.1.10 升 PATCH，API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9`。 [正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.11) [1.1.11 发布记录](Rust_Release_1.1.11.md)
+上一正式版为 **1.2.0**，于 2026-12-12 10:39:46 UTC（北京时间 18:39:46） 发布。正式 main/tag 为 `923296f740f40e07e7f87086ff0f9b6241df9a55`，注释标签对象为 `83198a2be2fe4ac9ed7b88fe069b6eb7398544fc`。相对 1.1.11 升 MINOR，新增 Agent CLI v1 和独立 Skill ZIP。HTTP API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9` 均保持不变。[正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.2.0) · [1.2.0 发布记录](Rust_Release_1.2.0.md)
+
+历史正式版为 **1.1.11**，于2026-12-11 17:52:25 UTC（北京时间 2026-12-12 01:52:25）发布。正式 main/tag 为 `727c2bbc73f3ec693a6b7c1099995c75ea5a930c`，注释标签对象为 `065c17ecc8c289630c9e416c6004e3fbfbf43d70`。从 1.1.10 升 PATCH，API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9`。 [正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.11) [1.1.11 发布记录](Rust_Release_1.1.11.md)
 
 历史正式版为 **1.1.10**，于 2026-12-04 13:28:03 UTC（北京时间 21:28:03）发布。正式 main/tag 为 `78338647f49578bc4ebe36c4a588e7cfa1dbe81d`，注释标签对象为 `26f6d7c2bff4334fb601057ea7620a7f8a00638e`。从 1.1.9 升 PATCH，API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9`。 [正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.10) [1.1.10 发布记录](Rust_Release_1.1.10.md)
 
@@ -87,7 +89,7 @@ Search Metadata v2 的 0.9.0 发布记录见[0.9.0 迁移方案](Rust_Release_0.
 
 6. 发布产物附 SHA256：各平台打包器生成 `<archive>.sha256`，本机发布步骤把它连同包上传为 Release 资产，并写入发布说明正文。
    从 0.8.4 起，每个 Release 精确发布六个归档及各自的 `.sha256`，共十二个资产：Windows x64 客户端、Mac arm64 客户端、Mac arm64 服务端、Linux x64 服务端，以及 Docker linux/amd64、linux/arm64 离线镜像。文件名分别为 `AudioLibExplorer-<tag>-win-x64-portable.zip`、`AudioLibExplorer-<tag>-macos-arm64.zip`、`AudioLibServer-<tag>-macos-arm64.tar.gz`、`AudioLibServer-<tag>-linux-x64.tar.gz`、`AudioLibServer-<tag>-docker-linux-amd64.tar.gz`、`AudioLibServer-<tag>-docker-linux-arm64.tar.gz`。0.8.3 保留三个包、六个资产；0.8.2 及更早版本保持两个包、四个资产。Mac 客户端手动更新，Docker 导入镜像并重建容器；Windows 客户端及 Mac arm64、Linux x64 原生服务端保留程序内更新。从 0.8.5（首个纳入版本）起增加 Windows x64 服务端 `AudioLibServer-<tag>-win-x64.zip`，共七个归档、十四个资产（门槛常量见 `tools/verify-release-assets.ps1` 的 `$WindowsServerFirstVersion`）；0.8.4 及更早版本保持原资产集合，源码构建仍可用。详见 [Windows 服务端发布](Rust_Windows_Server_Release.md)。独立 Linux arm64 服务端包不发布。
-   从 1.2.0（含 beta 和 rc）起增加 `AudioLibExplorer-<tag>-cli-skill.zip` 及同名 `.sha256`，合计八个归档、十六个资产。在标签对应的提交执行 `./tools/package-agent-skill.ps1 -Tag <tag>`。只打包标签下六个公开文件，用户级绑定留在本机。
+   从 1.2.0（含 beta 和 rc）起增加 `AudioLibExplorer-<tag>-cli-skill.zip` 及同名 `.sha256`，合计八个归档、十六个资产。在标签对应的提交执行 `./tools/package-agent-skill.ps1 -Tag <tag>`。只打包标签中明确列出的公开文件。1.2.0 包含 6 个，1.3.0 增加波形和声音设计参考，共 8 个。用户级绑定留在本机。
 
 规则1到5由 `tools/check-release.ps1` 检查，失败时列出错误并以非零退出。`tools/test-check-release.ps1` 在隔离合成Git资料库验证服务端单独升版、历史基线、读取上限及版本行，不创建本仓库标签或运行应用。0.9.0相对v0.8.7已升MINOR，满足服务端可写目标8→9的升版要求；0.9.4 相对 v0.9.3 为 PATCH，写目标未变，但新增 af1 完整格式与旧客户端边界须单独说明。版本预检不替代 feature 兼容检查、源码、实际包和平台验收。
 

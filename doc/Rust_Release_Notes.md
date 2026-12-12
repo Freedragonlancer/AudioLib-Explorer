@@ -7,6 +7,8 @@
 - **Agent 与 Skill。** `agent waveform` 提供分段峰值、颜色和原件测量，`agent build-peaks` 支持生成共享缓存。独立 Skill 更新了分层选材、合成与质检流程。详见 [Agent CLI](Rust_Agent_API.md)。
 - **服务端升级。** 先备份资料库、升级客户端并预留维护时间。服务端在就绪前将受支持的旧库升级至 schema 8，再自动迁移到 9。需要延后第二步时，在启动前设置 `AUDIOLIB_DEFER_SCHEMA9=1`。管理员暂停、取消和回滚状态会保留。回退须使用配套回滚备份，详见[迁移说明](Rust_Schema9_Migration.md)。
 
+已于 2026-12-12 20:37:18 UTC（北京时间 2026-12-13 04:37:18）正式发布。[1.3.0 正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.3.0) · [独立 CLI Skill](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/download/v1.3.0/AudioLibExplorer-v1.3.0-cli-skill.zip) · [1.3.0 发布记录](Rust_Release_1.3.0.md)
+
 # 1.2.0 用 audio lib 搜索和交付 WAV
 
 程序 1.2.0 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
