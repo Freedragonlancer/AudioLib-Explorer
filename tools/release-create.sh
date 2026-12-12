@@ -6,6 +6,7 @@
 # only missing, verified assets. Stage pairs can add accepted packages as they
 # become available. Independent workers can stage disjoint pairs on one draft.
 # --publish-staged verifies the complete draft without uploading any assets.
+# Publishing the AMD64 Docker archive requires --amd64-cleanup-receipt <file>.
 # The tag's X.Y.Z must equal the Cargo.toml [workspace.package] version.
 #   tools/release-create.sh <tag> [--notes-file <file>] [--draft] [--dry-run] [--] [asset ...]
 #   tools/release-create.sh <tag> --resume-draft [--publish] [--dry-run] [--notes-file <file>] <all-assets...>
@@ -22,7 +23,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cargo_ver=$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f&&/^version *=/{gsub(/[" ]/,"");sub("version=","");print;exit}' "$root/Cargo.toml")
 [ "$core" = "$cargo_ver" ] || die "tag $tag does not match Cargo.toml workspace version $cargo_ver"
 notes=(--notes-file "$root/doc/Rust_Release_Notes.md"); dry=0; draft=0; resume=0; publish=0; stage_pairs=0; independent=0; publish_staged=0; draft_id=''; assets=()
-pair_status=0; accepted_sha256=''; upload_timings=0; intake_read_hash_ms=''
+pair_status=0; accepted_sha256=''; upload_timings=0; intake_read_hash_ms=''; amd64_cleanup_receipt=''
 while [ $# -gt 0 ]; do
   case $1 in
     --notes-file)
@@ -46,6 +47,10 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] && [[ $2 =~ ^(0|[1-9][0-9]{0,11})$ ]] || die 'Option --intake-read-hash-ms requires an integer number of milliseconds'
       [ -z "$intake_read_hash_ms" ] || die 'Option --intake-read-hash-ms may only be supplied once'
       intake_read_hash_ms=$2; shift 2 ;;
+    --amd64-cleanup-receipt)
+      [ $# -ge 2 ] && [ -n "$2" ] && [[ $2 != --* ]] || die 'Option --amd64-cleanup-receipt requires a receipt path'
+      [ -z "$amd64_cleanup_receipt" ] || die 'Option --amd64-cleanup-receipt may only be supplied once'
+      amd64_cleanup_receipt=$2; shift 2 ;;
     --draft-id)
       [ $# -ge 2 ] && [[ $2 =~ ^[1-9][0-9]*$ ]] || die 'Option --draft-id requires a positive numeric release ID'
       [ -z "$draft_id" ] || die 'Option --draft-id may only be supplied once'
@@ -77,6 +82,9 @@ if [ "$dry" = 1 ] || [ "$pair_status" = 1 ]; then upload_timings=0; fi
 pinned_pair_status=0
 if [ "$pair_status" = 1 ] && [ -n "$accepted_sha256" ]; then pinned_pair_status=1; fi
 upload_archive=''; post_attempts=0; post_failures=0; failed_post_asset=''
+post_archive_started_utc=null; post_archive_finished_utc=null; post_archive_exit_code=null
+post_checksum_started_utc=null; post_checksum_finished_utc=null; post_checksum_exit_code=null
+
 run_github() {
   # Bind repository discovery to the checkout whose tag we verify.
   if [ -n "$draft_id" ]; then (cd "$root" && "$@"); else "$@"; fi
@@ -87,6 +95,37 @@ if [ -n "$suffix" ] || [ "$draft" = 1 ]; then args+=(--latest=false); fi
 [ "$draft" = 1 ] && args+=(--draft)
 # Protect literal asset names beginning with '-' from the downstream CLI parser.
 if [ "${assets[*]+set}" = set ]; then args+=(--); fi
+verify_amd64_cleanup() {
+  local asset path name native_archive='' native_count=0 includes_amd64=0 commit
+  for asset in ${assets[@]+"${assets[@]}"}; do
+    path=${asset%%#*}
+    path=${path//\\//}
+    name=${path##*/}
+    case "$name" in
+      "AudioLibServer-$tag-docker-linux-amd64.tar.gz"|"AudioLibServer-$tag-docker-linux-amd64.tar.gz.sha256") includes_amd64=1 ;;
+      "AudioLibServer-$tag-linux-x64.tar.gz")
+        native_count=$((native_count+1)); native_archive=$path ;;
+    esac
+  done
+  [ "$includes_amd64" = 1 ] || return 0
+  [ -n "$amd64_cleanup_receipt" ] || die 'AMD64 Docker publication requires --amd64-cleanup-receipt'
+  [ "$native_count" = 1 ] || die 'AMD64 Docker publication requires exactly one accepted Linux x64 native archive'
+  local revision="refs/tags/$tag"
+  local native_input=(-NativeArchive "$native_archive")
+  if [ "$resume" = 1 ]; then
+    # Match the digest pinned by verify_local and fetch_snapshot, even if
+    # the handoff path is replaced after those reads.
+    find_local "AudioLibServer-$tag-linux-x64.tar.gz"
+    [ "$found_index" -ge 0 ] || die 'Missing verified AMD64 native archive'
+    native_input=(-NativeArchiveSha256 "${local_hashes[found_index]}")
+    revision=$tag_object
+  fi
+  commit=$(git -C "$root" rev-parse --verify "${revision}^{commit}") || die 'Cannot resolve the frozen release commit for AMD64 cleanup verification'
+  [[ $commit =~ ^[a-f0-9]{40}$ ]] || die 'Invalid release commit for AMD64 cleanup verification'
+  pwsh -NoLogo -NoProfile -File "$root/tools/verify-release-amd64-cleanup.ps1" -Receipt "$amd64_cleanup_receipt" \
+    -Tag "$tag" -Commit "$commit" "${native_input[@]}" || die 'AMD64 cache cleanup verification failed'
+}
+if [ "$resume" = 0 ] && [ "$draft" = 0 ]; then verify_amd64_cleanup; fi
 # A create preview is intentionally fully offline. Resume previews need the
 # existing draft's read-only identity to distinguish matching/missing assets.
 if [ "$dry" = 1 ] && [ "$resume" = 0 ]; then printf '%q ' gh release create "${args[@]}" ${assets[@]+"${assets[@]}"}; echo; exit 0; fi
@@ -102,6 +141,34 @@ time_upload_phase() {
   local TIMEFORMAT='%3R' LC_ALL=C
   { time "$@" 2>&3; } 3>&2 2>> "$resume_root/$phase"
 }
+
+upload_timestamp_json() {
+  local stamp
+  stamp=$(LC_ALL=C date -u '+%Y-%m-%dT%H:%M:%S.%NZ' 2>/dev/null) || stamp=''
+  # macOS date does not support the GNU nanosecond format.
+  if [[ ! $stamp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{9}Z$ ]]; then
+    stamp=$(LC_ALL=C date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null) || return
+    [[ $stamp =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+  fi
+  printf '"%s"' "$stamp"
+}
+
+time_asset_post() {
+  local phase=$1 status=0 stamp
+  shift
+  if [ "$upload_timings" = 1 ]; then
+    stamp=$(upload_timestamp_json) || stamp=null
+    printf -v "${phase}_started_utc" '%s' "$stamp"
+  fi
+  time_upload_phase "$phase" "$@" || status=$?
+  if [ "$upload_timings" = 1 ]; then
+    stamp=$(upload_timestamp_json) || stamp=null
+    printf -v "${phase}_finished_utc" '%s' "$stamp"
+    printf -v "${phase}_exit_code" '%s' "$status"
+  fi
+  return "$status"
+}
+
 phase_milliseconds() {
   local log="$resume_root/$1"
   if [ -s "$log" ]; then
@@ -120,9 +187,14 @@ report_upload_timing() {
   printf 'RELEASE_UPLOAD_TIMING {"schema_version":1,"tag":"%s","draft_id":"%s","archive":"%s",'\
 '"read_hash_ms":%s,"intake_read_hash_ms":%s,"local_read_hash_ms":%s,'\
 '"post_ms":%s,"post_archive_ms":%s,"post_checksum_ms":%s,"remote_verify_ms":%s,'\
+'"post_archive_started_utc":%s,"post_archive_finished_utc":%s,"post_archive_exit_code":%s,'\
+'"post_checksum_started_utc":%s,"post_checksum_finished_utc":%s,"post_checksum_exit_code":%s,'\
 '"post_attempts":%s,"post_failures":%s,"failed_post_asset":"%s","exit_code":%s}\n' \
     "$tag" "$draft_id" "$upload_archive" "$((intake_ms+local_ms))" "$intake_ms" "$local_ms" \
-    "$((archive_ms+checksum_ms))" "$archive_ms" "$checksum_ms" "$remote_ms" "$post_attempts" "$post_failures" "$failed_post_asset" "$status"
+    "$((archive_ms+checksum_ms))" "$archive_ms" "$checksum_ms" "$remote_ms" \
+    "$post_archive_started_utc" "$post_archive_finished_utc" "$post_archive_exit_code" \
+    "$post_checksum_started_utc" "$post_checksum_finished_utc" "$post_checksum_exit_code" \
+    "$post_attempts" "$post_failures" "$failed_post_asset" "$status"
 }
 cleanup() {
   local status=$?
@@ -334,6 +406,7 @@ if [ "$pair_status" = 1 ]; then
   exit 0
 fi
 [ "$publish_staged" = 0 ] || [ "$remote_local_count" = "$local_count" ] || die 'Staged publication requires the complete verified draft; stage missing assets first'
+if [ "$publish" = 1 ] || { [ "$publish_staged" = 1 ] && [ "$dry" = 1 ]; }; then verify_amd64_cleanup; fi
 publish_command=()
 if [ "$publish" = 1 ] || [ "$publish_staged" = 1 ]; then
   if [ -n "$suffix" ]; then latest=false; else latest=true; fi
@@ -356,7 +429,7 @@ for index in "${upload_order[@]}"; do
     post_phase=post_archive
     [[ ${local_names[index]} != *.sha256 ]] || post_phase=post_checksum
     post_attempts=$((post_attempts+1))
-    time_upload_phase "$post_phase" run_github "${upload_command[@]}" || {
+    time_asset_post "$post_phase" run_github "${upload_command[@]}" || {
       upload_status=$?
       post_failures=$((post_failures+1))
       failed_post_asset=${local_names[index]}
@@ -387,6 +460,7 @@ if [ "$dry" = 1 ]; then
   exit 0
 fi
 for ((index=0; index<local_count; index++)); do verify_local "$index"; done
+if [ "$publish" = 1 ] || [ "$publish_staged" = 1 ]; then verify_amd64_cleanup; fi
 verify_notes
 fetch_snapshot
 [ "$remote_local_count" = "$local_count" ] || die 'Draft asset set remains incomplete after uploads'

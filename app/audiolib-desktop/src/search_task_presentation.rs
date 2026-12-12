@@ -296,6 +296,7 @@ mod tests {
             .raw_inputs
             .insert("query".into(), "unfinished draft".into());
         task.definition.filters = SearchFilters {
+            wav_only: false,
             visibility: FileVisibility::Missing,
             sample_rate: Some(96_000),
             bit_depth: Some(24),

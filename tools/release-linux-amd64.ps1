@@ -3,13 +3,14 @@
 #Requires -Version 7.3
 [CmdletBinding()]
 param(
-    [ValidateSet('Plan','Register','Run')][string]$Action = 'Plan',
+    [ValidateSet('Plan','Probe','Register','Run')][string]$Action = 'Plan',
     [ValidatePattern('^v\d+\.\d+\.\d+(?:-(?:beta|rc)\.(?:0|[1-9]\d*))?$')][string]$Tag,
     [Parameter(Mandatory)][string]$CacheRoot,
     [Parameter(Mandatory)][string]$ExpectedHostName,
     [ValidateRange('Positive')][double]$BuildCacheLimitGiB = 8,
     [string]$BaselineReceipt,
-    [string]$ChecksFile
+    [string]$ChecksFile,
+    [switch]$DeferCleanup
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -21,7 +22,8 @@ if ((& uname -s) -cne 'Linux' -or (& uname -m) -cne 'x86_64') {
 if ([Environment]::MachineName -cne $ExpectedHostName) {
     throw 'Use the fixed Linux AMD64 host name registered for this cache.'
 }
-if (!$Tag -and $Action -ne 'Register') { throw 'Supply the release -Tag for Plan or Run.' }
+if (!$Tag -and $Action -ne 'Register') { throw 'Supply the release -Tag for Plan, Probe or Run.' }
+if ($DeferCleanup -and $Action -ne 'Run') { throw 'DeferCleanup applies only to Run.' }
 if (![double]::IsFinite($BuildCacheLimitGiB) -or $BuildCacheLimitGiB -gt 100000) {
     throw 'BuildCacheLimitGiB must be finite and no greater than 100000.'
 }
@@ -61,38 +63,55 @@ if ($LASTEXITCODE -ne 0 -or (Get-AudioLibCanonicalPath $checkout) -cne $root) {
     throw 'Use the fixed AudioLib release checkout as the source.'
 }
 $triple = 'x86_64-unknown-linux-gnu'
-if ($Action -ne 'Register') {
-    if ($env:CARGO_HOME -cne '/cache/audiolib-cargo') {
-        throw 'Linux AMD64 CARGO_HOME must be the persistent registry mount /cache/audiolib-cargo.'
-    }
-    Push-Location -LiteralPath $root
-    try {
-        Assert-AudioLibCargoCompilerPolicy
-        $rustcPaths = @(& rustup which rustc)
-        if ($LASTEXITCODE -ne 0 -or $rustcPaths.Count -ne 1 -or
-            ![IO.Path]::IsPathFullyQualified($rustcPaths[0]) -or !(Test-Path -LiteralPath $rustcPaths[0] -PathType Leaf)) {
-            throw 'Could not resolve the pinned Rust compiler with rustup in the release checkout.'
-        }
-        $rustcPath = $rustcPaths[0]
-        $compiler = & $rustcPath -vV
-        if ($LASTEXITCODE -ne 0 -or $compiler -cnotcontains "host: $triple") {
-            throw "Select the pinned native $triple Rust toolchain before using this lane."
-        }
-        $cargoVersion = @(& cargo --version)
-        if ($LASTEXITCODE -ne 0 -or $cargoVersion.Count -ne 1 -or $cargoVersion[0] -cnotmatch '^cargo \d+\.\d+\.\d+ ') {
-            throw 'Could not determine the pinned Cargo version.'
-        }
-    } finally { Pop-Location }
-}
-
+$savedRustupToolchain = $env:RUSTUP_TOOLCHAIN
+$savedCompilerCache = $env:CARGO_CACHE_RUSTC_INFO
 $stageLockPath = Join-Path $cache '.audiolib-linux-amd64-stage.lock'
 $lease = $null
 $owner = $null
 $savedTarget = $env:CARGO_TARGET_DIR
+$savedBuildDirectory = $env:CARGO_BUILD_BUILD_DIR
 $savedBuildTarget = $env:CARGO_BUILD_TARGET
 $savedBuildInputsKey = $env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256
 $savedCargoVerbose = $env:CARGO_TERM_VERBOSE
 try {
+    if ($Action -ne 'Register') {
+        if ($env:CARGO_HOME -cne '/cache/audiolib-cargo') {
+            throw 'Linux AMD64 CARGO_HOME must be the persistent registry mount /cache/audiolib-cargo.'
+        }
+        Push-Location -LiteralPath $root
+        try {
+            Assert-AudioLibCargoCompilerPolicy
+            $rustcPaths = @(& rustup which rustc)
+            if ($LASTEXITCODE -ne 0 -or $rustcPaths.Count -ne 1 -or
+                ![IO.Path]::IsPathFullyQualified($rustcPaths[0]) -or !(Test-Path -LiteralPath $rustcPaths[0] -PathType Leaf)) {
+                throw 'Could not resolve the pinned Rust compiler with rustup in the release checkout.'
+            }
+            $rustcPath = $rustcPaths[0]
+            $active = @(& rustup show active-toolchain)
+            if ($LASTEXITCODE -ne 0 -or $active.Count -ne 1 -or $active[0] -cnotmatch '^([A-Za-z0-9._-]+-x86_64-unknown-linux-gnu)(?:\s|$)') {
+                throw 'Could not determine the full AMD64 Rustup toolchain name in the release checkout.'
+            }
+            $toolchain = $Matches[1]
+            $explicitRustc = @(& rustup which --toolchain $toolchain rustc)
+            if ($LASTEXITCODE -ne 0 -or $explicitRustc.Count -ne 1 -or $explicitRustc[0] -cne $rustcPath) {
+                throw 'The fully qualified AMD64 Rustup toolchain does not resolve the verified rustc.'
+            }
+            if ($null -ne $env:CARGO_CACHE_RUSTC_INFO -and $env:CARGO_CACHE_RUSTC_INFO -cne '1') {
+                throw 'AMD64 requires the Cargo rustc information cache to be enabled.'
+            }
+            $env:RUSTUP_TOOLCHAIN = $toolchain
+            $env:CARGO_CACHE_RUSTC_INFO = '1'
+            $compiler = & $rustcPath -vV
+            if ($LASTEXITCODE -ne 0 -or $compiler -cnotcontains "host: $triple") {
+                throw "Select the pinned native $triple Rust toolchain before using this lane."
+            }
+            $cargoVersion = @(& cargo --version)
+            if ($LASTEXITCODE -ne 0 -or $cargoVersion.Count -ne 1 -or $cargoVersion[0] -cnotmatch '^cargo \d+\.\d+\.\d+ ') {
+                throw 'Could not determine the pinned Cargo version.'
+            }
+        } finally { Pop-Location }
+    }
+
     if ($Action -ne 'Plan') {
         # Different container work volumes can have the same checkout path but
         # different Git lock files. Hold this shared-volume lock through cleanup.
@@ -133,7 +152,9 @@ try {
         }
     }
 
+    # Cargo may otherwise place intermediates and .rustc_info.json outside the registered target.
     $env:CARGO_TARGET_DIR = $target
+    $env:CARGO_BUILD_BUILD_DIR = $target
     $env:CARGO_BUILD_TARGET = $triple
     if ($env:AUDIOLIB_RELEASE_BUILDER_IMAGE_ID -cnotmatch '^sha256:[a-f0-9]{64}$') {
         throw 'Launch the AMD64 build with run-release-container.ps1 and its pinned -ExpectedImageId.'
@@ -162,6 +183,7 @@ try {
     $differences = @(foreach ($name in $inputs.Keys) {
         if ((ConvertTo-Json -InputObject $inputs[$name] -Compress) -cne (ConvertTo-Json -InputObject $baseline.inputs[$name] -Compress)) { $name }
     })
+    # Schema 2 records the selected wrapper paths. An empty string means none.
     $compilerSelection = [ordered]@{rustc_path=$rustcPath; rustc_wrapper=''; rustc_workspace_wrapper=''}
     if ($baseline.schema_version -eq 2) {
         if ($baseline.compiler_selection -isnot [Collections.IDictionary]) {
@@ -180,11 +202,19 @@ try {
     }) -Compress -Depth 5))
     $env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputBytes)).ToLowerInvariant()
     $env:CARGO_TERM_VERBOSE = 'true'
-    if ($Action -eq 'Run') {
+    if ($Action -in @('Run','Probe')) {
         $commit = & git -C $root rev-parse HEAD
         if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[a-f0-9]{40}$') { throw 'Could not freeze the AMD64 release commit.' }
     }
     $runDirectory = ".rust-validation/release-pipeline/$Tag/linux-x64-server"
+    $runPath = Join-Path $root $runDirectory
+    if ($Action -eq 'Probe') {
+        . (Join-Path $PSScriptRoot 'release-linux-amd64-receipts.ps1')
+        . (Join-Path $PSScriptRoot 'release-linux-amd64-probe.ps1')
+        Invoke-AudioLibAmd64EmptyTargetProbe
+        exit 0
+    }
+
     $arguments = @{
         Action=$Action; Tag=$Tag; Root=$root
         PlanFile='tools/release-plans/server-unix.json'
@@ -194,33 +224,61 @@ try {
         PinnedRustc=$rustcPath
     }
     if ($ChecksFile) { $arguments.ChecksFile = $ChecksFile }
+    if ($Action -eq 'Plan') {
+        & (Join-Path $PSScriptRoot 'release-pipeline.ps1') @arguments
+        exit $LASTEXITCODE
+    }
+
+    . (Join-Path $PSScriptRoot 'release-linux-amd64-receipts.ps1')
+    $activityPath = Join-Path $cache '.audiolib-linux-amd64-cache-activity.json'
+    $cleanupPath = Join-Path $runPath 'amd64-cache-cleanup.json'
+    $statePath = Join-Path $runPath 'state.json'
+    $inputKey = $env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256
+    $activity = Read-AudioLibAmd64Receipt $activityPath 4096
+    $previousState = Read-AudioLibAmd64Receipt $statePath 4194304
+    $previousStages = if ($previousState -and $previousState.Contains('cache')) { $previousState.cache } elseif ($previousState) { $previousState.stages }
+    if ($DeferCleanup) {
+        $arguments.CleanBuildArtifacts = $false
+    } elseif ($previousStages -and $previousStages.Contains('build-cache-cleanup') -and
+        (!$activity -or $activity.status -cne 'clean' -or $activity.tag -cne $Tag -or
+            $activity.commit -cne $commit -or $activity.input_key -cne $inputKey)) {
+        # The persistent target may contain later work from another run. Do not
+        # accept an old successful cleanup from this tag's isolated pipeline state.
+        $arguments.CleanBuildArtifacts = $true
+    }
+    Assert-AudioLibUnlinkedPath $cleanupPath
+    if (Test-Path -LiteralPath $cleanupPath) { [IO.File]::Delete($cleanupPath) }
+    Write-AudioLibAmd64Receipt $activityPath @{status='pending';tag=$Tag;commit=$commit;input_key=$inputKey}
     & (Join-Path $PSScriptRoot 'release-pipeline.ps1') @arguments
     $pipelineExit = $LASTEXITCODE
-    if (!$pipelineExit -and $Action -eq 'Run') {
-        $runPath = Join-Path $root $runDirectory
-        $reportPath = Join-Path $runPath 'server-validation.json'
-        Assert-AudioLibUnlinkedPath $reportPath
-        $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json -AsHashtable
-        if ($report.success -ne $true -or $report.tag -cne $Tag -or $report.target -cne $triple -or
-            $report.commit -cne $commit -or $report.archive_sha256 -cnotmatch '^[a-f0-9A-F]{64}$') {
-            throw 'The successful AMD64 pipeline did not produce a matching native acceptance receipt.'
-        }
-        $receiptPath = Join-Path $runPath 'amd64-build-inputs.json'
-        Assert-AudioLibUnlinkedPath $receiptPath
-        $temporaryReceipt = $receiptPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-        $receipt = [ordered]@{
-            schema_version=2; status='passed'; tag=$Tag; commit=$report.commit
-            archive_sha256=$report.archive_sha256.ToLowerInvariant()
-            image_provenance='host-verified-for-this-build'; inputs=$inputs; compiler_selection=$compilerSelection
-        }
-        [IO.File]::WriteAllText($temporaryReceipt, (ConvertTo-Json -InputObject $receipt -Depth 5))
-        [IO.File]::Move($temporaryReceipt, $receiptPath, $true)
+    if ($pipelineExit) { exit $pipelineExit }
+
+    $handoff = Save-AudioLibAmd64NativeHandoff $root $runPath $Tag $commit $triple
+    if ($DeferCleanup) {
+        @{status='native-accepted'; cleanup_status='pending'; handoff="$runDirectory/native-handoff"} | ConvertTo-Json -Compress
+        exit 0
     }
-    exit $pipelineExit
+
+    $cleanup = Get-AudioLibAmd64CleanupProof $statePath $target $BuildCacheLimitGiB $commit
+    Write-AudioLibAmd64Receipt (Join-Path $runPath 'amd64-build-inputs.json') ([ordered]@{
+        schema_version=2; status='passed'; tag=$Tag; commit=$commit
+        archive_sha256=$handoff.archive_sha256
+        image_provenance='host-verified-for-this-build'; inputs=$inputs; compiler_selection=$compilerSelection
+    })
+    Write-AudioLibAmd64Receipt $activityPath @{status='clean';tag=$Tag;commit=$commit;input_key=$inputKey}
+    Write-AudioLibAmd64Receipt $cleanupPath ([ordered]@{
+        schema_version=1; status='passed'; tag=$Tag; commit=$commit; archive_sha256=$handoff.archive_sha256
+        cleanup_stage_status=$cleanup.stage_status; cache_budget_gib=$BuildCacheLimitGiB
+        cache_remaining_bytes=$cleanup.remaining_bytes; budget_met=$true
+    })
+    exit 0
 } finally {
     $env:CARGO_TARGET_DIR = $savedTarget
+    $env:CARGO_BUILD_BUILD_DIR = $savedBuildDirectory
     $env:CARGO_BUILD_TARGET = $savedBuildTarget
     $env:AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256 = $savedBuildInputsKey
     $env:CARGO_TERM_VERBOSE = $savedCargoVerbose
+    $env:RUSTUP_TOOLCHAIN = $savedRustupToolchain
+    $env:CARGO_CACHE_RUSTC_INFO = $savedCompilerCache
     if ($lease) { $lease.Dispose() }
 }

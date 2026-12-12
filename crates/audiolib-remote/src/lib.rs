@@ -43,6 +43,9 @@
 //!   removal, with per-profile tokens in [`RemoteSecrets`].
 mod abort;
 mod ai_relay;
+pub mod ai_transport;
+mod short_slice;
+pub use short_slice::short_pcm_slice;
 mod artwork;
 mod bandwidth;
 mod cache_cleanup;

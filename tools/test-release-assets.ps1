@@ -78,12 +78,25 @@ try {
         $metadata = Manifest $releaseTag @(AssetNames $packages)
         Accepted $releaseTag $metadata $packages
     }
-    foreach ($releaseTag in @('v0.8.5', 'v0.8.5-beta.1', 'v0.8.5-rc.0', 'v0.9.0', 'v1.0.0')) {
+    foreach ($releaseTag in @('v0.8.5', 'v0.8.5-beta.1', 'v0.8.5-rc.0', 'v0.9.0', 'v1.0.0', 'v1.1.11')) {
         $packages = @(Packages $releaseTag $true $true $true)
-        if ($packages.Count -ne 7) { throw 'Expected seven packages from 0.8.5.' }
+        if ($packages.Count -ne 7) { throw 'Expected seven packages from 0.8.5 to 1.1.x.' }
         $metadata = Manifest $releaseTag @(AssetNames $packages)
         Accepted $releaseTag $metadata $packages
     }
+    foreach ($releaseTag in 'v1.2.0-beta.1','v1.2.0-rc.0','v1.2.0','v1.10.0','v2.0.0') {
+        $base = @(Packages $releaseTag $true $true $true)
+        $skill = "AudioLibExplorer-$releaseTag-cli-skill.zip"
+        $packages = $base + $skill
+        $names = @(AssetNames $packages)
+        Accepted $releaseTag (Manifest $releaseTag $names) $packages
+        foreach ($entry in $skill,"$skill.sha256") {
+            $missing = Manifest $releaseTag @($names | Where-Object { $_ -cne $entry })
+            Rejected "missing $entry" { & $validator -Tag $releaseTag -ReleaseJsonPath $missing } 'Missing release assets'
+        }
+    }
+    $oldSkill = Manifest 'v1.1.11' @(AssetNames (@(Packages 'v1.1.11' $true $true $true) + 'AudioLibExplorer-v1.1.11-cli-skill.zip'))
+    Rejected '1.1.11 with CLI Skill' { & $validator -Tag 'v1.1.11' -ReleaseJsonPath $oldSkill } 'Unexpected release assets'
     $winExtra = Manifest 'v0.8.4' @(AssetNames @(Packages 'v0.8.4' $true $true $true))
     Rejected '0.8.4 with added Windows server package' { & $validator -Tag 'v0.8.4' -ReleaseJsonPath $winExtra } 'Unexpected release assets'
     $winMissing = Manifest 'v0.8.5' @(AssetNames @(Packages 'v0.8.5' $true $true))
@@ -164,7 +177,46 @@ try {
     Rejected 'missing checksum sidecar' { & $validator -Tag $tag -ReleaseJsonPath $metadata -AssetDirectory $downloads } 'Downloaded asset is missing'
     Move-Item -LiteralPath ($chosenChecksum + '.held') -Destination $chosenChecksum
 
-    Write-Host "Release asset regression passed: $script:assertionCount checks; historical four/six and 0.8.4 twelve and 0.8.5+ fourteen assets, tag/title/prerelease identity and SHA256 boundaries."
+    # Exercise the actual ZIP boundary in an isolated repository, including an
+    # accidentally tracked binding, a local edit, and an invalid tagged file.
+    $repo = Join-Path $testRoot 'repo'
+    $tools = Join-Path $repo 'tools'
+    $skill = Join-Path $repo '.agents/skills/audiolib-explorer'
+    $null = New-Item -ItemType Directory -Path $tools,"$skill/agents","$skill/references" -Force
+    Copy-Item -LiteralPath $validator,(Join-Path $PSScriptRoot 'package-agent-skill.ps1') -Destination $tools
+    $pack = Join-Path $tools 'package-agent-skill.ps1'
+    $fixtureFiles = @('SKILL.md','agents/openai.yaml','references/asset-export.md',
+        'references/cli-api.md','references/desktop-control.md','references/semantic-search.md')
+    foreach ($file in $fixtureFiles) { [IO.File]::WriteAllText((Join-Path $skill $file), "public $file") }
+    [IO.File]::WriteAllText("$skill/local-cli.json", '{"cli_path":"private"}')
+    $PSNativeCommandUseErrorActionPreference = $true
+    & git -C $repo init -q
+    & git -C $repo add -f .agents
+    & git -C $repo -c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgSign=false commit -qm 'Skill'
+    & git -C $repo -c tag.gpgSign=false tag v1.2.0
+    [IO.File]::WriteAllText("$skill/SKILL.md", 'private local edit')
+    $built = & $pack -Tag v1.2.0 | ConvertFrom-Json
+    $zip = [IO.Compression.ZipFile]::OpenRead($built.archive)
+    try {
+        $entries = @($zip.Entries | Where-Object Name)
+        if ($entries.Count -ne $fixtureFiles.Count) { throw 'Unexpected private or missing ZIP entries.' }
+        foreach ($file in $fixtureFiles) {
+            $reader = [IO.StreamReader]::new($zip.GetEntry("audiolib-explorer/$file").Open())
+            try { if ($reader.ReadToEnd() -cne "public $file") { throw 'Skill payload differs from its tag.' } }
+            finally { $reader.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+    $script:assertionCount++
+    $expected = (Get-FileHash $built.archive).Hash.ToLowerInvariant() + '  AudioLibExplorer-v1.2.0-cli-skill.zip'
+    if ((Get-Content -LiteralPath "$($built.archive).sha256" -Raw).Trim() -cne $expected) { throw 'Wrong CLI Skill checksum.' }
+    $script:assertionCount++
+    [IO.File]::WriteAllText("$skill/SKILL.md", 'private path /home/example/library')
+    & git -C $repo -c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgSign=false commit -qam 'Machine path'
+    & git -C $repo -c tag.gpgSign=false tag v1.2.1
+    Rejected 'wrong tag checkout' { & $pack -Tag v1.2.0 } 'Switch to the release commit'
+    Rejected 'private path inside tracked content' { & $pack -Tag v1.2.1 } 'machine-specific path'
+
+    Write-Host "Release asset regression passed: $script:assertionCount checks; historical four/six and 0.8.4 twelve and 0.8.5 fourteen and 1.2.0+ sixteen assets, tag/title/prerelease identity and SHA256 boundaries."
 } finally {
     $resolvedRoot = [IO.Path]::GetFullPath($testRoot)
     if (!$resolvedRoot.StartsWith($tempParent + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or

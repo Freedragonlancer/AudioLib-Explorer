@@ -11,7 +11,7 @@ use std::sync::{
 #[cfg(windows)]
 use std::time::Duration;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const MAX_MESSAGE: usize = 65_536;
 type Handler = Arc<dyn Fn(Value) -> Value + Send + Sync>;
 
@@ -54,11 +54,59 @@ pub fn pipe_name() -> String {
     scoped_pipe_name(&root)
 }
 
+mod asset;
+pub use asset::{asset_id, asset_ref, source_key};
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{request, start_server};
+#[cfg(target_os = "macos")]
+/// macOS has no unscoped legacy listener.
+pub fn legacy_status() -> Result<Value> {
+    Err(Error::NotFound("No legacy listener".into()))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(any(windows, target_os = "macos"))]
+async fn read_message<T: tokio::io::AsyncRead + Unpin>(stream: &mut T) -> Result<Value> {
+    let length = stream.read_u32_le().await? as usize;
+    if length == 0 || length > MAX_MESSAGE {
+        return Err(Error::Validation("IPC message is too large".into()));
+    }
+    let mut bytes = vec![0; length];
+    stream.read_exact(&mut bytes).await?;
+    serde_json::from_slice(&bytes).map_err(|error| Error::Validation(format!("IPC JSON: {error}")))
+}
+#[cfg(any(windows, target_os = "macos"))]
+async fn write_message<T: tokio::io::AsyncWrite + Unpin>(
+    stream: &mut T,
+    value: &Value,
+) -> Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(|error| Error::Validation(error.to_string()))?;
+    if bytes.len() > MAX_MESSAGE {
+        return Err(Error::Validation("IPC response is too large".into()));
+    }
+    stream.write_u32_le(bytes.len() as u32).await?;
+    stream.write_all(&bytes).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn spawn_handler(
+    handler: Handler,
+    request: Value,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> tokio::task::JoinHandle<(Value, tokio::sync::OwnedSemaphorePermit)> {
+    tokio::task::spawn_blocking(move || (handler(request), permit))
+}
+
 #[cfg(windows)]
 mod platform {
     use super::*;
     use std::ffi::c_void;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
     use tokio::sync::Semaphore;
 
@@ -281,31 +329,6 @@ mod platform {
         unsafe { options.create_with_security_attributes_raw(name, (&raw mut attributes).cast()) }
     }
 
-    async fn read_message<T: tokio::io::AsyncRead + Unpin>(stream: &mut T) -> Result<Value> {
-        let length = stream.read_u32_le().await? as usize;
-        if length == 0 || length > MAX_MESSAGE {
-            return Err(Error::Validation("IPC message is too large".into()));
-        }
-        let mut bytes = vec![0; length];
-        stream.read_exact(&mut bytes).await?;
-        serde_json::from_slice(&bytes)
-            .map_err(|error| Error::Validation(format!("IPC JSON: {error}")))
-    }
-    async fn write_message<T: tokio::io::AsyncWrite + Unpin>(
-        stream: &mut T,
-        value: &Value,
-    ) -> Result<()> {
-        let bytes =
-            serde_json::to_vec(value).map_err(|error| Error::Validation(error.to_string()))?;
-        if bytes.len() > MAX_MESSAGE {
-            return Err(Error::Validation("IPC response is too large".into()));
-        }
-        stream.write_u32_le(bytes.len() as u32).await?;
-        stream.write_all(&bytes).await?;
-        stream.flush().await?;
-        Ok(())
-    }
-
     pub fn start_server(handler: Handler) -> Result<ServerGuard> {
         let name = pipe_name();
         let security = OwnerSecurityDescriptor::current_user()?;
@@ -371,14 +394,6 @@ mod platform {
         Ok(ServerGuard { shutdown })
     }
 
-    fn spawn_handler(
-        handler: Handler,
-        request: Value,
-        permit: tokio::sync::OwnedSemaphorePermit,
-    ) -> tokio::task::JoinHandle<(Value, tokio::sync::OwnedSemaphorePermit)> {
-        tokio::task::spawn_blocking(move || (handler(request), permit))
-    }
-
     /// Read the status of an older, unscoped desktop before changing its preferences.
     pub fn legacy_status() -> Result<Value> {
         request_on(legacy_pipe_name(), serde_json::json!({"command": "status"}))
@@ -441,22 +456,22 @@ mod platform {
 #[cfg(windows)]
 pub use platform::{legacy_status, request, start_server};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 /// Windows legacy IPC is unavailable on other platforms.
 pub fn legacy_status() -> Result<Value> {
     request(Value::Null)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn start_server(_: Handler) -> Result<ServerGuard> {
     Err(Error::Validation("Windows named pipes are required".into()))
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn request(_: Value) -> Result<Value> {
     Err(Error::Validation("Windows named pipes are required".into()))
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
     #[test]

@@ -489,6 +489,23 @@ impl Controller {
         }
     }
 
+    /// Describe only a live version-bound range. The CLI rechecks it before publishing.
+    pub(super) fn agent_selection(&self, key: &str) -> Option<serde_json::Value> {
+        let selected = self.slice.lock().unwrap().selection.clone()?;
+        if !self.selection_current(&selected) || selected.source.check_local_version().is_err() {
+            return None;
+        }
+        let version = selected.source.remote_version.as_ref();
+        if selected.source.remote && version.is_none() {
+            return None;
+        }
+        Some(
+            serde_json::json!({"asset_ref":audiolib_ipc::asset_ref(key,&selected.source.file),
+            "range":selected.range,"revision":selected.revision,"generation":selected.generation,
+            "etag":version.map(|v|&v.etag),"length":version.map(|v|v.length)}),
+        )
+    }
+
     fn selection_current(&self, selection: &Selection) -> bool {
         self.available()
             && self.drag_request_current(

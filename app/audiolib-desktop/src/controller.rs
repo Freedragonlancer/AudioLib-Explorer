@@ -65,6 +65,8 @@ struct ScanTerminal {
     admitted: bool,
     result: audiolib_core::Result<audiolib_core::ScanProgress>,
 }
+#[path = "agent_control.rs"]
+mod agent_control;
 #[path = "ai_search.rs"]
 mod ai_search;
 mod appearance;
@@ -977,6 +979,7 @@ impl Drop for ActiveDialogGuard {
 
 pub struct Controller {
     ai: ai_search::Runtime,
+    agent_jobs: agent_control::Jobs,
     ui: slint::Weak<AppWindow>,
     sqlite: RwLock<Arc<SqliteProvider>>,
     library_generation: AtomicU64,
@@ -1328,6 +1331,7 @@ impl Controller {
         ui.set_asio_enabled(cfg!(all(windows, feature = "asio")));
         let controller = Arc::new(Self {
             ai: ai_search::Runtime::default(),
+            agent_jobs: agent_control::Jobs::default(),
             ui: ui.as_weak(),
             sqlite: RwLock::new(sqlite),
             library_generation: AtomicU64::new(0),
@@ -2623,6 +2627,14 @@ impl Controller {
     /// One library operation owns the interval after the Metadata FIFO has drained.
     /// UI edits and scanning are frozen until completion; failure preserves drafts/library.
     fn run_library_operation(self: &Arc<Self>, operation: LibraryOperation) {
+        self.run_with_receipt(operation, None);
+    }
+
+    fn run_with_receipt(
+        self: &Arc<Self>,
+        operation: LibraryOperation,
+        receipt: Option<agent_control::Receipt>,
+    ) {
         let source_handoff = self.source_changing.load(Ordering::Acquire)
             && matches!(
                 operation,
@@ -2977,11 +2989,16 @@ impl Controller {
                             )
                         }
                     }
-                    LibraryOperation::Batch(request) => json(serde_json::json!(
-                        c.metadata_provider()?
-                            .update_metadata_batch(request)
-                            .map_err(|e| e.to_string())?
-                    )),
+                    LibraryOperation::Batch(request) => {
+                        if let Some(receipt) = &receipt {
+                            receipt.validate(&provider, request)?;
+                        }
+                        json(serde_json::json!(
+                            c.metadata_provider()?
+                                .update_metadata_batch(request)
+                                .map_err(|e| e.to_string())?
+                        ))
+                    }
                     LibraryOperation::DataSource(target) => {
                         c.switch_data_source_with_progress(target, &mut progress)?
                     }
@@ -3086,6 +3103,9 @@ impl Controller {
                 }
                 Ok(report)
             })();
+            if let Some(receipt) = receipt {
+                receipt.finish(&result);
+            }
             progress.stage(
                 "refreshing_view",
                 "正在刷新音效库视图…",
@@ -8626,6 +8646,12 @@ impl Controller {
 
     /// Process the bounded local playback control protocol; never transports PCM.
     pub fn ipc(self: &Arc<Self>, value: serde_json::Value) -> serde_json::Value {
+        if value["command"] == "agent" {
+            return match self.agent_request(value) {
+                Ok(data) => audiolib_core::success(data),
+                Err(message) => audiolib_core::failure(&message),
+            };
+        }
         if (self.library_busy.load(Ordering::Acquire)
             || self.search_v2_busy.load(Ordering::Acquire)
             || self.search_v2_ux.lock().unwrap().declined)

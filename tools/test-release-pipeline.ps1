@@ -232,7 +232,7 @@ $selection | ConvertTo-Json -Compress | Set-Content -LiteralPath target/compiler
     try {
         $null=Invoke-Pipeline 'Run' 0 @('-PinnedRustc',$taskPinnedCompiler)
         $selection=Get-Content -LiteralPath (Join-Path $taskRoot 'target/compiler-selection.json') -Raw | ConvertFrom-Json
-        if($selection.rustc -cne $taskPinnedCompiler -or $selection.wrapper -cne '' -or $selection.workspace_wrapper -cne ''){
+        if($selection.rustc -cne $taskPinnedCompiler -or $null -ne $selection.wrapper -or $null -ne $selection.workspace_wrapper){
             throw 'The stage did not receive the pinned compiler and explicitly disabled wrappers.'
         }
         $null=Invoke-Pipeline 'Run' 0 @('-PinnedRustc',$taskPinnedCompiler)
@@ -251,7 +251,7 @@ $selection | ConvertTo-Json -Compress | Set-Content -LiteralPath target/compiler
             else {[Environment]::SetEnvironmentVariable($name,$taskSavedCompilerVariables[$name])}
         }
     }
-    Write-Host 'PASS: pinned compiler and explicitly empty wrappers reach stage children; changing the pin invalidates reuse.'
+    Write-Host 'PASS: pinned compiler and unset wrappers reach stage children; changing the pin invalidates reuse.'
     }
     New-Item -ItemType Directory -Path (Join-Path $taskRoot 'target') -Force | Out-Null
     $taskStub=@'
