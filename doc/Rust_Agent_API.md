@@ -33,7 +33,7 @@ macOS 使用实际安装的应用路径。
 "/Applications/AudioLib Explorer.app/Contents/MacOS/AudioLibCli" agent skill export --to "$HOME/.agents/skills" --bind-cli
 ```
 
-- **何时调用**　Codex 可根据 Skill 描述自动匹配。也可在提示中写「使用 $audiolib-explorer 为这个项目找 5 个冰裂 WAV，先列出候选」。若新安装的 Skill 未出现，可重启 Codex。
+- **何时调用**　使用触发词 `audio lib`，例如「audio lib 为这个项目找 5 个冰裂 WAV，先列出候选」。Codex 可根据 Skill 描述自动匹配，也可以用 `$audiolib-explorer` 显式调用。若新安装的 Skill 未出现，可重启 Codex。
 - **程序位置**　`--bind-cli` 在用户级 Skill 内额外写入 `local-cli.json`，只保存导出进程自身的绝对路径 `cli_path`。无需设置 PATH 或启动常驻服务。Skill 优先使用用户指定的 `AUDIOLIB_CLI`，其次读取用户级绑定，两者都没有才尝试 PATH 和可信的安装目录。移动软件后可用 `AUDIOLIB_CLI` 覆盖旧路径。同名 Skill 目录不会被覆盖。分发或提交仓库时不要带 `--bind-cli` 或分享本机路径文件。
 - **音库位置**　先运行 `agent capabilities` 核对版本，再用 `agent libraries` 枚举当前配置的音库，无需提供数据库文件位置。程序路径不会改变数据目录。使用单独的 beta 资料库时，应让 Codex 与 beta 启动器使用相同的 `AUDIOLIB_DATA_DIR`，以免误用另一套配置。
 

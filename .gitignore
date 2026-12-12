@@ -26,6 +26,9 @@
 /config/audiolib_config.yaml
 /nul
 
+# Local-only CLI location from an explicitly bound Agent Skill.
+**/audiolib-explorer/local-cli.json
+
 # Ignore legacy Python caches and local editor state.
 __pycache__/
 *.py[cod]

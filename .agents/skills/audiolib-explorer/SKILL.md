@@ -1,6 +1,6 @@
 ---
 name: audiolib-explorer
-description: 用 AudioLib Explorer（Audio-Lib、AudioLib）CLI 实际搜索本地或服务器音效库、筛选与试听素材、获取或批量复制 WAV、按时间或 Waveform 选区剪切导出、整理收藏和 Metadata。适用于中英文自然语言找音效、分层声音设计、为游戏或影视项目挑选和交付素材，以及控制正在运行的 AudioLib 桌面端。
+description: 用户提到“audio lib”（不区分大小写）时使用本技能。用 AudioLib Explorer（Audio-Lib、AudioLib）CLI 实际搜索本地或服务器音效库、筛选与试听素材、获取或批量复制 WAV、按时间或 Waveform 选区剪切导出、整理收藏和 Metadata。适用于中英文自然语言找音效、分层声音设计、为游戏或影视项目挑选和交付素材，以及控制正在运行的 AudioLib 桌面端。
 ---
 
 # AudioLib Explorer
