@@ -1,3 +1,11 @@
+# 1.2.0 用 audio lib 搜索和交付 WAV
+
+程序 1.2.0 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
+
+- **Agent CLI v1。** Agent 可查询能力、用关键词查找 WAV、读取 Metadata，并将整段声音或选定片段导出到指定目录。桌面端启动后还可以通过本机 IPC 定位和试听素材。
+- **自然语言搜索。** 可以直接描述需要的声音。语义检索使用已配置的 AI 服务，普通关键词搜索无需调用模型。
+- **跨项目 Skill。** 在 Codex 中用 `audio lib` 提出需求。通过 `agent skill export` 导出通用 Skill，安装时可用 `--bind-cli` 在本机单独保存 CLI 路径。详见 [Agent CLI 使用说明](Rust_Agent_API.md)。
+
 # 1.1.11 列表 Waveform 定位试听
 
 程序 1.1.11 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
