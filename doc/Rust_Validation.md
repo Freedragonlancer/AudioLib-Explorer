@@ -1,5 +1,11 @@
 # Rust 验证报告
 
+## 1.3.0 正式验收（2026-12-13）
+
+正式标签 `v1.3.0` 对应 `0b047f522b48be69be3d9a7dafe2fa6f7b504986`。Windows、macOS、Linux 原生包及两个 Docker 镜像均通过各自验收。额外在 Windows 正式服务端演练延后、启动升级、重启和回滚。macOS 和 Linux ARM64 上的启动迁移测试通过。Windows 与 macOS 候选 CLI 成功读取两份 REAPER 双声道缓存，原件哈希不变。
+
+复用下方相同程序逻辑的测试。GitHub 已核对 8 个归档和 8 份校验文件。安装、平台限制、重试和完整摘要见[1.3.0 发布记录](Rust_Release_1.3.0.md)。
+
 ## 详情 Waveform 边缘清晰度（2026-12-13）
 
 Windows x64、Rust 1.97.1 MSVC、ASIO。格式化、桌面严格 Clippy 通过。Waveform 过滤测试 112 项通过、19 项标记忽略，另有 2 项播放重绘测试通过。继续沿用下方未变更的 REAPER 缓存与数据库基线。
