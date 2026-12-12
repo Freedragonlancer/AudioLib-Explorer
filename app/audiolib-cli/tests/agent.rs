@@ -112,6 +112,45 @@ fn discovery_validation_and_skill_are_library_independent() {
     );
     let skill = root.join("skills/audiolib-explorer");
     assert!(skill.join("SKILL.md").is_file());
+    assert!(!skill.join("local-cli.json").exists());
+    let bound = call(
+        root,
+        &[
+            "agent",
+            "skill",
+            "export",
+            "--to",
+            "user skills",
+            "--bind-cli",
+        ],
+        None,
+        0,
+    );
+    let installed = root.join("user skills/audiolib-explorer");
+    assert_eq!(bound["data"]["bound"], true);
+    let binding: Value =
+        serde_json::from_slice(&fs::read(installed.join("local-cli.json")).unwrap()).unwrap();
+    assert_eq!(binding.as_object().unwrap().len(), 1);
+    let cli = Path::new(binding["cli_path"].as_str().unwrap());
+    assert!(cli.is_absolute());
+    assert_eq!(
+        cli.canonicalize().unwrap(),
+        Path::new(env!("CARGO_BIN_EXE_AudioLibCli"))
+            .canonicalize()
+            .unwrap()
+    );
+    let other = root.join("another project");
+    fs::create_dir(&other).unwrap();
+    let process = Command::new(cli)
+        .current_dir(&other)
+        .env("AUDIOLIB_DATA_DIR", root.join("profile"))
+        .env_remove("AUDIOLIB_CLI")
+        .args(["agent", "capabilities"])
+        .output()
+        .unwrap();
+    assert!(process.status.success());
+    let response: Value = serde_json::from_slice(&process.stdout).unwrap();
+    assert_eq!(response["api_version"], 1);
     fs::write(skill.join("SKILL.md"), "user-edited").unwrap();
     call(
         root,
@@ -277,6 +316,44 @@ fn export_preserves_source_and_samples_and_reports_independent_failures() {
             .unwrap()
             .all(|entry| entry.unwrap().path().is_file())
     );
+}
+
+#[test]
+fn long_original_names_keep_slice_and_collision_suffixes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sounds = fixture(root);
+    let name = format!("soundtrack {}.wav", "z".repeat(171));
+    wav(&sounds.join(&name), 18);
+    call(
+        root,
+        &["agent", "scan", "--path", sounds.to_str().unwrap()],
+        None,
+        0,
+    );
+    let found = call(root, &["agent", "search", "soundtrack"], None, 0);
+    let item = json!({"asset_ref":found["data"]["results"][0]["asset_ref"],"mode":"slice","start_frame":2,"end_frame":12});
+    let output = call(
+        root,
+        &["agent", "export"],
+        Some(json!({"destination":"Clips","items":[item,item]})),
+        0,
+    );
+    let rows = output["data"]["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (row, suffix) in rows.iter().zip(["_slice_001.wav", "_slice_001_001.wav"]) {
+        assert_eq!(row["frames"], 10);
+        let path = Path::new(row["path"].as_str().unwrap());
+        assert!(
+            path.is_file()
+                && path
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .ends_with(suffix)
+        );
+    }
 }
 
 struct Server {

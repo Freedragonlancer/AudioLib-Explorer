@@ -58,7 +58,9 @@ fn publish(stage: PathBuf, dir: &Path, name: &str) -> Result<PathBuf> {
         let path = dir.join(if number == 0 {
             name.to_owned()
         } else {
-            format!("{stem}_{number:03}.{ext}")
+            let suffix = format!("_{number:03}.{ext}");
+            let end = stem.floor_char_boundary(255usize.saturating_sub(suffix.len()));
+            format!("{}{suffix}", &stem[..end])
         });
         match temp.persist_noclobber(&path) {
             Ok(()) => return Ok(path),
@@ -151,6 +153,12 @@ fn export_one(
         .context("INVALID_INPUT: asset filename")?;
     let is_slice = item["mode"] == "slice";
     let default = if is_slice {
+        // Reserve room for the slice and collision suffixes under the shared
+        // filename limit and for multibyte names on byte-limited filesystems.
+        let stem: String = stem[..stem.floor_char_boundary(235)]
+            .chars()
+            .take(160)
+            .collect();
         format!("{stem}_slice_001.wav")
     } else {
         sanitized.clone()

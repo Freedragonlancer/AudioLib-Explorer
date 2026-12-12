@@ -113,7 +113,7 @@ fn execute(
 ) -> Result<Value> {
     match op {
         "describe" => return api::describe(input["operation"].as_str().unwrap()),
-        "skill" => return skill::export(input["destination"].as_str().unwrap()),
+        "skill" => return skill::export(string(input, "destination")?, input["bind_cli"] == true),
         "suggest" => {
             return Ok(json!(search::suggest(
                 &AppConfig::load_for_agent()?,

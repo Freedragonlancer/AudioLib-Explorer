@@ -17,10 +17,39 @@ AudioLibCli agent skill export --to .agents/skills
 
 最后一条在目标父目录创建独立的 `audiolib-explorer/`，含指令、Agent 配置与四份参考文档。已有同名目录会保留并返回失败。将它放在支持 `SKILL.md` 的 Agent 能发现的技能目录中。Skill 已内嵌于 CLI，不依赖源码、Python 或原有关键词 Skill。导出不会安装程序或复制个人配置。
 
+### 让 Codex 在其他项目里找到 AudioLib
+
+[Codex 的 Skill 发现规则](https://learn.chatgpt.com/docs/build-skills)支持项目目录和用户目录。仓库自带的 `.agents/skills/audiolib-explorer` 适合在本项目中使用。跨项目使用时，建议从可信的固定安装位置导出到用户目录，一次完成 Skill 安装和程序定位。
+
+Windows 在包含新版 `AudioLibCli.exe` 的目录中运行以下 PowerShell 命令。
+
+```powershell
+.\AudioLibCli.exe agent skill export --to "$HOME/.agents/skills" --bind-cli
+```
+
+macOS 使用实际安装的应用路径。
+
+```sh
+"/Applications/AudioLib Explorer.app/Contents/MacOS/AudioLibCli" agent skill export --to "$HOME/.agents/skills" --bind-cli
+```
+
+- **何时调用**　Codex 可根据 Skill 描述自动匹配。也可在提示中写「使用 $audiolib-explorer 为这个项目找 5 个冰裂 WAV，先列出候选」。若新安装的 Skill 未出现，可重启 Codex。
+- **程序位置**　`--bind-cli` 在用户级 Skill 内额外写入 `local-cli.json`，只保存导出进程自身的绝对路径 `cli_path`。无需设置 PATH 或启动常驻服务。Skill 优先使用用户指定的 `AUDIOLIB_CLI`，其次读取用户级绑定，两者都没有才尝试 PATH 和可信的安装目录。移动软件后可用 `AUDIOLIB_CLI` 覆盖旧路径。同名 Skill 目录不会被覆盖。分发或提交仓库时不要带 `--bind-cli` 或分享本机路径文件。
+- **音库位置**　先运行 `agent capabilities` 核对版本，再用 `agent libraries` 枚举当前配置的音库，无需提供数据库文件位置。程序路径不会改变数据目录。使用单独的 beta 资料库时，应让 Codex 与 beta 启动器使用相同的 `AUDIOLIB_DATA_DIR`，以免误用另一套配置。
+
+### 从当前库复制第一条匹配素材
+
 下面的 PowerShell 7 示例从当前库复制第一条匹配素材。命中为空时停止。搜索与导出之间沿用同一来源，使用返回的完整 `asset_ref`。
 
 ```powershell
-$cli = if ($env:AUDIOLIB_CLI) { $env:AUDIOLIB_CLI } else { 'AudioLibCli' }
+$binding = Join-Path $HOME '.agents/skills/audiolib-explorer/local-cli.json'
+$cli = if ($env:AUDIOLIB_CLI) {
+    $env:AUDIOLIB_CLI
+} elseif (Test-Path -LiteralPath $binding) {
+    (Get-Content -LiteralPath $binding -Raw | ConvertFrom-Json).cli_path
+} else {
+    'AudioLibCli'
+}
 $page = & $cli agent search --query "ice crack" --limit 5 | ConvertFrom-Json
 if (!$page.success) { throw $page.error }
 if (!$page.data.returned_count) { throw '没有匹配的 WAV 素材' }
@@ -115,5 +144,7 @@ Agent 命令不提供删除源文件、删除音库、还原、迁移、修改�
 | WAV 专项 10 组，默认相关度排序，每页 20 条 | 249.92 ms | 0.34 ms | 1.84 ms |
 
 WAV 专项使用 explosion、footstep metal、door outdoor、车辆、ambient、impact、swoosh、nature、wind crack、vehicle。合成库均为 WAV 文件名。混合格式的正确性另由测试覆盖。重复查询复用同一进程的排序及格式缓存。结果只计 DataProvider 查询，不含进程启动、模型生成、网络或导出。实际脚本应将多个关键词组放进同一次调用。
+
+集成审查另覆盖本机绑定及长文件名。以独立临时目录模拟用户级安装，从另一个工作目录用绑定的程序请求 capabilities，并核对无绑定导出中不含本机路径文件。使用超过默认文件名上限的素材验证两次剪切都保留扩展名、片段后缀和同名保护。
 
 沿用 [Rust 验证记录](Rust_Validation.md) 中未改动的设备后端、编解码器和发布流程基线。本次复用已有剪切和播放引擎，新增的资产取得、IPC 和剪切调用分别验证。没有调整底层驱动、安装包或库结构。

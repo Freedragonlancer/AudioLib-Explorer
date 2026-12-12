@@ -168,6 +168,7 @@ pub(super) fn describe(op: &str) -> Result<Value> {
         "skill" => {
             f["action"] = json!({"type":"string","enum":["export"]});
             f["destination"] = s;
+            f["bind_cli"] = b;
             required.extend(["action", "destination"]);
             example = json!({"action":"export","destination":".agents/skills"});
         }
