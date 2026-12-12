@@ -1,8 +1,10 @@
 # AudioLib Explorer 版本规范
 
-当前正式版为 **1.1.11**，于2026-12-11 17:52:25 UTC（北京时间 2026-12-12 01:52:25）发布。正式 main/tag 为 `727c2bbc73f3ec693a6b7c1099995c75ea5a930c`，注释标签对象为 `065c17ecc8c289630c9e416c6004e3fbfbf43d70`。从 1.1.10 升 PATCH，API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9`。 [正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.11) [1.1.11 发布记录](Rust_Release_1.1.11.md)
+当前正式版为 **1.2.0**，于 2026-12-12 10:39:46 UTC（北京时间 18:39:46） 发布。正式 main/tag 为 `923296f740f40e07e7f87086ff0f9b6241df9a55`，注释标签对象为 `83198a2be2fe4ac9ed7b88fe069b6eb7398544fc`。相对 1.1.11 升 MINOR，新增 Agent CLI v1 和独立 Skill ZIP。HTTP API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9` 均保持不变。[正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.2.0) · [1.2.0 发布记录](Rust_Release_1.2.0.md)
 
-上一正式版为 **1.1.10**，于 2026-12-04 13:28:03 UTC（北京时间 21:28:03）发布。正式 main/tag 为 `78338647f49578bc4ebe36c4a588e7cfa1dbe81d`，注释标签对象为 `26f6d7c2bff4334fb601057ea7620a7f8a00638e`。从 1.1.9 升 PATCH，API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9`。 [正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.10) [1.1.10 发布记录](Rust_Release_1.1.10.md)
+上一正式版为 **1.1.11**，于2026-12-11 17:52:25 UTC（北京时间 2026-12-12 01:52:25）发布。正式 main/tag 为 `727c2bbc73f3ec693a6b7c1099995c75ea5a930c`，注释标签对象为 `065c17ecc8c289630c9e416c6004e3fbfbf43d70`。从 1.1.10 升 PATCH，API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9`。 [正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.11) [1.1.11 发布记录](Rust_Release_1.1.11.md)
+
+历史正式版为 **1.1.10**，于 2026-12-04 13:28:03 UTC（北京时间 21:28:03）发布。正式 main/tag 为 `78338647f49578bc4ebe36c4a588e7cfa1dbe81d`，注释标签对象为 `26f6d7c2bff4334fb601057ea7620a7f8a00638e`。从 1.1.9 升 PATCH，API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9`。 [正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.10) [1.1.10 发布记录](Rust_Release_1.1.10.md)
 
 历史正式版为 **1.1.9**，于 2026-12-02 18:33:33 UTC（北京时间 2026-12-03 02:33:33）发布。正式 main/tag 为 `e4a7435800a12e37ef0543c6168f55e2e01d54ad`，注释标签对象为 `562a7c2ed407e7c79a27d43cff030c573667e221`。从 1.1.8 升 PATCH，沿用 API v1、本地写 schema 8、服务端写 schema 9 和快照读取 `3..=9`。 [正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.9) [1.1.9 发布记录](Rust_Release_1.1.9.md)
 

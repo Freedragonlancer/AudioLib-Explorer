@@ -6,6 +6,8 @@
 - **自然语言搜索。** 可以直接描述需要的声音。语义检索使用已配置的 AI 服务，普通关键词搜索无需调用模型。
 - **跨项目 Skill。** 可从 Release 单独下载 `AudioLibExplorer-v1.2.0-cli-skill.zip`，解压后将 `audiolib-explorer` 文件夹放入 Agent 的技能目录。在 Codex 中用 `audio lib` 提出需求。通过 `agent skill export` 导出通用 Skill，安装时可用 `--bind-cli` 在本机单独保存 CLI 路径。详见 [Agent CLI 使用说明](Rust_Agent_API.md)。
 
+已于 2026-12-12 10:39:46 UTC（北京时间 18:39:46） 正式发布。[1.2.0 正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.2.0) · [独立 CLI Skill](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/download/v1.2.0/AudioLibExplorer-v1.2.0-cli-skill.zip) · [1.2.0 发布记录](Rust_Release_1.2.0.md)
+
 # 1.1.11 列表 Waveform 定位试听
 
 程序 1.1.11 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
