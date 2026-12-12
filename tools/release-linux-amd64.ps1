@@ -183,6 +183,7 @@ try {
     $differences = @(foreach ($name in $inputs.Keys) {
         if ((ConvertTo-Json -InputObject $inputs[$name] -Compress) -cne (ConvertTo-Json -InputObject $baseline.inputs[$name] -Compress)) { $name }
     })
+    # Schema 2 records the selected wrapper paths. An empty string means none.
     $compilerSelection = [ordered]@{rustc_path=$rustcPath; rustc_wrapper=''; rustc_workspace_wrapper=''}
     if ($baseline.schema_version -eq 2) {
         if ($baseline.compiler_selection -isnot [Collections.IDictionary]) {

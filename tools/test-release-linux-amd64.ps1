@@ -286,7 +286,7 @@ $target = $args[[array]::IndexOf($args, '--target-dir')+1]
 $manifest = $args[[array]::IndexOf($args, '--manifest-path')+1]
 $root = Split-Path -Parent (Split-Path -Parent $target)
 if ($env:RUSTC -cne (Join-Path (Split-Path -Parent $root) 'synthetic-rustc.ps1') -or
-    $env:RUSTC_WRAPPER -cne '' -or $env:RUSTC_WORKSPACE_WRAPPER -cne '' -or
+    $null -ne $env:RUSTC_WRAPPER -or $null -ne $env:RUSTC_WORKSPACE_WRAPPER -or
     $env:RUSTUP_TOOLCHAIN -cne '1.97.1-x86_64-unknown-linux-gnu' -or $env:CARGO_CACHE_RUSTC_INFO -cne '1' -or
     $env:CARGO_BUILD_BUILD_DIR -cne $target -or $env:CARGO_TARGET_DIR -cne $target -or
     [IO.Path]::GetDirectoryName($target) -notmatch 'amd64-beta-probe-[a-f0-9]{32}$' -or
@@ -396,8 +396,8 @@ if ($env:CARGO_TARGET_DIR -cne $target -or $env:CARGO_BUILD_BUILD_DIR -cne $targ
     throw 'The synthetic stage was routed outside the registered target.'
 }
 $compiler = Join-Path (Split-Path -Parent $source) 'synthetic-rustc.ps1'
-if ($env:RUSTC -cne $compiler -or $env:RUSTC_WRAPPER -cne '' -or $env:RUSTC_WORKSPACE_WRAPPER -cne '') {
-    throw 'The synthetic stage did not inherit the approved compiler and empty wrapper selections.'
+if ($env:RUSTC -cne $compiler -or $null -ne $env:RUSTC_WRAPPER -or $null -ne $env:RUSTC_WORKSPACE_WRAPPER) {
+    throw 'The synthetic stage did not inherit the approved compiler with wrappers unset.'
 }
 $control = Join-Path $source '.rust-validation'
 $started = Join-Path $control "$Tag.started"

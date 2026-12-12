@@ -37,9 +37,10 @@ function Invoke-AudioLibAmd64EmptyTargetProbe {
         $start.UseShellExecute = $false
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
+        # Empty wrapper strings break Cargo's rustc fingerprint cache on Linux.
         $start.Environment['RUSTC'] = $rustcPath
-        $start.Environment['RUSTC_WRAPPER'] = ''
-        $start.Environment['RUSTC_WORKSPACE_WRAPPER'] = ''
+        [void]$start.Environment.Remove('RUSTC_WRAPPER')
+        [void]$start.Environment.Remove('RUSTC_WORKSPACE_WRAPPER')
         $start.Environment['CARGO_TARGET_DIR'] = $probeTarget
         $start.Environment['CARGO_BUILD_BUILD_DIR'] = $probeTarget
         $start.Environment['CARGO_ENCODED_RUSTFLAGS'] = $flags.rust_flags -join [char]31
