@@ -53,6 +53,7 @@ AudioLibCli agent search --query "ice crack" --query "ice break" --limit 5
 | Windows x64 桌面客户端 | `AudioLibExplorer-<tag>-win-x64-portable.zip` | 程序内提示 |
 | macOS arm64 桌面客户端 | `AudioLibExplorer-<tag>-macos-arm64.zip` | 手动 |
 | Agent Skill | `AudioLibExplorer-<tag>-cli-skill.zip` | [与客户端版本匹配](doc/Rust_Agent_API.md#从-release-安装-skill) |
+| Windows x64 CLAP 插件 | `AudioLibDSP-<tag>-win-x64-clap.zip` | [手动安装并重新扫描](doc/dsp/CLAP.md) |
 | macOS arm64 服务端 | `AudioLibServer-<tag>-macos-arm64.tar.gz` | 服务端管理页 |
 | Windows x64 服务端 | `AudioLibServer-<tag>-win-x64.zip` | 服务端管理页，程序目录须可写 |
 | Linux x64 服务端 | `AudioLibServer-<tag>-linux-x64.tar.gz` | 服务端管理页 |

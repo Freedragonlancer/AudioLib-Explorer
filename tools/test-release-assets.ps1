@@ -84,7 +84,7 @@ try {
         $metadata = Manifest $releaseTag @(AssetNames $packages)
         Accepted $releaseTag $metadata $packages
     }
-    foreach ($releaseTag in 'v1.2.0-beta.1','v1.2.0-rc.0','v1.2.0','v1.10.0','v2.0.0') {
+    foreach ($releaseTag in 'v1.2.0-beta.1','v1.2.0-rc.0','v1.2.0','v1.3.0','v1.3.99') {
         $base = @(Packages $releaseTag $true $true $true)
         $skill = "AudioLibExplorer-$releaseTag-cli-skill.zip"
         $packages = $base + $skill
@@ -95,6 +95,23 @@ try {
             Rejected "missing $entry" { & $validator -Tag $releaseTag -ReleaseJsonPath $missing } 'Missing release assets'
         }
     }
+    foreach ($releaseTag in 'v1.4.0-beta.1','v1.4.0-rc.0','v1.4.0','v1.10.0','v2.0.0') {
+        $clap = "AudioLibDSP-$releaseTag-win-x64-clap.zip"
+        $packages = @(Packages $releaseTag $true $true $true) + "AudioLibExplorer-$releaseTag-cli-skill.zip" + $clap
+        $names = @(AssetNames $packages)
+        $fixture = Join-Path $testRoot $releaseTag
+        Payloads $fixture $packages
+        $manifest = Manifest $releaseTag $names
+        Accepted $releaseTag $manifest $packages $fixture
+        foreach ($entry in $clap,"$clap.sha256") {
+            $missing = Manifest $releaseTag @($names | Where-Object { $_ -cne $entry })
+            Rejected "missing $entry" { & $validator -Tag $releaseTag -ReleaseJsonPath $missing } 'Missing release assets'
+        }
+        [IO.File]::AppendAllText((Join-Path $fixture $clap), 'changed')
+        Rejected "modified $clap" { & $validator -Tag $releaseTag -ReleaseJsonPath $manifest -AssetDirectory $fixture } 'Checksum mismatch'
+    }
+    $oldClap = Manifest 'v1.3.0' @(AssetNames (@(Packages 'v1.3.0' $true $true $true) + 'AudioLibExplorer-v1.3.0-cli-skill.zip' + 'AudioLibDSP-v1.3.0-win-x64-clap.zip'))
+    Rejected '1.3.0 with CLAP' { & $validator -Tag 'v1.3.0' -ReleaseJsonPath $oldClap } 'Unexpected release assets'
     $oldSkill = Manifest 'v1.1.11' @(AssetNames (@(Packages 'v1.1.11' $true $true $true) + 'AudioLibExplorer-v1.1.11-cli-skill.zip'))
     Rejected '1.1.11 with CLI Skill' { & $validator -Tag 'v1.1.11' -ReleaseJsonPath $oldSkill } 'Unexpected release assets'
     $winExtra = Manifest 'v0.8.4' @(AssetNames @(Packages 'v0.8.4' $true $true $true))
@@ -217,7 +234,7 @@ try {
     Rejected 'wrong tag checkout' { & $pack -Tag v1.2.0 } 'Switch to the release commit'
     Rejected 'private path inside tracked content' { & $pack -Tag v1.2.1 } 'machine-specific path'
 
-    Write-Host "Release asset regression passed: $script:assertionCount checks; historical four/six and 0.8.4 twelve and 0.8.5 fourteen and 1.2.0+ sixteen assets, tag/title/prerelease identity and SHA256 boundaries."
+    Write-Host "Release asset regression passed: $script:assertionCount checks; historical four/six and 0.8.4 twelve and 0.8.5 fourteen and 1.2–1.3 sixteen and 1.4+ eighteen assets, tag/title/prerelease identity and SHA256 boundaries."
 } finally {
     $resolvedRoot = [IO.Path]::GetFullPath($testRoot)
     if (!$resolvedRoot.StartsWith($tempParent + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or

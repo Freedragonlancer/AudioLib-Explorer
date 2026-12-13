@@ -52,6 +52,7 @@ Choose your platform on [GitHub Releases](https://github.com/Freedragonlancer/Au
 | --- | --- | --- |
 | Windows x64 desktop client | `AudioLibExplorer-<tag>-win-x64-portable.zip` | In-app prompt |
 | macOS arm64 desktop client | `AudioLibExplorer-<tag>-macos-arm64.zip` | Manual |
+| Windows x64 CLAP plug-in | `AudioLibDSP-<tag>-win-x64-clap.zip` | [Install and rescan](doc/dsp/CLAP.md) |
 | Agent Skill | `AudioLibExplorer-<tag>-cli-skill.zip` | [Match the client version](doc/Rust_Agent_API.md#从-release-安装-skill) |
 | macOS arm64 server | `AudioLibServer-<tag>-macos-arm64.tar.gz` | Server admin page |
 | Windows x64 server | `AudioLibServer-<tag>-win-x64.zip` | Server admin page with a writable program directory |
