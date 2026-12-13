@@ -1185,10 +1185,16 @@ impl Controller {
                 .workspace
                 .favorites
                 .iter()
-                .map(|saved| crate::SavedSearchTaskRow {
-                    id: saved.id.as_str().into(),
-                    name: saved.title.as_str().into(),
-                    summary: saved.definition.query.as_str().into(),
+                .map(|saved| {
+                    let display = presentation::saved_presentation(saved, chinese);
+                    crate::SavedSearchTaskRow {
+                        id: saved.id.as_str().into(),
+                        name: display.name.into(),
+                        query: saved.definition.query.as_str().into(),
+                        index_name: display.index_name.into(),
+                        library_index: display.library_index,
+                        summary: display.summary.into(),
+                    }
                 })
                 .collect::<Vec<_>>(),
         )));

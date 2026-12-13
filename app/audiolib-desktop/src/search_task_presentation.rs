@@ -1,6 +1,9 @@
 // app/audiolib-desktop/src/search_task_presentation.rs
 //! Owned tab labels derived from executable conditions, never unfinished editor drafts.
-use audiolib_core::{FileVisibility, SearchFilters, SortOrder, search_workspace::SearchTask};
+use audiolib_core::{
+    FileVisibility, SearchFilters, SortOrder,
+    search_workspace::{SavedSearchTask, SearchTask, SearchTaskDefinition},
+};
 
 pub(super) struct TaskPresentation {
     pub(super) name: String,
@@ -75,12 +78,29 @@ fn folder_label(path: &str) -> String {
 }
 
 pub(super) fn task_presentation(task: &SearchTask, chinese: bool) -> TaskPresentation {
+    presentation(&task.title, task.title_is_custom, &task.definition, chinese)
+}
+
+pub(super) fn saved_presentation(saved: &SavedSearchTask, chinese: bool) -> TaskPresentation {
+    presentation(
+        &saved.title,
+        saved.title_is_custom,
+        &saved.definition,
+        chinese,
+    )
+}
+
+fn presentation(
+    title: &str,
+    title_is_custom: bool,
+    definition: &SearchTaskDefinition,
+    chinese: bool,
+) -> TaskPresentation {
     let text = |cn, en| if chinese { cn } else { en };
-    let definition = &task.definition;
-    let name = if !task.title_is_custom && default_title(&task.title) {
+    let name = if !title_is_custom && default_title(title) {
         text("默认搜索", "default").to_owned()
     } else {
-        task.title.clone()
+        title.to_owned()
     };
     let album = super::album_bindings::album_label(definition, chinese);
     let library_index = album.is_some();

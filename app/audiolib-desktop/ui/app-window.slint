@@ -19,7 +19,7 @@ import {
     SettingsSectionHeader,
     SettingsTabButton,
 } from "settings-widgets.slint";
-import { SearchTaskTab } from "search-task-tabs.slint";
+import { SearchTaskTab, SearchSummary } from "search-task-tabs.slint";
 import { AiSearchPanel, AiSearchAction, AiQuickSearch, AiSuggestion } from "ai-search-panel.slint";
 import { AiSidebarToggle } from "ai-sidebar-toggle.slint";
 export { AiSuggestion }
@@ -58,7 +58,26 @@ export struct AlbumRow { id: string, name: string, count: string, cover: image }
 export { CrumbRow }
 export struct DisplayTagRow { tags: [string] }
 export struct SearchTaskRow { id: string, name: string, favorite: bool, modified: bool, active: bool, keywords: string, index-name: string, library-index: bool, summary: string, searched: bool }
-export struct SavedSearchTaskRow { id: string, name: string, summary: string }
+export struct SavedSearchTaskRow { id: string, name: string, query: string, index-name: string, library-index: bool, summary: string }
+
+component SavedSearchDetails inherits VerticalLayout {
+    in property <SavedSearchTaskRow> saved;
+    in property <bool> hovered;
+    in property <bool> chinese;
+    padding: 8px * Theme.ui-scale;
+    padding-right: 34px * Theme.ui-scale;
+    spacing: 3px * Theme.ui-scale;
+    Text { text: root.saved.name; color: Theme.text(1, root.hovered ? 4 : 0, Theme.ink); font-size: Theme.font(12); overflow: elide; }
+    if root.saved.query != "" || root.saved.index-name == "": Text {
+        text: root.saved.query != "" ? root.saved.query : (root.chinese ? "全部声音" : "All sounds");
+        color: Theme.text(1, 2, Theme.muted); font-size: Theme.font(10); overflow: elide;
+    }
+    if root.saved.index-name != "": Text {
+        text: (root.saved.library-index ? (root.chinese ? "音效库：" : "Library: ") : (root.chinese ? "目录：" : "Folder: ")) + root.saved.index-name;
+        color: root.saved.library-index ? Theme.text(1, 0, Theme.coral) : Theme.text(1, 8, Theme.apricot);
+        font-size: Theme.font(11); overflow: elide;
+    }
+}
 // One row of the unified window's source list: kind 0 = the local library (always row 0),
 // 1 = a saved server profile. status-kind: 0 unknown, 1 ok, 3 failed.
 export struct SourceRow { id: string, name: string, subtitle: string, kind: int, active: bool, status: string, status-kind: int }
@@ -3660,8 +3679,9 @@ main-scroll := ScrollView {
                     if root.library-sidebar-page == 1 && root.favorites-category == 1: ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
                         VerticalLayout { padding: 0px; spacing: 5px * Theme.ui-scale; alignment: start;
                             if root.saved-search-tasks.length == 0: Label { text-module: 1; height: max(70px * Theme.ui-scale, self.preferred-height); text: root.chinese ? "在任务标签上收藏搜索任务，即可在这里重新打开。" : "Save a search from its task tab to reopen it here."; wrap: word-wrap; }
-                            for saved in root.saved-search-tasks: Rectangle { height: 58px * Theme.ui-scale; border-radius: 5px * Theme.ui-scale; background: saved-hit.has-hover ? Theme.hover : Theme.raised;
+                            for saved in root.saved-search-tasks: Rectangle { height: max(58px * Theme.ui-scale, saved-details.preferred-height); border-radius: 5px * Theme.ui-scale; background: saved-hit.has-hover ? Theme.hover : Theme.raised;
                                 accessible-role: button; accessible-label: (root.chinese ? "打开搜索任务收藏：" : "Open saved search: ") + saved.name; accessible-enabled: !root.background-blocked && !root.search-workspace-read-only;
+                                accessible-description: saved.summary;
                                 accessible-action-default => { if !root.background-blocked && !root.search-workspace-read-only { root.saved-search-opened(saved.id); } }
                                 forward-focus: saved-focus; border-width: saved-focus.has-focus ? 1px : 0px; border-color: Theme.accent;
                                 saved-focus := FocusScope { enabled: !root.background-blocked && !root.search-workspace-read-only; focus-on-click: false; key-pressed(event) => {
@@ -3669,11 +3689,9 @@ main-scroll := ScrollView {
                                     if event.text == Key.F2 { root.begin-search-task-rename(saved.id, saved.name, true); return accept; }
                                     reject
                                 } }
-                                VerticalLayout { padding: 8px * Theme.ui-scale; padding-right: 34px * Theme.ui-scale; spacing: 3px * Theme.ui-scale;
-                                    Text { text: saved.name; color: Theme.text(1, saved-hit.has-hover ? 4 : 0, Theme.text(1, 0, Theme.ink)); font-size: Theme.font(12); overflow: elide; }
-                                    Text { text: saved.summary; color: Theme.text(1, 2, Theme.muted); font-size: Theme.font(10); overflow: elide; }
-                                }
+                                saved-details := SavedSearchDetails { saved: saved; hovered: saved-hit.has-hover; chinese: root.chinese; }
                                 saved-hit := TouchArea { width: parent.width - 32px * Theme.ui-scale; enabled: !root.background-blocked && !root.search-workspace-read-only; mouse-cursor: pointer; clicked => { root.saved-search-opened(saved.id); } }
+                                Tooltip { SearchSummary { summary: saved.summary; tip-width: min(560px * Theme.ui-scale, root.width - 40px * Theme.ui-scale); } }
                                 Action { text-module: 1; width: 28px * Theme.ui-scale; height: 28px * Theme.ui-scale; x: parent.width - self.width - 3px * Theme.ui-scale; y: 5px * Theme.ui-scale; subtle: true;
                                     label: "..."; action-label: (root.chinese ? "管理搜索任务收藏：" : "Manage saved search: ") + saved.name; enabled: !root.background-blocked && !root.search-workspace-read-only;
                                     clicked => {
@@ -4489,8 +4507,9 @@ main-scroll := ScrollView {
                     if root.library-sidebar-page == 1 && root.favorites-category == 1: ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
                         VerticalLayout { padding: 0px; spacing: 5px * Theme.ui-scale; alignment: start;
                             if root.saved-search-tasks.length == 0: Label { text-module: 1; height: max(70px * Theme.ui-scale, self.preferred-height); text: root.chinese ? "在任务标签上收藏搜索任务，即可在这里重新打开。" : "Save a search from its task tab to reopen it here."; wrap: word-wrap; }
-                            for saved in root.saved-search-tasks: Rectangle { height: 58px * Theme.ui-scale; border-radius: 5px * Theme.ui-scale; background: studio-saved-hit.has-hover ? Theme.hover : Theme.raised;
+                            for saved in root.saved-search-tasks: Rectangle { height: max(58px * Theme.ui-scale, studio-saved-details.preferred-height); border-radius: 5px * Theme.ui-scale; background: studio-saved-hit.has-hover ? Theme.hover : Theme.raised;
                                 accessible-role: button; accessible-label: (root.chinese ? "打开搜索任务收藏：" : "Open saved search: ") + saved.name; accessible-enabled: !root.background-blocked && !root.search-workspace-read-only;
+                                accessible-description: saved.summary;
                                 accessible-action-default => { if !root.background-blocked && !root.search-workspace-read-only { root.saved-search-opened(saved.id); } }
                                 forward-focus: studio-saved-focus; border-width: studio-saved-focus.has-focus ? 1px : 0px; border-color: Theme.accent;
                                 studio-saved-focus := FocusScope { enabled: !root.background-blocked && !root.search-workspace-read-only; focus-on-click: false; key-pressed(event) => {
@@ -4498,11 +4517,9 @@ main-scroll := ScrollView {
                                     if event.text == Key.F2 { root.begin-search-task-rename(saved.id, saved.name, true); return accept; }
                                     reject
                                 } }
-                                VerticalLayout { padding: 8px * Theme.ui-scale; padding-right: 34px * Theme.ui-scale; spacing: 3px * Theme.ui-scale;
-                                    Text { text: saved.name; color: Theme.text(1, studio-saved-hit.has-hover ? 4 : 0, Theme.text(1, 0, Theme.ink)); font-size: Theme.font(12); overflow: elide; }
-                                    Text { text: saved.summary; color: Theme.text(1, 2, Theme.muted); font-size: Theme.font(10); overflow: elide; }
-                                }
+                                studio-saved-details := SavedSearchDetails { saved: saved; hovered: studio-saved-hit.has-hover; chinese: root.chinese; }
                                 studio-saved-hit := TouchArea { width: parent.width - 32px * Theme.ui-scale; enabled: !root.background-blocked && !root.search-workspace-read-only; mouse-cursor: pointer; clicked => { root.saved-search-opened(saved.id); } }
+                                Tooltip { SearchSummary { summary: saved.summary; tip-width: min(560px * Theme.ui-scale, root.width - 40px * Theme.ui-scale); } }
                                 StudioAction { text-module: 1; width: 28px * Theme.ui-scale; height: 28px * Theme.ui-scale; x: parent.width - self.width - 3px * Theme.ui-scale; y: 5px * Theme.ui-scale; subtle: true;
                                     label: "..."; action-label: (root.chinese ? "管理搜索任务收藏：" : "Manage saved search: ") + saved.name; enabled: !root.background-blocked && !root.search-workspace-read-only;
                                     clicked => {
