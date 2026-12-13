@@ -4,6 +4,9 @@
 
 中文说明就是仓库首页：[README.md](README.md)。这个文件只保留原来的 `README.zh-CN.md` 路径，正文不再单独维护。
 
+<a name="ai-agent-与声音制作管线"></a>
+[AI Agent 与声音制作管线](README.md#ai-agent-与声音制作管线)
+
 <a name="功能"></a>
 [功能](README.md#功能)
 
