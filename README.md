@@ -1,43 +1,49 @@
 # AudioLib Explorer
 
-> **中文** · [English](README.en.md)
->
-> 仓库首页显示这份中文说明。同一份英文介绍在 [README.en.md](README.en.md)。GitHub 不会按访客的语言在这两页之间自动选择。
+<img src="resources/icons/AudioLibExplorer.png" align="right" width="96" height="96" alt="AudioLib Explorer 图标">
 
-<img src="resources/icons/AudioLibExplorer.png" width="128" height="128" alt="AudioLib Explorer 图标">
+**中文** · [English](README.en.md) · [下载最新版](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/latest) · [快速开始](#下载与快速开始) · [Agent CLI](#ai-agent-与声音制作管线)
 
-**AudioLib Explorer 帮助声音设计师建立自己的音效库。**
+**AudioLib Explorer 是一款开源音效库管理工具**，面向声音设计、游戏音频和影视拟音，可作为 Soundminer 的替代方案。你可以在 Windows 和 macOS 上搜索、试听和整理本地或服务器上的音效。
 
-这是面向声音设计、游戏音频和影视拟音（Foley）的开源免费软件，用来浏览、检索、试听和维护个人音效库的 Metadata，也可作为 Soundminer 的开源替代。桌面端使用 Rust 和 [Slint](https://slint.dev)。资料库索引使用 SQLite 与 FTS5。
+**AI Agent** 可通过 CLI 查询音效库、分析波形、获取 WAV 原件或按帧截取的片段。配合 [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) 等端到端音频模型，可搭建覆盖选材、剪辑、分层混音和质检的[工程化声音制作管线](#ai-agent-与声音制作管线)。
 
-可以在一台电脑上使用，也可以把桌面端连接到局域网或公网域名上的 `audiolib-server`。服务器模式下，客户端在本地快照上搜索。公网音频可以缓存并按需读取。桌面界面本身可以在运行时切换中文和英文；那个开关与上方的链接是两件事。
+**[v1.3.0 更新](doc/Rust_Release_1.3.0.md)** 彩色 Waveform 可直接读取 [REAPER 的 `.reapeaks` 缓存](doc/Rust_Spectral_Audition.md#reapeaks)。Agent 可比较分段峰值、测量原件响度和真峰值。服务端默认在启动时迁移资料库，升级前请先[备份并更新客户端](doc/Rust_Schema9_Migration.md)。
 
-自 v1.0.0 起，桌面端可以把一段自然语言声音描述转成英文关键词搜索，并保留当前资料库里实际命中的查询。限制见 [AI 智能搜索](#ai-智能搜索)。
+![中文桌面上的 AI 搜索标签、音效列表、Waveform 和内嵌封面](resources/screenshot-zh-CN.png)
 
-本页描述你正在阅读的分支里的源码。已发布的安装包保留各自标签的行为。最新的 GitHub Release 是 [v1.1.1](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.1)，发布于 2026-11-20 18:09:43 UTC。发布记录见 [AudioLib Explorer 1.1.1](doc/Rust_Release_1.1.1.md)。工作区 `Cargo.toml` 中的版本由桌面端、`AudioLibCli` 和 `audiolib-server` 共用。
+## AI Agent 与声音制作管线
 
-![中文桌面：AI 关键词标签、声音列表和内嵌封面](resources/screenshot-zh-CN.png)
+> audio lib，找 5 条冰面开裂的录音。比较起音，选出最干脆的一条，把第一声脆响和后面的碎冰声分别导出为 WAV，放进项目的 `Audio/Ice` 目录。
 
-中文界面。AI 已打开，**生成标签**给出已核验的关键词标签，当前任务列出命中的声音和 Waveform。选中的声音在列表旁显示内嵌封面。
+AI Agent 可以把这样的请求拆成检索、选材和交付三步。安装客户端并配置音效库后，将 `AudioLibCli` 加入 PATH，即可从当前库查询候选。
+
+```sh
+AudioLibCli agent capabilities
+AudioLibCli agent search --query "ice crack" --query "ice break" --limit 5
+```
+
+- **检索**　`agent search` 返回 JSON，默认查找 WAV/BWF。服务器音效库使用本地快照，列出候选无需下载原件。
+- **选材**　将结果中的 `asset_ref` 传给 `agent waveform` 定位瞬态，再用 `agent resolve --ref <asset_ref>` 获取本机可读的原件路径。远端素材会按需下载。
+- **交付**　向 [`agent export --input -`](doc/Rust_Agent_API.md#取得路径和交付片段) 提交 JSON 请求，复制原件或按源帧区间导出 WAV。默认生成 JSON 清单，便于回查素材和切点，源文件保持不变。
+
+外部 Agent 可以将选定的片段交给音频模型比较音色，结合画面检查起音是否对齐冰面开裂的瞬间。声音设计师随后可以在 DAW 中分别调整脆响和碎冰声的音量与时序。CLI 查库和导出本身不会把音频发给模型。
+
+[安装 Agent Skill](doc/Rust_Agent_API.md#从-release-安装-skill) · [CLI 调用示例](doc/Rust_Agent_API.md#从当前库复制第一条匹配素材) · [分层、循环与质检](.agents/skills/audiolib-explorer/references/sound-design.md)
 
 ## 功能
 
-- 最多 30 个独立搜索任务。上限可在 1 到 30 之间调整，默认 30；已保存的个人上限会保留。每个任务有自己的文件夹或资料库索引、筛选和列表状态。见[搜索任务](doc/Rust_Search_Tasks.md)。
-- 四种搜索范围：**主字段**（文件名和 Metadata）、**全部**（上述字段再加目录名）、**仅路径**（目录名和祖先目录）和**仅文件名**。仅路径需要准备好的目录索引。没有该索引时，全部范围改用主字段。FTS5 匹配至少两个字母的片段，中文文本会分词后索引。搜索文本最长 500 个字符。搜索性能**目标**是 **P95 latency <500ms for 1M+ records**。
-- 扫描 WAV/BWF、MP3、AIFF、FLAC、Ogg Vorbis 和 Ogg FLAC，并提取内嵌 Metadata，包括 BWF `bext`、iXML、INFO、ID3、XMP 和只读 Soundminer `SMED`。重新扫描会保留用户标注。源音频不会被修改。Opus 标签可以单独探测；默认不扫描 `.opus`，也不支持播放 Opus。见 [WAV Metadata](doc/Rust_Wav_Metadata.md)。
-- 播放使用流式解码、按设备采样率重采样、Waveform 与频谱视图，以及彼此独立的音高和速度试听。Windows 输出为 WASAPI，可选 ASIO。macOS arm64 客户端使用 CoreAudio。远端 Waveform 可以逐步显示，完整峰值就绪后再缩放。试听区最多可拖到默认高度的 2.5 倍。双击音高或速度控件可单独复位。
-- 在本地导入厂商 CSV、TSV、TXT、XLS 和 XLSX Metadata；服务器在允许管理时也可以导入。先预览映射并确认歧义匹配，再提交。导入可以回滚。内嵌 Metadata 和用户标注会保留。见[资料库管理](doc/Rust_Library_Management.md#厂商-csv--xls--xlsx-资料导入)。
-- 资料库管理：添加文件夹、修复被移动或改名的文件、批量标注、备份与恢复、完整性检查，以及 JSONL/CSV 交换。移除记录只删除数据库中的行和对应标注，不删除源音频。
-- `AudioLibCli` 用于搜索、扫描、资料库管理，以及 JSON、表格或 CSV 输出。它也可以控制正在运行的桌面端播放。
-- 服务器模式：`audiolib-server` 通过 `/api/v1/` 提供一个资料库。客户端打开经过校验的只读快照。Metadata 和管理写入使用绑定该资料库身份的 HTTP 请求。见[本地与服务器模式](#本地与服务器模式)。
-- 桌面界面支持中文和英文。
-- 桌面端 AI 智能搜索，见 [AI 智能搜索](#ai-智能搜索)。
+- **搜索**　按文件名、Metadata 或目录检索，支持中文分词和 [AI 智能搜索](#ai-智能搜索)，可同时保留最多 30 个[搜索任务](doc/Rust_Search_Tasks.md)。SQLite FTS5 的搜索性能目标为 **P95 latency <500ms for 1M+ records**。
+- **试听**　在 Waveform 和频谱视图中定位、试听和截取片段，可独立调整音高与速度。Windows 支持 WASAPI 和可选的 ASIO，macOS 使用 CoreAudio。
+- **整理**　扫描 WAV/BWF、MP3、AIFF、FLAC、Ogg Vorbis 和 Ogg FLAC，读取[内嵌 Metadata](doc/Rust_Wav_Metadata.md)，支持厂商表格导入和批量标注。重新扫描保留用户标注。
+- **管理**　[备份与恢复、重新链接、完整性检查和 JSONL/CSV 交换](doc/Rust_Library_Management.md)。移除记录不会删除源音频。
+- **协作**　桌面端支持中英文切换，可连接[自托管服务器](#服务器)。`AudioLibCli` 还可管理资料库和控制桌面播放。
 
 <a name="下载与安装"></a>
 
 ## 下载与快速开始
 
-可安装的构建在 [GitHub Releases](https://github.com/Freedragonlancer/AudioLib-Explorer/releases)。从 0.8.5 起，一次 Release 包含七个归档及各自的 `.sha256` 文件，共十四个资产。0.8.4 是六个归档、十二个资产；0.8.3 是三个归档、六个资产；0.8.2 及更早版本是两个归档、四个资产。以 `-beta.N` 或 `-rc.N` 结尾的标签是预发布版。正式版和 beta 使用各自的数据目录。
+从 [GitHub Releases](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/latest) 下载对应平台的程序包。桌面客户端已包含 `AudioLibCli`。同版本的可选 Skill 包为 Agent 提供操作指南和参数示例。
 
 > [!IMPORTANT]
 > 解压前用对应的 `.sha256` 文件核对每个归档。macOS 客户端采用 ad-hoc 签名，除非该版本的发布说明写明了 Developer ID；它没有经过 Apple 公证。不要把服务器令牌或供应商 API Key 提交到仓库，也不要把它打印出来。
@@ -46,18 +52,19 @@
 | --- | --- | --- |
 | Windows x64 桌面客户端 | `AudioLibExplorer-<tag>-win-x64-portable.zip` | 程序内提示 |
 | macOS arm64 桌面客户端 | `AudioLibExplorer-<tag>-macos-arm64.zip` | 手动 |
-| macOS arm64 服务端 | `AudioLibServer-<tag>-macos-arm64.tar.gz` | 已装好 0.9 布局后，用服务端管理页 |
-| Windows x64 服务端（0.8.5 起） | `AudioLibServer-<tag>-win-x64.zip` | 服务端管理页；程序目录必须可写 |
-| Linux x64 服务端 | `AudioLibServer-<tag>-linux-x64.tar.gz` | 已装好 0.9 布局后，用服务端管理页 |
+| Agent Skill | `AudioLibExplorer-<tag>-cli-skill.zip` | [与客户端版本匹配](doc/Rust_Agent_API.md#从-release-安装-skill) |
+| macOS arm64 服务端 | `AudioLibServer-<tag>-macos-arm64.tar.gz` | 服务端管理页 |
+| Windows x64 服务端 | `AudioLibServer-<tag>-win-x64.zip` | 服务端管理页，程序目录须可写 |
+| Linux x64 服务端 | `AudioLibServer-<tag>-linux-x64.tar.gz` | 服务端管理页 |
 | Docker linux/amd64 | `AudioLibServer-<tag>-docker-linux-amd64.tar.gz` | 导入新镜像并重建容器 |
 | Docker linux/arm64 | `AudioLibServer-<tag>-docker-linux-arm64.tar.gz` | 导入新镜像并重建容器 |
 
-没有单独发布的 Linux arm64 服务端归档。该构建是 arm64 Docker 镜像的输入。桌面端更新器不替换服务端，服务端更新器也不替换桌面端。
+Linux arm64 请使用 Docker 镜像。客户端与服务端分别更新。
 
 ### Windows 客户端
 
 1. 下载 `AudioLibExplorer-<tag>-win-x64-portable.zip` 及其 `.sha256` 文件。
-2. 用该文件核对归档：
+2. 计算 ZIP 的 SHA256，与校验文件中的值对照。将 `<tag>` 换成下载的版本号。
 
    ```powershell
    Get-FileHash .\AudioLibExplorer-<tag>-win-x64-portable.zip -Algorithm SHA256
@@ -138,7 +145,7 @@ curl -fsS "http://<server-host>:<port>/api/v1/health"
 
 **服务器上的资料库。** 根目录可以写在 `[[roots]]` 中，也可以在局域网管理页添加，或在 `manage_mode` 允许时从客户端添加。删除根目录会删除已索引的记录，磁盘上的音频文件保留。客户端在快照同步之后看到新记录。
 
-**升级。** 停止进程前，先排空扫描和已请求的 Metadata 写入。保留配置、资料库、SQLite 附属文件、令牌和音频目录。原生 Windows、macOS arm64 和 Linux x64 服务端在 `audiolib-migrate` 已经与 `audiolib-server` 放在一起之后，可以从管理页更新。从 0.9 之前的包第一次换上该布局时，需要手动解压。普通本地写入保持 schema 8。已发布的 v1.2.0 服务端需要显式启动 schema 8→9 迁移。本分支的服务端默认在启动时将受支持的旧库升级到 8，再自动迁移到 9。先备份并升级客户端。需要延后 8→9 时设置 `AUDIOLIB_DEFER_SCHEMA9=1`，在维护窗口检查状态后手动启动。管理员暂停、取消和回滚的决定会保留到下一次启动。详见[服务端迁移](doc/Rust_Schema9_Migration.md)。
+**升级。** 停止进程前，先排空扫描和已请求的 Metadata 写入。保留配置、资料库、SQLite 附属文件、令牌和音频目录。原生 Windows、macOS arm64 和 Linux x64 服务端在 `audiolib-migrate` 已经与 `audiolib-server` 放在一起之后，可以从管理页更新。升级前先备份资料库并更新客户端。普通本地写入保持 schema 8。服务端在启动时将受支持的旧库升级到 schema 8，再自动迁移到 9。需要延后 8→9 时，在启动前设置 `AUDIOLIB_DEFER_SCHEMA9=1`，在维护窗口检查状态后手动启动。管理员的暂停、取消和回滚决定会跨重启保留。详见[服务端迁移与回滚](doc/Rust_Schema9_Migration.md)。
 
 ```sh
 audiolib-migrate status --db /path/to/library.db
@@ -149,25 +156,11 @@ audiolib-migrate start --db /path/to/library.db
 
 ## AI 智能搜索
 
-桌面端 AI 智能搜索随 [v1.0.0](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.0.0) 发布。该版本最多保留 5 个已核验标签。当前源码最多保留 6 条主声音查询。允许分层且这些分层有已核验命中时，主声音和分层查询合计停在 8 条，主声音查询本身仍停在 6 条。颜色以及 M／L 标识用来区分主声音和分层。**查询全部**打开当前这组已核验结果。自动搜索仍在 3 个任务以内。
+在桌面搜索栏打开 AI，输入声音描述并点击**生成标签**。例如，输入“冰面裂开，碎冰落水”，可用**允许分层**分别寻找主声音和水花等素材。应用在当前目录和筛选条件下验证英文关键词，只显示实际命中的标签。点击标签在当前任务中搜索，点击 **+** 新建任务，或用**查询全部**打开整组结果。
 
-可用 `AudioLibCli agent search --query "ice crack" --query "ice break"` 让 Agent 自行组织检索，也可用 `AudioLibCli agent ai-search "科幻爆炸" --layers` 直接按描述查库。默认离线，选择 `--engine configured` 才调用已配置的模型。获取 WAV 原件、按帧导出、桌面联动及独立 Skill 见 [Agent CLI API](doc/Rust_Agent_API.md)。
+在**设置 → AI 智能搜索**中可选择离线词表，无需账号、网络或 API Key。CLI 也能按描述检索，`AudioLibCli agent ai-search "冰面裂开" --layers` 默认离线运行，只有显式指定 `--engine configured` 才使用已配置的模型。
 
-只有明确启用时，服务端才会转发供应商请求。转发默认关闭，需要已认证的音库服务器，以及上游协议和 Base URL 的允许列表。供应商密钥只随这一次请求发送，不保存在服务器上。行为、可编辑 Skill 和供应商设置见 [AI 智能搜索](doc/Rust_AI_Search.md)。[研究与设计](doc/AI_Keyword_Search_Design.md) 保留了应用尚未交付的概念。该说明中的 SVG 线框不是应用截图。
-
-在桌面搜索条打开 AI，用 1–500 个字符描述声音。**生成标签**（英文界面为 **Get tags**）向离线词表或已配置的模型请求纯文本关键词，再按当前目录、搜索范围和筛选检索。当前源码最多核验 12 条原始候选。保留下来的每条查询是 1 个或 2 个英文词，空格表示 AND。能核验出单个词时，把它放在第一位。点击标签正文会在当前任务中搜索。标签上的 **+** 用相同目录、范围和筛选新建一个任务，不再请求模型。
-
-**允许分层**默认勾选。它允许模型考虑冲击、低频或碎片这类独立素材层。只有这些分层有已核验命中时，结果才从 6 条扩展到 8 条。取消勾选后只请求主声音。**查询全部**为每个已核验标签各建一个任务，无分层最多 6 个，有分层总计最多 8 个；任务名额不足时整批拒绝。**自动搜索**默认关闭。开启后会打开 1–3 个任务，默认 3 个。
-
-离线使用不需要账号、网络或 API Key。内置词表版本为 `1.0.0-UCS8.2.1`：431 条关键词、753 条 UCS 8.2.1 子类和 19 个场景配方。它按这些已存储的条目排序，不是通用语言模型。在**设置 → AI智能搜索…**（英文界面为 **Settings → AI Search…**）中选择**本地词表（离线）**。
-
-云端模型是可选的。需要自己提供 HTTPS 地址、API Key 和模型 ID。保存配置前可以获取模型列表。协议包括：OpenAI 兼容 Chat、OpenAI Responses、OpenAI 官方、Anthropic Messages、Gemini、Jev TypeSafe、OpenCode Go、DeepSeek 和 Magpie。HTTP 只允许显式的 loopback 地址。Magpie 还可以使用明确配置的私网 IP 网关。Windows 用当前用户的 DPAPI 保存 AI 密钥。macOS 和 Linux 只在本次会话保留该密钥。应用不设置应用内的每月请求上限，也不销售订阅。供应商费用由供应商收取。
-
-可选的自定义 Skill 是给云端模型的文本说明。应用不会执行这些文件中的脚本，不会打开其中的链接，也不会从中加载任意路径。Jev 只在有限的本地候选中选择，也可以回答不确定。它的接受阈值是应用策略，尚未用音效库校准。
-
-请求发送的是描述、所选提示词和有限的参考摘录。除非写进描述或提示词，否则不发送音频、文件路径或当前资料库的 Metadata。模型不能提交 SQL，也不能写入资料库。
-
-当前应用不包含音频 embedding、应用内购买订阅或 OAuth、供应商账单同步、跨平台持久密钥库、为每一素材层自动建任务，以及根据检索结果自动改写查询。
+云端关键词搜索可选，供应商可能收费。请求包含描述、提示词和有限的参考摘录。应用不会自动附带音频、文件路径或资料库 Metadata。服务端转发默认关闭。详见[模型配置与隐私说明](doc/Rust_AI_Search.md)。
 
 ## 文档
 
@@ -177,6 +170,7 @@ audiolib-migrate start --db /path/to/library.db
 | --- | --- |
 | Windows 便携版使用 | [PORTABLE_README.md](PORTABLE_README.md) |
 | Mac 客户端 | [MACOS_README.md](MACOS_README.md) |
+| AI Agent 与 WAV 获取 | [Agent CLI API](doc/Rust_Agent_API.md) |
 | AI 智能搜索 | [doc/Rust_AI_Search.md](doc/Rust_AI_Search.md) |
 | 本地资料库 | [doc/Rust_Library_Management.md](doc/Rust_Library_Management.md) |
 | 服务器模式 | [doc/Rust_Remote_Mode.md](doc/Rust_Remote_Mode.md) |
@@ -189,17 +183,13 @@ audiolib-migrate start --db /path/to/library.db
 
 ### 版本与发布
 
-程序版本、HTTP API（`/api/v1/`）和数据库 schema 彼此独立。普通本地写入使用 schema 8。发布标签为 `vX.Y.Z`、`vX.Y.Z-beta.N` 或 `vX.Y.Z-rc.N`，数字版本与 `Cargo.toml` 一致。带后缀的标签以预发布版发布。Release 标题为 `AudioLib Explorer <tag>`。规则见 [doc/Rust_Versioning.md](doc/Rust_Versioning.md)。
-
-Windows 桌面端和支持的原生服务端在正常启动后检查 GitHub Releases。确认提示之后才会下载并应用更新。macOS 桌面端更新是手动的。Docker 更新通过替换镜像完成。渠道、检查以及留在更新包之外的文件见[自动更新](doc/Rust_Auto_Update.md)。
-
-本仓库的 GitHub Actions 运行格式检查。功能测试在本地运行。发布 Release 是单独的明确操作，不属于打开本页的一部分。
+Windows 客户端和原生服务端可在确认后自动更新。macOS 客户端需手动替换应用，Docker 需替换镜像并保留数据卷。详见[自动更新](doc/Rust_Auto_Update.md)和[版本规范](doc/Rust_Versioning.md)。
 
 <a name="构建"></a>
 
 ## 从源码构建
 
-安装 Release 包的用户可以跳过本节。固定的 Rust 版本是 1.97.1。Windows 桌面端构建使用 MSVC 工具链。ASIO 构建使用 `tools/prepare-asio.ps1` 准备的 SDK；发布脚本不会下载未固定的 SDK。只有该构建应当省略 ASIO 时，才传入 `-WithoutAsio`。
+桌面端使用 Rust 1.97.1 和 [Slint](https://slint.dev)。Windows 桌面端构建使用 MSVC 工具链。ASIO 构建使用 `tools/prepare-asio.ps1` 准备的 SDK。如需省略 ASIO，构建和打包时均传入 `-WithoutAsio`。
 
 ```powershell
 ./tools/build-release.ps1
