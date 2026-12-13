@@ -8,6 +8,8 @@
 
 **AI Agent** 可通过 CLI 查询音效库、分析波形、获取 WAV 原件或按帧截取的片段。配合 [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) 等端到端音频模型，可搭建覆盖选材、剪辑、分层混音和质检的[工程化声音制作管线](#ai-agent-与声音制作管线)。
 
+**[v1.4.0 更新](doc/Rust_Release_1.4.0.md)** Agent 可用 [DSP CLI](doc/dsp/README.md) 离线编辑音频、做分层混音并导出 REAPER 工程。[Windows x64 CLAP 插件](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/download/v1.4.0/AudioLibDSP-v1.4.0-win-x64-clap.zip) 提供 14 个效果器。
+
 **[v1.3.0 更新](doc/Rust_Release_1.3.0.md)** 彩色 Waveform 可直接读取 [REAPER 的 `.reapeaks` 缓存](doc/Rust_Spectral_Audition.md#reapeaks)。Agent 可比较分段峰值、测量原件响度和真峰值。服务端默认在启动时迁移资料库，升级前请先[备份并更新客户端](doc/Rust_Schema9_Migration.md)。
 
 ![中文桌面上的 AI 搜索标签、音效列表、Waveform 和内嵌封面](resources/screenshot-zh-CN.png)
