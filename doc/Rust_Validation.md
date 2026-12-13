@@ -1,5 +1,11 @@
 # Rust 验证报告
 
+## 1.4.0 正式验收（2026-12-13）
+
+正式标签 `v1.4.0` 对应 `f470b9a31f8a4f14fef679a1305e7dd402d411a6`。Windows ASIO CLI 的严格 Clippy 和 17 项 Agent 集成测试通过。Windows 和 Apple Silicon 候选 CLI 对同一合成滑音的离线渲染及工程导出得到相同 PCM 摘要。隔离 REAPER 7.86 成功创建 14 个 CLAP 效果器，宿主自动退出未通过。沿用[开发期 DSP 验证](dsp/Validation.md)中未改动的算法和宿主音频对照基线。
+
+GitHub 的 9 个归档、9 份校验文件已核对。平台验收、上传补传、Windows 固定安装与插件更新见[1.4.0 发布记录](Rust_Release_1.4.0.md)。
+
 ## 1.3.0 正式验收（2026-12-13）
 
 正式标签 `v1.3.0` 对应 `0b047f522b48be69be3d9a7dafe2fa6f7b504986`。Windows、macOS、Linux 原生包及两个 Docker 镜像均通过各自验收。额外在 Windows 正式服务端演练延后、启动升级、重启和回滚。macOS 和 Linux ARM64 上的启动迁移测试通过。Windows 与 macOS 候选 CLI 成功读取两份 REAPER 双声道缓存，原件哈希不变。

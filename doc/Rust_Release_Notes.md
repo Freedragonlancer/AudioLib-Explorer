@@ -7,6 +7,8 @@
 - **独立插件。** Windows x64 用户可下载 `AudioLibDSP-v1.4.0-win-x64-clap.zip`，一个 CLAP 文件提供 14 个效果器。解压后将插件放入宿主的 CLAP 搜索目录并重新扫描。详见[插件安装和参数](dsp/CLAP.md)。
 - **Agent 技能。** 同版 Skill 包加入 Audio Process 指南和 [DSP 参考](dsp/README.md)。默认通过 CLI 离线处理，无需启动 REAPER。
 
+已于 2026-12-13 06:28:13 UTC（北京时间 14:28:13）正式发布。[1.4.0 正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.4.0) · [Windows CLAP](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/download/v1.4.0/AudioLibDSP-v1.4.0-win-x64-clap.zip) · [1.4.0 发布记录](Rust_Release_1.4.0.md)
+
 # 1.3.0 原生 ReaPeaks 彩色波形与服务端自动迁移
 
 程序 1.3.0 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
