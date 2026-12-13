@@ -5,6 +5,12 @@ description: 使用 AudioLib Explorer 的 agent dsp CLI 编辑真实 WAV/BWF 或
 
 # Audio Process
 
+## 默认用 CLI 渲染
+
+- 常规分析、效果处理、多轨混音和分轨渲染直接使用 DSP CLI，不启动 REAPER。用 `agent dsp render` 输出音频，用 `agent dsp export-rpp` 生成可编辑工程。用户只要求交付 REAPER 工程时，导出文件即可。
+- 仅在用户明确要求操作 REAPER，或需要实测 CLAP 加载、宿主自动化、延迟补偿或宿主渲染结果时启动 REAPER。验证优先采用无头或隐藏的独立后台进程。Windows 用 `Start-Process -WindowStyle Hidden` 启动 REAPER，传入 `-newinst -nosplash -cfgfile <独立配置文件>`，需要宿主渲染时加上 `-renderproject <工程副本>`。
+- 后台验证使用独立配置、Dummy 音频设备、工程副本和单独的输出目录，不改动用户当前会话或日常音频配置。仅验证 AudioLib CLAP 时，将隔离配置的 VST 搜索路径显式指向空目录，避免扫描无关插件。核对验证结果并确认本次启动的进程已退出。报告时区分 CLI 离线检查和 REAPER 实测。
+
 ## 从可用能力开始
 
 1. 使用 [AudioLib Explorer](../SKILL.md) 定位 CLI。查库、Waveform 和导出沿用主程序的来源和 asset_ref。执行 `agent capabilities`、`agent dsp list` 和 `agent dsp describe --tool <id>`。检查 API v1、success、status、参数单位与 presets。list 只声明构建能力，不能确认本机 DAW 已安装插件。
@@ -51,7 +57,7 @@ description: 使用 AudioLib Explorer 的 agent dsp CLI 编辑真实 WAV/BWF 或
 ```
 
 - 干版保留相同选材、剪辑、对齐、推子和淡变，移除 Take、轨道与主输出处理。若去掉变速需重新核对原始同步点。另存等响度湿版用于比较，保留原电平干湿文件。短事件对照还要看起音、尾部、单声道折叠和频带能量。用 analyze 复测编码文件的 true_peak_dbtp、integrated_lufs 和帧数。只测量时不要宣称听过。
-- 交付整个相对媒体目录及 project.json、SoundProject.rpp、Renders/Master.wav 与可用分轨。精修版和未处理选段在 Take 中切换，分组和返回轨不能重复相加。重渲染用 `agent dsp render --project-file project.json --input -` 加新的 output。REAPER 手改不会回写 JSON。缺少 CLAP 时可另做仅引用渲染分轨的工程，并说明哪些处理已固化。移到另一目录核对媒体、活动 Take、插件、轨道数和实际输出。
+- 交付整个相对媒体目录及 project.json、SoundProject.rpp、Renders/Master.wav 与可用分轨。精修版和未处理选段在 Take 中切换，分组和返回轨不能重复相加。重渲染用 `agent dsp render --project-file project.json --input -` 加新的 output。REAPER 手改不会回写 JSON。缺少 CLAP 时可另做仅引用渲染分轨的工程，并说明哪些处理已固化。搬迁后先离线核对相对媒体路径、活动 Take、轨道数和渲染文件。需要宿主验收时，再按上述后台流程检查插件加载和实际输出。
 
 ## 滑音、相位与 REAPER 验收
 
