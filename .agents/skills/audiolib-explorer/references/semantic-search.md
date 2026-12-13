@@ -1,6 +1,6 @@
 # 从描述到素材
 
-声音事件、动作、材质、空间与距离是独立线索。先用 3–5 组短词查成品。复杂需求再拆低频、音头、纹理、运动和尾音等有用层次。可执行 `agent suggest "科幻爆炸" --engine offline --layers` 查内置词表、配方和 UCS。离线无匹配时自行组词。若明确要求软件参与检索，运行 `agent ai-search "科幻爆炸" --engine offline --layers` 或指定 configured。一次生成即可，不自动重试付费调用。
+声音事件、动作、材质、空间与距离是独立线索。明确找成品时优先检索成品。创作新音效时按[声源选择](source-selection.md)把缺少的动作、介质和表演拆为独立短词组，成品可用来对照。可执行 `agent suggest "科幻爆炸" --engine offline --layers` 查内置词表、配方和 UCS。离线无匹配时自行组词。若明确要求软件参与检索，运行 `agent ai-search "科幻爆炸" --engine offline --layers` 或指定 configured。一次生成即可，不自动重试付费调用。
 
 普通搜索示例 `AudioLibCli agent search --query "ice crack" --query "ice break" --limit 12`。复杂请求通过 `agent search --input -` 传入以下结构。
 
