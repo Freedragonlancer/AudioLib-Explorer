@@ -64,7 +64,8 @@ pub(super) fn describe(op: &str) -> Result<Value> {
         "search" | "ai-search" | "suggest" => {
             if op != "suggest" {
                 page(&mut f);
-                f["scope"] = json!({"type":"string","enum":["main","filename","all","path"]});
+                f["scope"] = json!({"type":"string","enum":["main","filename","all","path"],
+                    "default":audiolib_core::SearchScope::CLIENT_DEFAULT});
                 f["folder"] = i.clone();
                 f["direct_only"] = b.clone();
                 f["type"] = typ.clone();

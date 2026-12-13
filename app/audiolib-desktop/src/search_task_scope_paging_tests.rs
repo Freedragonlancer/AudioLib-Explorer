@@ -184,6 +184,14 @@ fn child_scopes_survive_task_switches() {
     let fixture = fixture();
     let ui = &fixture.ui;
     let controller = &fixture.controller;
+    // The initial settings omit search_scope. Only a directory contains "deep".
+    assert_eq!(
+        search_scope_from_index(ui.get_search_scope_index()),
+        SearchScope::All
+    );
+    search(&fixture, "deep", 1);
+    assert_eq!(ui.get_rows().row_data(0).unwrap().name, "gore three.wav");
+    ui.set_query("".into());
     ui.set_search_scope_index(2);
     ui.invoke_search_scope_changed();
     search(&fixture, "wind", 1);
@@ -271,7 +279,20 @@ fn child_scopes_survive_task_switches() {
     select_task(&fixture, &path_task, 1);
     assert_eq!(ui.get_search_scope_index(), 1);
     assert_eq!(controller.request.lock().unwrap().scope, SearchScope::Main);
+    // The restored legacy task must not replace the user's last menu choice.
+    ui.invoke_search_task_created();
+    wait_for(ui, |ui| {
+        ui.get_search_tasks().row_count() == 3 && !ui.get_task_restoring() && !ui.get_searching()
+    });
+    assert_eq!(ui.get_search_scope_index(), 3);
+    select_task(&fixture, &path_task, 1);
     finish(&fixture);
+    assert_eq!(
+        AppConfig::load_in(fixture.root.join("preferences"))
+            .unwrap()
+            .search_scope,
+        "filename"
+    );
 }
 
 pub(super) fn seed_path_pages(fixture: &Fixture) {

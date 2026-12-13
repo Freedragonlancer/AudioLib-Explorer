@@ -9,6 +9,6 @@
 ```
 
 - 每组普通词为 AND，最多 12 组，每条最多 500 字符。不要使用引号、布尔表达式或通配符。不同拼写和同义词分别查。英文可匹配片段，wind 也可能命中 window。
-- 默认 main 搜文件名和 Metadata。filename 只查文件名，path 只查目录，all 包含路径。默认 wav 包括 BWF，显式 type=all 可查其他格式。排除标签只针对库标签，无法保证排除某种声音。
+- 默认范围 all 搜文件名、Metadata 和已索引的目录。索引未就绪时，省略 scope 仍可搜主字段。main 只查文件名和 Metadata，filename 只查文件名，path 只查目录。默认 wav 包括 BWF，显式 type=all 可查其他格式。排除标签只针对库标签，无法保证排除某种声音。
 - results 是轮流合并并去重的候选，matched_queries 是 groups 的零基序号。分层数量不足时检查对应组的 asset_refs，用 info 查看细节或单独续查该组。total_count_exact 为 false 表示下界。按组将 next_cursor 传给 search 的 `--cursor` 或增加 offset，保持原条件和页大小。若返回 STALE_CURSOR，重新检索。
 - 零命中先去修饰词，再换同义词，再拆素材层。最多三轮，保留声源、硬筛选和用户所选范围。标明设计替代层，勿冒充原始声源。

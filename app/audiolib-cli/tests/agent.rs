@@ -371,6 +371,12 @@ fn discovery_validation_and_skill_are_library_independent() {
     for op in caps["data"]["operations"].as_array().unwrap() {
         let spec = call(root, &["agent", "describe", op.as_str().unwrap()], None, 0);
         assert!(spec["data"]["input_schema"]["properties"].is_object());
+        if op == "search" || op == "ai-search" {
+            assert_eq!(
+                spec["data"]["input_schema"]["properties"]["scope"]["default"],
+                "all"
+            );
+        }
     }
     let reply = call(
         root,
@@ -448,6 +454,51 @@ fn discovery_validation_and_skill_are_library_independent() {
     assert!(!root.join("profile/library.db").exists());
     assert!(!root.join("profile/settings.json").exists());
 }
+#[test]
+fn search_defaults_include_indexed_folders_and_explicit_scopes_still_restrict_hits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let sounds = fixture(root);
+    let folder = sounds.join("rainforest");
+    fs::create_dir(&folder).unwrap();
+    wav(&folder.join("canopy.wav"), 19);
+    call(
+        root,
+        &["agent", "scan", "--path", sounds.to_str().unwrap()],
+        None,
+        0,
+    );
+    // Older libraries without a directory index can still search the main fields.
+    for prefix in [&["search"][..], &["agent", "search"]] {
+        let result = call(root, &[prefix, &["canopy"]].concat(), None, 0);
+        assert_eq!(result["data"]["results"][0]["filename"], "canopy.wav");
+    }
+    let db = audiolib_db::SqliteProvider::open(&root.join("profile/library.db")).unwrap();
+    db.rebuild_directory_search().unwrap();
+    drop(db);
+    for prefix in [&["search"][..], &["agent", "search"]] {
+        for (query, scope, count) in [
+            ("rainforest", None, 1),
+            ("rainforest canopy", None, 1),
+            ("rainforest", Some("main"), 0),
+            ("rainforest", Some("filename"), 0),
+            ("rainforest", Some("path"), 1),
+            ("rainforest", Some("all"), 1),
+        ] {
+            let mut args = prefix.to_vec();
+            args.push(query);
+            if let Some(scope) = scope {
+                args.extend(["--scope", scope]);
+            }
+            let data = &call(root, &args, None, 0)["data"];
+            assert_eq!(data["results"].as_array().unwrap().len(), count, "{args:?}");
+            if count > 0 {
+                assert_eq!(data["results"][0]["filename"], "canopy.wav");
+            }
+        }
+    }
+}
+
 #[test]
 fn search_groups_filter_before_paging_and_preserve_source_identity() {
     let temp = tempfile::tempdir().unwrap();

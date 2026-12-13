@@ -101,6 +101,8 @@ AudioLibCli search "explosion" --format table
 AudioLibCli stats
 ```
 
+桌面端和 CLI 的搜索字段范围默认是“全部”，可同时匹配文件名、Metadata 和已索引的目录名。桌面端在 **检索 → 搜索字段范围** 中修改，CLI 在查询时可指定 `--scope main`、`--scope filename`、`--scope path` 或 `--scope all`。目录索引未就绪时，默认搜索仍可匹配主字段。
+
 在源码目录中，同样的命令通过 `cargo run -p audiolib-cli --` 运行。创建资料库必须显式执行：`AudioLibCli db create` 或 `db import`。普通命令不会创建缺失的资料库。
 
 本地资料库的用户标注、收藏和播放历史保存在该数据库中。备份、恢复、重新链接和导入见[资料库管理](doc/Rust_Library_Management.md)。恢复和维护会校验自有副本并保留回滚备份。

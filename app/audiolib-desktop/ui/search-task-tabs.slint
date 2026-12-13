@@ -1,6 +1,22 @@
 // app/audiolib-desktop/ui/search-task-tabs.slint
 import { Theme } from "theme.slint";
 
+export component SearchSummary inherits Rectangle {
+    in property <string> summary;
+    in property <length> tip-width;
+    // Give the popup and its content the same width, including near the left edge.
+    width: root.tip-width;
+    preferred-width: root.tip-width;
+    background: Theme.tooltip; border-radius: 5px * Theme.ui-scale;
+    border-width: 1px; border-color: Theme.strong-border;
+    VerticalLayout { padding: 10px * Theme.ui-scale;
+        Text {
+            text: root.summary; color: Theme.text(1, 0, Theme.ink); font-size: Theme.font(11); wrap: char-wrap;
+            accessible-role: text; accessible-label: root.summary;
+        }
+    }
+}
+
 component TaskTabIcon inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -87,11 +103,14 @@ export component SearchTaskTab inherits Rectangle {
         x: 12px * Theme.ui-scale; y: 3px * Theme.ui-scale;
         width: max(0px, parent.width - 78px * Theme.ui-scale); height: parent.height - 6px * Theme.ui-scale;
         clip: true;
-        // Keep keywords and the active sidebar index together at the left edge.
-        // Index context yields to long keywords; the tooltip stays complete.
+        // Always leave room for a selected index, even on a minimum-width tab.
+        private property <length> gap: directory-separator.preferred-width + 12px * Theme.ui-scale;
+        private property <length> text-space: max(0px, self.width - self.gap);
         keyword-label := Text {
             x: 0px;
-            width: directory-label.visible && root.keywords != "" ? min(parent.width, self.preferred-width) : parent.width;
+            width: directory-label.visible && root.keywords != ""
+                ? min(self.preferred-width, parent.text-space - min(parent.text-space * 0.42, directory-label.preferred-width))
+                : parent.width;
             height: parent.height; visible: root.keywords != "";
             text: root.keywords;
             color: Theme.text(1, !root.enabled ? 3 : task-hit.has-hover ? 4 : root.active ? 5 : 6, Theme.mint); font-size: Theme.font(11);
@@ -105,9 +124,9 @@ export component SearchTaskTab inherits Rectangle {
             horizontal-alignment: left; vertical-alignment: center;
         }
         directory-label := Text {
-            visible: root.keywords == "" || parent.width >= keyword-label.preferred-width + directory-separator.preferred-width + min(96px * Theme.ui-scale, self.preferred-width) + 12px * Theme.ui-scale;
-            width: root.keywords == "" ? max(0px, parent.width - self.x) : min(96px * Theme.ui-scale, self.preferred-width);
-            x: root.keywords != "" ? keyword-label.preferred-width + directory-separator.preferred-width + 12px * Theme.ui-scale
+            visible: root.index-name != "" || root.keywords == "" || parent.text-space >= keyword-label.preferred-width + self.preferred-width;
+            width: max(0px, parent.width - self.x);
+            x: root.keywords != "" ? keyword-label.width + parent.gap
                 : (root.index-name != "" ? directory-separator.preferred-width + 6px * Theme.ui-scale : 0px);
             height: parent.height;
             text: root.index-name != "" ? root.index-name : (root.keywords != "" ? (root.chinese ? "全部声音" : "All sounds") : (root.chinese ? "筛选" : "Filters"));
@@ -139,19 +158,7 @@ export component SearchTaskTab inherits Rectangle {
             }
         }
     }
-    Tooltip {
-        Rectangle {
-            width: root.tooltip-width;
-            background: Theme.tooltip; border-radius: 5px * Theme.ui-scale;
-            border-width: 1px; border-color: Theme.strong-border;
-            VerticalLayout { padding: 10px * Theme.ui-scale;
-                Text {
-                    text: root.tooltip-text; color: Theme.text(1, 0, Theme.ink); font-size: Theme.font(11); wrap: word-wrap;
-                    accessible-role: text; accessible-label: root.tooltip-text;
-                }
-            }
-        }
-    }
+    Tooltip { SearchSummary { summary: root.tooltip-text; tip-width: root.tooltip-width; } }
     task-favorite := TaskTabIcon {
         x: parent.width - 57px * Theme.ui-scale; y: (parent.height - self.height) / 2;
         enabled: root.enabled && root.favorite-enabled;

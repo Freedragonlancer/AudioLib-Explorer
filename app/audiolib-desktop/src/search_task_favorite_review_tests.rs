@@ -112,6 +112,61 @@ fn child_reused_background_favorite() {
 }
 
 #[test]
+fn saved_folder_is_visible_and_reopens_with_its_own_query_after_reload() {
+    isolated("favorite_review::child_saved_folder");
+}
+
+#[test]
+#[ignore = "isolated favorite workspace reload and folder selection"]
+fn child_saved_folder() {
+    let fixture = fixture();
+    let ui = &fixture.ui;
+    let controller = &fixture.controller;
+    let first = active_id(ui);
+    choose_gore(&fixture);
+    let path = ui.get_selected_folder_path();
+    let folder = controller.request.lock().unwrap().folder_id.unwrap();
+    ui.invoke_search_task_favorite_toggled(first.clone().into());
+    let saved = ui.get_saved_search_tasks().row_data(0).unwrap();
+    assert_eq!(saved.index_name, "gore");
+    assert!(saved.query.is_empty());
+    assert!(saved.summary.contains(path.as_str()));
+
+    search(&fixture, "one", 1);
+    assert!(
+        ui.get_saved_search_tasks()
+            .row_data(0)
+            .unwrap()
+            .query
+            .is_empty()
+    );
+    ui.invoke_saved_search_updated(saved.id.clone());
+    let updated = ui.get_saved_search_tasks().row_data(0).unwrap();
+    assert_eq!(updated.query, "one");
+    assert_eq!(updated.index_name, "gore");
+
+    let blank = new_task(&fixture);
+    ui.invoke_search_task_closed(first.into());
+    controller.wait_workspace_writes().unwrap();
+    controller.init_search_workspace();
+    wait_task(&fixture, &blank);
+    let restored = ui.get_saved_search_tasks().row_data(0).unwrap();
+    assert_eq!(restored.index_name, "gore");
+    assert_eq!(restored.query, "one");
+    assert!(restored.summary.contains(path.as_str()));
+    ui.invoke_saved_search_opened(restored.id);
+    wait_for(ui, |ui| {
+        !ui.get_task_restoring() && !ui.get_searching() && ui.get_rows().row_count() == 1
+    });
+    let active = ui.get_search_tasks().iter().find(|row| row.active).unwrap();
+    assert_eq!(active.index_name, "gore");
+    assert_eq!(ui.get_selected_folder_path(), path);
+    assert_eq!(controller.request.lock().unwrap().folder_id, Some(folder));
+    assert_eq!(ui.get_rows().row_data(0).unwrap().name, "gore one.wav");
+    finish(&fixture);
+}
+
+#[test]
 fn full_capacity_reuses_a_favorite_after_folder_identity_drift_without_marking_it_modified() {
     isolated("favorite_review::child_folder_identity_drift");
 }

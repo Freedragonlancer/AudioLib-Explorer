@@ -299,6 +299,10 @@ pub enum SearchScope {
 }
 
 impl SearchScope {
+    /// Default for new desktop searches and CLI commands. Legacy requests and
+    /// stored tasks without a scope retain their original main-field semantics.
+    pub const CLIENT_DEFAULT: Self = Self::All;
+
     /// Wire value for settings and (when not `main`) the HTTP `scope` parameter.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -306,6 +310,20 @@ impl SearchScope {
             Self::All => "all",
             Self::Path => "path",
             Self::Filename => "filename",
+        }
+    }
+}
+
+impl std::str::FromStr for SearchScope {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value {
+            "all" => Ok(Self::All),
+            "main" => Ok(Self::Main),
+            "filename" => Ok(Self::Filename),
+            "path" => Ok(Self::Path),
+            _ => Err("Expected all, main, filename or path"),
         }
     }
 }
