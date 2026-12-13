@@ -1,5 +1,9 @@
 # Rust 验证报告
 
+## 1.4.1 正式验收（2026-12-14）
+
+Windows ASIO、双端候选 CLI、搜索分页与 Beta 完整同步通过。REAPER 7.86 x64 识别 15 个已安装的效果器并正常退出。合成工程的 96,000 帧立体声总混与 CLI 输出逐样本一致。复用未变更的 [DSP 算法基线](dsp/Validation.md)。目录下界回归的首次失败和复测、Beta 流式根目录覆盖限制及正式资产摘要见 [1.4.1 发布记录](Rust_Release_1.4.1.md)。
+
 ## 1.4.0 正式验收（2026-12-13）
 
 正式标签 `v1.4.0` 对应 `f470b9a31f8a4f14fef679a1305e7dd402d411a6`。Windows ASIO CLI 的严格 Clippy 和 17 项 Agent 集成测试通过。Windows 和 Apple Silicon 候选 CLI 对同一合成滑音的离线渲染及工程导出得到相同 PCM 摘要。隔离 REAPER 7.86 成功创建 14 个 CLAP 效果器，宿主自动退出未通过。沿用[开发期 DSP 验证](dsp/Validation.md)中未改动的算法和宿主音频对照基线。
