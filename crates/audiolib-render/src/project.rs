@@ -368,7 +368,17 @@ pub fn render(
                 let edits = take.effects.iter().take_while(|e| offline(e)).count();
                 let mut live = take.clone();
                 live.effects = take.effects[edits..].to_vec();
-                let path = if edits > 0 {
+                let active = i == it.active_take;
+                // Bounce and host must feed the same samples to live FX. In
+                // particular, a second SRC can change pitch analysis phases.
+                for e in &take.effects[..edits] {
+                    apply(&mut a, e, source.rate, source.channels, os, check)?;
+                }
+                let convert = source.rate != fs && (active || rpp);
+                if convert {
+                    a = audiolib_dsp::convert(&a, (source.rate, fs), 1., &[], os, MAX, check)?;
+                }
+                let path = if edits > 0 || (convert && rpp) {
                     let mut dry = take.clone();
                     dry.effects.clear();
                     dry.name = format!("{} [Source]", dry.name);
@@ -379,15 +389,12 @@ pub fn render(
                         active: false,
                         take: dry,
                     });
-                    for e in &take.effects[..edits] {
-                        apply(&mut a, e, source.rate, source.channels, os, check)?;
-                    }
                     format!(
                         "Media/Processed/{}",
                         io::media(
                             &dir.join("Media/Processed"),
                             &a,
-                            source.rate,
+                            if convert { fs } else { source.rate },
                             source.channels,
                             check
                         )?
@@ -395,11 +402,7 @@ pub fn render(
                 } else {
                     rawpath
                 };
-                let active = i == it.active_take;
                 if active {
-                    if source.rate != fs {
-                        a = audiolib_dsp::convert(&a, (source.rate, fs), 1., &[], os, MAX, check)?;
-                    }
                     let start = take.offset_frames;
                     ensure!(start < a.len(), "take offset beyond media");
                     let n = it.length.unwrap_or(a.len() - start);

@@ -4,6 +4,7 @@ mod dispersion;
 mod dynamics;
 pub mod edit;
 mod filter;
+pub mod glide;
 mod loudness;
 mod processor;
 mod transient;

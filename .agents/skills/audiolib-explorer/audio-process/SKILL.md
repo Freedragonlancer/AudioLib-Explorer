@@ -52,3 +52,10 @@ description: 使用 AudioLib Explorer 的 agent dsp CLI 编辑真实 WAV/BWF 或
 
 - 干版保留相同选材、剪辑、对齐、推子和淡变，移除 Take、轨道与主输出处理。若去掉变速需重新核对原始同步点。另存等响度湿版用于比较，保留原电平干湿文件。短事件对照还要看起音、尾部、单声道折叠和频带能量。用 analyze 复测编码文件的 true_peak_dbtp、integrated_lufs 和帧数。只测量时不要宣称听过。
 - 交付整个相对媒体目录及 project.json、SoundProject.rpp、Renders/Master.wav 与可用分轨。精修版和未处理选段在 Take 中切换，分组和返回轨不能重复相加。重渲染用 `agent dsp render --project-file project.json --input -` 加新的 output。REAPER 手改不会回写 JSON。缺少 CLAP 时可另做仅引用渲染分轨的工程，并说明哪些处理已固化。移到另一目录核对媒体、活动 Take、插件、轨道数和实际输出。
+
+## 滑音、相位与 REAPER 验收
+
+- 需要保时下坠时，把 `pitch_shift` 放在独立轨道的 `effects`，把 `semitones` 自动化写在工程帧上。以 48 kHz 为例，在 48000 帧从 +4 半音用 smooth 滑到 105600 帧的 −9 半音。保留其他轨的干起音。需要同步变速时单独用 Take 上的 `varispeed`。
+- 用匹配版本的 CLI 和 AudioLibDSP.clap。新导出的轨道滑音将原始关键帧保存在插件状态，`glide_source` 默认为 `project if present`，在每个采样点按工程时钟求值。原生半音包络仍可编辑。要听手改的包络，先切到 `host`，宿主发送参数的间隔会影响相位。要再次精确复现，改 JSON 再导出。旧工程请从原 project.json 导出到新目录，仅替换插件不会补齐曲线。Take 和 Master FX 的自动化仍由宿主驱动。
+- 用工程采样率，从零帧连续渲染到指定总帧数。启用宿主延迟补偿和 64 位处理。比较同一轨或完整混音，用相同长度的立体声浮点 WAV，关闭归一化、抖动、额外尾音和监听处理。逐样本相减，报告峰值与 RMS、帧数及通道，不要先对齐、补增益或用干湿试听替代相位检验。
+- 不一致先独奏滑音轨，确认活跃 Take 载入工程采样率媒体，核对项目起点、插件版本和 glide_source。再排查上游延迟、静音预卷、分块和其他动态层。切换宿主包络、从中途开始、移动效果器或改变采样率后重新验证。

@@ -1,15 +1,16 @@
 // crates/audiolib-clap/src/lib.rs
 //! AudioLib DSP CLAP factory. Only atomics cross the host/audio boundary.
-use audiolib_dsp::{Param, Processor, Settings, TYPES, params};
+use audiolib_dsp::{Param, Processor, Settings, TYPES, glide::Glide, params};
 use clack_extensions::{audio_ports::*, latency::*, params::*, state::*, tail::*};
 use clack_plugin::{
     entry::prelude::*,
-    events::event_types::ParamValueEvent,
+    events::event_types::{ParamValueEvent, TransportFlags},
     prelude::*,
     stream::{InputStream, OutputStream},
     utils::Cookie,
 };
 use std::{
+    cell::RefCell,
     ffi::CStr,
     fmt::Write as _,
     io::{Read, Write},
@@ -47,17 +48,69 @@ struct Prepared {
     processor: Processor,
     padding: Vec<[f64; 2]>,
     pos: usize,
+    glide: Option<Glide>,
+    rate: u32,
+    frame: i64,
+    started: bool,
 }
 impl Prepared {
-    fn new(processor: Processor, latency: usize) -> Box<Self> {
+    fn new(processor: Processor, latency: usize, rate: u32, glide: Option<Glide>) -> Box<Self> {
         let padding = vec![[0.; 2]; latency - processor.latency];
-        Box::new(Self {
+        let mut prepared = Box::new(Self {
             processor,
             padding,
             pos: 0,
-        })
+            rate,
+            glide,
+            frame: 0,
+            started: false,
+        });
+        if prepared
+            .recipe()
+            .is_some_and(|g| g.initial() != prepared.processor.settings.values[SEMITONES])
+        {
+            prepared.reset();
+        }
+        prepared
+    }
+    fn recipe(&self) -> Option<&Glide> {
+        self.glide
+            .as_ref()
+            .filter(|_| self.processor.settings.values[GLIDE_SOURCE] == 0.)
+    }
+    fn reset(&mut self) {
+        if let Some(g) = self.recipe() {
+            self.processor.set(SEMITONES, g.initial());
+        }
+        self.processor.reset();
+        self.padding.fill([0.; 2]);
+        self.pos = 0;
+        self.frame = 0;
+        self.started = false;
+    }
+    fn transport(&mut self, process: Process<'_>) {
+        if let Some(t) = process.transport
+            && t.flags.contains(TransportFlags::HAS_SECONDS_TIMELINE)
+        {
+            self.frame = (t.song_pos_seconds.to_float() * self.rate as f64).round() as i64;
+        }
     }
     fn tick(&mut self, x: [f64; 2], side: [f64; 2]) -> [f64; 2] {
+        // REAPER already timestamps downstream inserts on their input
+        // timeline. A silent negative PDC prefix must not advance analysis
+        // windows or transient peak subwindows before project frame zero.
+        let frame = self.frame;
+        self.frame = self.frame.saturating_add(1);
+        if !self.started {
+            if frame < 0 && x == [0.; 2] && side == [0.; 2] {
+                return [0.; 2];
+            }
+            self.started = true;
+        }
+        if let Some(g) = self.recipe() {
+            self.processor
+                .set(SEMITONES, g.value(frame.max(0) as u64, self.rate));
+        }
         let y = self.processor.tick(x, side);
         if self.padding.is_empty() {
             return y;
@@ -80,7 +133,36 @@ struct Shared<'a> {
     awaiting_audio: AtomicU32,
     initial: InitialState,
 }
-struct Main<'a>(&'a Shared<'a>, HostMainThreadHandle<'a>);
+// Host-only selector, appended after the existing pitch parameters.
+// Recipe playback uses the saved project clock. Host mode keeps the native
+// REAPER envelope editable, including for all older, curve-less projects.
+const SEMITONES: usize = 5;
+const GLIDE_SOURCE: usize = 8;
+fn host_params(kind: &str) -> Vec<Param> {
+    let mut spec = params(kind);
+    if kind == "pitch_shift" {
+        debug_assert_eq!(spec.len(), GLIDE_SOURCE);
+        debug_assert_eq!(spec[SEMITONES].name, "semitones");
+        spec.push(Param {
+            id: 0x474c4944,
+            name: "glide_source".into(),
+            min: 0.,
+            max: 1.,
+            default: 0.,
+            unit: "",
+            choices: &["project if present", "host"],
+            structural: false,
+        });
+    }
+    spec
+}
+// CLAP state changes and activation are main-thread operations. The audio
+// thread only sees a prepared private copy, never the RefCell.
+struct Main<'a>(
+    &'a Shared<'a>,
+    HostMainThreadHandle<'a>,
+    RefCell<Option<Glide>>,
+);
 struct AudioFx<'a> {
     shared: &'a Shared<'a>,
     active: Box<Prepared>,
@@ -124,7 +206,7 @@ impl PluginFactoryImpl for Factory {
             host,
             &self.0[i],
             move |host| {
-                let spec = params(kind);
+                let spec = host_params(kind);
                 let values = spec
                     .iter()
                     .map(|p| AtomicU64::new(p.default.to_bits()))
@@ -140,7 +222,7 @@ impl PluginFactoryImpl for Factory {
                     initial: InitialState::default(),
                 })
             },
-            |host, s| Ok(Main(s, host)),
+            |host, s| Ok(Main(s, host, RefCell::default())),
         ))
     }
 }
@@ -210,14 +292,21 @@ impl Shared<'_> {
 }
 impl PluginStateImpl for Main<'_> {
     fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
-        output.write_all(&self.0.settings().state())?;
+        let settings = self.0.settings();
+        let state = match self.2.borrow().as_ref() {
+            Some(g) => g
+                .encode(&settings)
+                .map_err(|_| PluginError::Message("pitch state too large"))?,
+            None => settings.state(),
+        };
+        output.write_all(&state)?;
         Ok(())
     }
     fn load(&self, input: &mut InputStream) -> Result<(), PluginError> {
         let mut bytes = Vec::new();
         input.take(65537).read_to_end(&mut bytes)?;
         let mut s = self.0.settings();
-        s.load_state(&bytes)
+        let glide = Glide::restore(&mut s, &bytes)
             .map_err(|_| PluginError::Message("invalid DSP state"))?;
         let rate = self.0.awaiting_audio.load(Acquire);
         if rate != 0 {
@@ -225,13 +314,19 @@ impl PluginStateImpl for Main<'_> {
             let engine = Processor::new(s.clone(), rate)
                 .map_err(|_| PluginError::Message("invalid saved configuration for host rate"))?;
             if engine.latency <= latency {
-                drop(self.0.initial.replace(Some(Prepared::new(engine, latency))));
+                drop(self.0.initial.replace(Some(Prepared::new(
+                    engine,
+                    latency,
+                    rate,
+                    glide.clone(),
+                ))));
                 // If a simultaneous first callback already took this processor
                 // it owns it. Otherwise withdraw a late offer and use the normal
                 // host restart path for structural changes.
                 if self.0.awaiting_audio.load(Acquire) != 0
                     || self.0.initial.replace(None).is_none()
                 {
+                    self.2.replace(glide);
                     for (dst, x) in self.0.values.iter().zip(s.values) {
                         dst.store(x.to_bits(), Release);
                     }
@@ -239,8 +334,13 @@ impl PluginStateImpl for Main<'_> {
                 }
             }
         }
+        let changed = glide.is_some() || self.2.borrow().is_some();
+        self.2.replace(glide);
         for (i, x) in s.values.into_iter().enumerate() {
             self.0.set(i, x);
+        }
+        if changed && self.0.restart_armed.swap(false, Relaxed) {
+            self.0.host.request_restart();
         }
         Ok(())
     }
@@ -259,6 +359,7 @@ impl PluginAudioPortsImpl for Main<'_> {
             channel_count: 2,
             port_type: Some(AudioPortType::STEREO),
             flags: AudioPortFlags::SUPPORTS_64BITS
+                | AudioPortFlags::PREFERS_64BITS
                 | AudioPortFlags::REQUIRES_COMMON_SAMPLE_SIZE
                 | if i == 0 {
                     AudioPortFlags::IS_MAIN
@@ -364,7 +465,12 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, Main<'a>> for AudioFx<'a> {
             .store(config.sample_rate.round() as u32, Release);
         Ok(Self {
             shared: s,
-            active: Prepared::new(processor, latency as usize),
+            active: Prepared::new(
+                processor,
+                latency as usize,
+                config.sample_rate.round() as u32,
+                main.2.borrow().clone(),
+            ),
             retired: None,
             first_block: true,
             buf: vec![[[0.; 2]; 2]; config.max_frames_count as usize],
@@ -376,13 +482,11 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, Main<'a>> for AudioFx<'a> {
         drop(self.shared.initial.replace(None));
     }
     fn reset(&mut self) {
-        self.active.processor.reset();
-        self.active.padding.fill([0.; 2]);
-        self.active.pos = 0;
+        self.active.reset();
     }
     fn process(
         &mut self,
-        _: Process,
+        process: Process,
         mut audio: Audio,
         events: Events,
     ) -> Result<ProcessStatus, PluginError> {
@@ -394,6 +498,7 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, Main<'a>> for AudioFx<'a> {
                 self.retired = Some(std::mem::replace(&mut self.active, recalled));
             }
         }
+        self.active.transport(process);
         let Some(b) = self.buf.get_mut(..n) else {
             return Err(PluginError::Message("unexpected block size"));
         };
@@ -462,6 +567,74 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn project_pitch_survives_pdc_block_events_and_state_recall() {
+        let rate = 8000;
+        let job = json!({"type":"pitch_shift","semitones":4,"automation":{"semitones":[
+            {"frame":303,"value":4,"shape":"smooth"},{"frame":3001,"value":-9},
+            {"frame":4673,"value":-4,"shape":"step"},{"frame":5900,"value":1}
+        ]}});
+        let recipe = Settings::parse(&job, rate, 4).unwrap();
+        let curve = Glide::from_settings(&recipe, rate).unwrap();
+        let state = curve.encode(&recipe).unwrap();
+        let mut settings = Settings::parse(&json!({"type":"pitch_shift"}), rate, 4).unwrap();
+        settings.specs = host_params("pitch_shift");
+        settings.values.push(0.);
+        let restored = Glide::restore(&mut settings, &state).unwrap().unwrap();
+        assert_eq!(restored.value(6002, 16000), -9.);
+        // A resaved project may hold the last envelope event, not the
+        // initial semitone value. The smoothing seed must survive this.
+        settings.values[SEMITONES] = -9.;
+        let saved = restored.encode(&settings).unwrap();
+        let restored = Glide::restore(&mut settings, &saved).unwrap();
+        let p = Processor::new(settings.clone(), rate).unwrap();
+        let latency = p.host_latency();
+        let mut host = Prepared::new(p, latency, rate, restored);
+        let audio: Vec<_> = (0..6400)
+            .map(|i| {
+                let v = (i as f64 * 0.045).sin() * 0.25;
+                [v, -v * 0.7]
+            })
+            .collect();
+        let mut expected = audio.clone();
+        Processor::new(recipe.clone(), rate)
+            .unwrap()
+            .apply(&mut expected, None, &|| Ok(()))
+            .unwrap();
+        assert!(expected.iter().any(|x| x[0].abs() > 0.01));
+        for block in [127, 1024] {
+            host.reset();
+            host.frame = -224;
+            for _ in 0..224 {
+                assert_eq!(host.tick([0.; 2], [0.; 2]), [0.; 2]);
+            }
+            for i in 0..audio.len() + latency {
+                if i % block == 0 || i % block == block - 1 {
+                    host.processor.set(SEMITONES, -2.);
+                }
+                let x = host.tick(audio.get(i).copied().unwrap_or_default(), [0.; 2]);
+                if i >= latency {
+                    assert_eq!(x, expected[i - latency], "block {block} frame {i}");
+                }
+            }
+        }
+        host.processor.set(GLIDE_SOURCE, 1.);
+        host.processor.set(SEMITONES, 7.);
+        host.tick([0.; 2], [0.; 2]);
+        assert_eq!(host.processor.settings.values[SEMITONES], 7.);
+        assert!(
+            Glide::restore(&mut settings, &recipe.state())
+                .unwrap()
+                .is_none()
+        );
+        for cut in [0, 4, 20, state.len() - 1] {
+            assert!(Glide::restore(&mut settings, &state[..cut]).is_err());
+        }
+        let mut invalid = state;
+        *invalid.last_mut().unwrap() = 9;
+        assert!(Glide::restore(&mut settings, &invalid).is_err());
+    }
+
+    #[test]
     fn activation_before_state_recall_matches_offline_from_frame_zero() {
         for (rate, job) in [
             (44100, json!({"type":"soft_clipper","preset":"drum_bus"})),
@@ -490,7 +663,11 @@ mod tests {
             let p = Processor::new(restored, rate).unwrap();
             assert!(latency >= p.latency);
             let mailbox = InitialState::default();
-            assert!(mailbox.replace(Some(Prepared::new(p, latency))).is_none());
+            assert!(
+                mailbox
+                    .replace(Some(Prepared::new(p, latency, rate, None)))
+                    .is_none()
+            );
             let mut active = mailbox.replace(None).unwrap();
             assert!(mailbox.replace(None).is_none());
             let mut src = vec![[0.; 2]; 1024];

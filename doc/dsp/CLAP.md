@@ -11,3 +11,13 @@
 外部侧链将键控音频发送到接收轨的 3/4 通道，将 dynamics 插件的 sidechain 设为 external。请勿再把同一键控信号并入 1/2。项目中的原始选段通常在备用 Take，按 T 可切换。缺少插件请先试听工程内的 Renders/Master.wav。
 
 For Windows x64, add the extracted folder to REAPER's CLAP search paths and rescan. Use the host parameter panel. Inputs 1/2 carry stereo audio, 3/4 carry the external sidechain. Use 4× or 8× oversampling. Keep this build with your project. Plugin parameters are stored in the RPP. Offline edits remain editable as alternate media takes.
+
+## 轨道滑音
+
+新版 `agent dsp export-rpp` 把轨道 `pitch_shift` 的 semitones 关键帧同时写入原生包络和插件状态。每个滑音最多 3800 个关键帧。使用配套插件加载。旧工程从 project.json 导出到新目录，避免覆盖人工编辑。旧 ALD1 状态保持宿主驱动。
+
+- `glide_source = project if present` 是默认值。存在内嵌曲线时，插件按宿主输入时间逐帧求值。重放不依赖宿主按块发送半音参数。调整 JSON 并重新导出可更新内嵌曲线。
+- 要直接拖动 REAPER 的 semitones 包络并听取结果，将 `glide_source` 设为 `host`。保存工程会保留选择。该模式的采样精度取决于宿主。未带曲线的插件、Take FX 和 Master FX 继续接受宿主事件。
+- 保持项目采样率、延迟补偿及 64 位处理。新导出的异采样率媒体在进入实时链前已转换为工程采样率，原始选段仍可切换。用零帧起播并渲染完整时间范围作抵消测试。中途跳转无法恢复此前的相位分析历史。
+
+For an exported track pitch glide, keep **glide_source** on **project if present** for sample-clock playback. Switch to **host** to hear manual edits to the REAPER semitone envelope. Re-export older sessions from their original recipes to include the curve. Compare a full bounce from zero at the project rate with PDC on.

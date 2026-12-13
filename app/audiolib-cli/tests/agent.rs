@@ -1169,6 +1169,41 @@ fn dsp_streaming_and_take_automation_match_after_latency_compensation() {
 }
 
 #[test]
+fn dsp_glide_exports_live_track_and_same_rate_media_with_original_take() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    wav(&root.join("glide.wav"), 0);
+    let job = json!({"project":{"sample_rate":16000,"tracks":[{
+        "id":"drop","items":[{"takes":[{"input":{"path":"glide.wav","end_frame":2400}}]}],
+        "effects":[{"type":"pitch_shift","semitones":2,"automation":{"semitones":[
+            {"frame":320,"value":2,"shape":"smooth"},{"frame":3200,"value":-10}]}}]
+    }]},"output":{"destination":"out","filename":"drop"}});
+    let exported = call(root, &["agent", "dsp", "export-rpp"], Some(job.clone()), 0);
+    let original = call(root, &["agent", "dsp", "render"], Some(job), 0);
+    assert_eq!(
+        exported["data"]["measurements"]["pcm_sha256"],
+        original["data"]["measurements"]["pcm_sha256"]
+    );
+    let path = root.join("out/drop");
+    let rpp = fs::read_to_string(path.join("SoundProject.rpp")).unwrap();
+    assert!(
+        rpp.contains("TAKE SEL")
+            && rpp.contains("org.audiolib.dsp.pitch_shift")
+            && rpp.contains("semitones / AudioLib")
+    );
+    for (folder, expected) in [("Media/Source", 8000u32), ("Media/Processed", 16000)] {
+        let file = fs::read_dir(path.join(folder))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let bytes = fs::read(&file).unwrap();
+        assert_eq!(&bytes[24..28], &expected.to_le_bytes());
+    }
+}
+
+#[test]
 fn dsp_transient_drop_extended_tail_and_editable_take() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -20,12 +20,21 @@ fn effects(text: &mut String, tag: &str, fx: &[Value], rate: u32, os: usize) -> 
     writeln!(text, "<{tag}\nSHOW 0\nLASTSEL 0\nDOCKED 0")?;
     for v in fx {
         let s = Settings::parse(v, rate, os)?;
+        // Track FX use the project clock. A Take envelope has an item-relative
+        // origin and must continue to follow the host when its item moves.
+        let state = if tag == "FXCHAIN"
+            && let Some(glide) = audiolib_dsp::glide::Glide::from_settings(&s, rate)
+        {
+            glide.encode(&s)?
+        } else {
+            s.state()
+        };
         let k = &s.kind;
         writeln!(
             text,
             "BYPASS 0 0 0\n<CLAP \"CLAP: AudioLib {k} (AudioLib)\" org.audiolib.dsp.{k} \"\"\nCFG 4 0 0 \"\"\n<IN_PINS\n>\n<STATE"
         )?;
-        for chunk in STANDARD.encode(s.state()).as_bytes().chunks(128) {
+        for chunk in STANDARD.encode(state).as_bytes().chunks(128) {
             writeln!(text, "{}", std::str::from_utf8(chunk)?)?;
         }
         writeln!(text, ">\n>\nFXID {}", id())?;
