@@ -391,7 +391,8 @@ fn discovery_validation_and_skill_are_library_independent() {
     );
     let skill = root.join("skills/audiolib-explorer");
     assert!(skill.join("SKILL.md").is_file());
-    for guide in ["sound-design.md", "waveform.md"] {
+    assert!(skill.join("audio-process/SKILL.md").is_file());
+    for guide in ["sound-design.md", "waveform.md", "dsp.md"] {
         assert!(skill.join("references").join(guide).is_file());
     }
     assert!(!skill.join("local-cli.json").exists());
@@ -935,5 +936,360 @@ fn server_snapshot_is_scoped_and_original_download_never_uses_preview() {
         0,
     );
     assert_eq!(export["data"]["items"][0]["frames"], 333);
+    let processed = call(
+        root,
+        &["agent", "dsp", "render"],
+        Some(
+            json!({"input":{"asset_ref":asset,"start_frame":4,"end_frame":20},"output":{"destination":"remote-dsp","format":"float64"}}),
+        ),
+        0,
+    );
+    assert_eq!(processed["data"]["frames"], 16);
+    assert_eq!(processed["data"]["bit_depth"], 64);
     assert_eq!(fs::read(profile.join("settings.json")).unwrap(), settings);
+}
+
+#[test]
+fn dsp_standalone_file_batch_and_relocated_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let path = root.join("连续.wav");
+    wav(&path, 40);
+    let original = fs::read(&path).unwrap();
+    let start = json!({"path":"连续.wav","start_frame":20,"end_frame":200});
+    let inspected = call(
+        root,
+        &["agent", "dsp", "analyze"],
+        Some(
+            json!({"input":start,"options":{"samples":true,"spectrum":true,"fft_size":256,"bins":100}}),
+        ),
+        0,
+    );
+    assert_eq!(inspected["data"]["samples"][0][0], 60. / 32768.);
+    let malformed = json!({"jobs":[{"input":start,"output":{"destination":"partial","filename":"one.wav"}},{"source":"wrong"}]});
+    call(root, &["agent", "dsp", "render"], Some(malformed), 2);
+    assert!(!root.join("partial").exists());
+    let dir = json!({"destination":".","filename":"连续.wav","format":"float64"});
+    let r = call(
+        root,
+        &["agent", "dsp", "render"],
+        Some(
+            json!({"jobs":[{"input":start,"output":dir,"effects":[{"type":"sample_edit","mode":"write","channel":0,"start_frame":2,"end_frame":3,"values":[0.3]}]},{"input":{"path":"missing.wav"},"output":dir}]}),
+        ),
+        3,
+    );
+    assert_eq!(r["data"]["succeeded"], 1);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let a = call(
+        root,
+        &["agent", "dsp", "analyze"],
+        Some(json!({"input":{"path":"连续_001.wav"},"options":{"samples":true}})),
+        0,
+    );
+    assert_eq!(a["data"]["samples"][2][0], 0.3);
+    assert_eq!(a["data"]["samples"][2][1], -62. / 32768.);
+    assert_eq!(a["data"]["samples"][3], inspected["data"]["samples"][3]);
+    call(
+        root,
+        &["agent", "dsp", "validate"],
+        Some(json!({"input":start,"effects":[{"type":"pitch_shift","semitones":200}]})),
+        2,
+    );
+    call(
+        root,
+        &["agent", "dsp", "validate"],
+        Some(
+            json!({"project":{"tracks":[{"id":"A","parent":"B"},{"id":"B","sends":[{"to":"A","sidechain":true}]}]}}),
+        ),
+        2,
+    );
+    let req = json!({"project":{"sample_rate":8000,"tracks":[
+{"id":"one","parent":"bus","volume_envelope":[[0,-6],[200,-2]],"pan_envelope":[[0,0],[120,0.3]],"sends":[{"to":"two","sidechain":true}],"items":[{"anchor":{"source_frame":30,"project_frame":130},"takes":[{"input":start,"effects":[{"type":"sample_edit","mode":"invert"},{"type":"filter","frequency_hz":500}]}]}]},
+{"id":"two","parent":"bus","items":[{"takes":[{"input":start}]}],"effects":[{"type":"compressor","sidechain":"external"}]},
+{"id":"bus"}]},"quality":{"oversampling":8},"output":{"attenuation_db":-3,"destination":".","filename":"session","stems":true}});
+    let p = call(root, &["agent", "dsp", "export-rpp"], Some(req), 0);
+    assert_eq!(p["data"]["measurements"]["frames"], 300);
+    assert_eq!(p["data"]["stems"].as_array().unwrap().len(), 3);
+    let moved = root.join("moved");
+    fs::rename(root.join("session"), &moved).unwrap();
+    let text = fs::read_to_string(moved.join("SoundProject.rpp")).unwrap();
+    assert!(
+        !text.contains("连续.wav")
+            && text.contains("TAKE SEL")
+            && text.contains("ISBUS 1 1")
+            && text.contains("VOLENV2")
+            && text.contains("PANENV2")
+            && text.contains("org.audiolib.dsp.compressor")
+    );
+    fs::rename(&path, root.join("unavailable.wav")).unwrap();
+    let again = call(
+        root,
+        &[
+            "agent",
+            "dsp",
+            "render",
+            "--project-file",
+            "moved/project.json",
+        ],
+        Some(json!({"output":{"destination":".","filename":"rerender"}})),
+        0,
+    );
+    assert_eq!(
+        again["data"]["measurements"]["pcm_sha256"],
+        p["data"]["measurements"]["pcm_sha256"]
+    );
+    assert!(!root.join("profile/library.db").exists());
+}
+
+#[test]
+fn dsp_library_reference_uses_original_and_rejects_replacement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let sounds = fixture(root);
+    let page = call(root, &["agent", "search", "metal"], None, 0);
+    let reference = &page["data"]["results"][0]["asset_ref"];
+    let request = json!({"input":{"asset_ref":reference},"output":{"destination":"out"},"effects":[{"type":"compressor","threshold_db":-22}]});
+    let a = call(root, &["agent", "dsp", "render"], Some(request.clone()), 0);
+    assert_eq!(a["data"]["working_rate"], 32000);
+    fs::write(sounds.join("metal door 开.wav"), "truncated").unwrap();
+    let b = call(root, &["agent", "dsp", "render"], Some(request), 1);
+    assert_eq!(b["error_code"], "STALE_ASSET");
+    assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 1);
+}
+
+#[test]
+fn dsp_tool_inventory_mono_edits_and_alignment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let list = call(root, &["agent", "dsp", "list"], None, 0);
+    let tools = list["data"]["tools"].as_array().unwrap();
+    assert_eq!(tools.iter().filter(|x| x["clap"] == true).count(), 14);
+    for k in tools {
+        let spec = call(
+            root,
+            &[
+                "agent",
+                "dsp",
+                "describe",
+                "--tool",
+                k["id"].as_str().unwrap(),
+            ],
+            None,
+            0,
+        );
+        assert!(spec["data"]["parameters"].is_object() || spec["data"]["parameters"].is_array());
+    }
+    let path = root.join("pulse.wav");
+    wav(&path, 0);
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[22..24].copy_from_slice(&1u16.to_le_bytes());
+    bytes[28..32].copy_from_slice(&16000u32.to_le_bytes());
+    bytes[32..34].copy_from_slice(&2u16.to_le_bytes());
+    bytes[44..].fill(0);
+    bytes[2044..2046].copy_from_slice(&12345i16.to_le_bytes());
+    fs::write(path, &bytes).unwrap();
+    let input = json!({"path":"pulse.wav","start_frame":100,"end_frame":1500});
+    let aligned = call(
+        root,
+        &["agent", "dsp", "align"],
+        Some(json!({"input":input,"reference":{"path":"pulse.wav"}})),
+        0,
+    );
+    assert_eq!(aligned["data"]["offset_frames"], 100);
+    assert_eq!(aligned["data"]["confidence"], 1.);
+    let r = call(
+        root,
+        &["agent", "dsp", "render"],
+        Some(
+            json!({"input":input,"effects":[{"type":"sample_edit","mode":"write","start_frame":899,"end_frame":900,"channel":0,"values":[0.11]}],"output":{"destination":"."}}),
+        ),
+        0,
+    );
+    assert_eq!(r["data"]["bit_depth"], 64);
+    let read = call(
+        root,
+        &["agent", "dsp", "analyze"],
+        Some(
+            json!({"input":{"path":r["data"]["path"],"start_frame":898,"end_frame":901},"options":{"samples":true}}),
+        ),
+        0,
+    );
+    assert_eq!(
+        read["data"]["samples"],
+        json!([[0.], [0.11], [12345. / 32768.]])
+    );
+}
+
+#[test]
+fn dsp_streaming_and_take_automation_match_after_latency_compensation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fixture(root);
+    let page = call(root, &["agent", "search", "aaa", "--type", "all"], None, 0);
+    let asset = &page["data"]["results"][0]["asset_ref"];
+    assert!(asset.is_string());
+    let selected = json!({"asset_ref":asset,"start_frame":100,"end_frame":1100});
+    let rendered = call(
+        root,
+        &["agent", "dsp", "render"],
+        Some(json!({"input":selected,"output":{"destination":"out"}})),
+        0,
+    );
+    assert_eq!(rendered["data"]["frames"], 1000);
+    let media = json!({"path":"素材 and sounds/wood door.BWF"});
+    let fx = json!([{"type":"filter","phase":"linear","frequency_hz":2000},{"type":"compressor","automation":{"output_db":[{"frame":0,"value":-12},{"frame":4000,"value":0}]}}]);
+    let stream = call(
+        root,
+        &["agent", "dsp", "render"],
+        Some(json!({"input":media,"effects":fx,"output":{"destination":"out"}})),
+        0,
+    );
+    let project = call(
+        root,
+        &["agent", "dsp", "render"],
+        Some(
+            json!({"project":{"sample_rate":8000,"tracks":[{"id":"one","items":[{"takes":[{"input":media,"effects":fx}]}]}]},"output":{"destination":"out"}}),
+        ),
+        0,
+    );
+    assert_eq!(
+        stream["data"]["pcm_sha256"],
+        project["data"]["measurements"]["pcm_sha256"]
+    );
+    let clipping = call(
+        root,
+        &["agent", "dsp", "render"],
+        Some(
+            json!({"input":media,"effects":[{"type":"compressor","ratio":1,"output_db":36}],"output":{"destination":"out","filename":"unsafe.wav","format":"pcm24"}}),
+        ),
+        1,
+    );
+    assert_eq!(clipping["error_code"], "PCM_CLIPPING");
+    assert!(!root.join("out/unsafe.wav").exists());
+}
+
+#[test]
+fn dsp_transient_drop_extended_tail_and_editable_take() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("hit.wav");
+    wav(&file, 0);
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[44..].fill(0);
+    bytes[44 + 7999 * 4..][..2].copy_from_slice(&24000i16.to_le_bytes());
+    fs::write(file, bytes).unwrap();
+    let fx = json!([
+        {"type":"multiband_transient_shaper","preset":"drum_punch","automation":{"band2.attack_db":[{"frame":0,"value":0},{"frame":7200,"value":4}]}},
+        {"type":"bass_drop_shaper","preset":"sub_drop"}]);
+    let job = json!({"input":{"path":"hit.wav"},"effects":fx,"output":{"destination":"out","tail_ms":400}});
+    let valid = call(root, &["agent", "dsp", "validate"], Some(job.clone()), 0);
+    assert_eq!(valid["data"]["tail_frames"], 3200);
+    let render = call(root, &["agent", "dsp", "render"], Some(job.clone()), 0);
+    assert_eq!(render["data"]["frames"], 11200);
+    let wav = fs::read(render["data"]["path"].as_str().unwrap()).unwrap();
+    let pcm = &wav[wav.len() - 11200 * 8..];
+    let peak = pcm[9000 * 8..9600 * 8]
+        .chunks_exact(8)
+        .map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()).abs())
+        .fold(0., f32::max);
+    assert!(peak > 0.001, "missing dispersion tail {peak}");
+    let project = call(root, &["agent", "dsp", "export-rpp"], Some(job), 0);
+    assert_eq!(
+        project["data"]["measurements"]["pcm_sha256"],
+        render["data"]["pcm_sha256"]
+    );
+    let project_path = Path::new(project["data"]["path"].as_str().unwrap());
+    let rpp = fs::read_to_string(project_path.join("SoundProject.rpp")).unwrap();
+    assert!(
+        rpp.contains("org.audiolib.dsp.multiband_transient_shaper")
+            && rpp.contains("band2.attack_db")
+            && rpp.contains("org.audiolib.dsp.bass_drop_shaper")
+    );
+    let saved: Value =
+        serde_json::from_slice(&fs::read(project_path.join("project.json")).unwrap()).unwrap();
+    assert_eq!(saved["tracks"][0]["items"][0]["length"], 11200);
+    for bad in [
+        json!({"type":"bass_drop_shaper","mode":"cascade","stages":3.5}),
+        json!({"type":"bass_drop_shaper","mode":"linear","q":0.8}),
+        json!({"type":"bass_drop_shaper","high_hz":4200}),
+        json!({"type":"bass_drop_shaper","low_hz":500,"high_hz":550}),
+        json!({"type":"multiband_transient_shaper","band1.attack_db":32}),
+        json!({"type":"multiband_transient_shaper","preset":"drum_punch","band4.attack_db":5}),
+        json!({"type":"eq","automation":{"band2.gain_db":[{"frame":0,"value":3}]}}),
+        json!({"type":"multiband_compressor","crossover3":3200}),
+        json!({"type":"multiband_transient_shaper","lookahead_ms":12}),
+        json!({"type":"multiband_transient_shaper","sidechain":"external"}),
+    ] {
+        call(
+            root,
+            &["agent", "dsp", "validate"],
+            Some(json!({"input":{"path":"hit.wav"},"effects":[bad]})),
+            2,
+        );
+    }
+}
+
+#[test]
+fn dsp_maximizer_verifies_encoded_peaks_and_reaper_premix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let src = root.join("pulses.wav");
+    wav(&src, 0);
+    let mut data = fs::read(&src).unwrap();
+    // A discontinuous quarter-rate tone includes between-sample overs and
+    // abrupt boundaries at both ends of the file.
+    for (i, frame) in data[44..].chunks_exact_mut(4).enumerate() {
+        let x = if i % 4 < 2 { 28100i16 } else { -28100i16 };
+        frame[..2].copy_from_slice(&x.to_le_bytes());
+        frame[2..].copy_from_slice(&(x / 2).to_le_bytes());
+    }
+    fs::write(&src, data).unwrap();
+    let input = json!({"path":"pulses.wav"});
+    let last = json!({"type":"maximizer","preset":"premix","ceiling_db":-2.0,"drive_db":9});
+    for (format, os) in [("float32", 4), ("pcm16", 8), ("pcm24", 4), ("float64", 8)] {
+        let r = call(
+            root,
+            &["agent", "dsp", "render"],
+            Some(json!({"input":input,"effects":[last],
+            "quality":{"oversampling":os},"output":{"destination":"out","format":format}})),
+            0,
+        );
+        let v = &r["data"];
+        assert!(v["maximizer"]["peak_reduction_db"].as_f64().unwrap() > 6.);
+        assert_eq!(v["maximizer"]["ceiling_dbtp"], -2.);
+        let a = call(
+            root,
+            &["agent", "dsp", "analyze"],
+            Some(json!({"input":{"path":v["path"]}})),
+            0,
+        );
+        assert_eq!(a["data"]["frames"], 8000);
+        let dbtp = &a["data"]["measurements"]["true_peak_dbtp"];
+        assert_eq!(dbtp, &v["measurements"]["true_peak_dbtp"]);
+        assert!((-2.6..=-2.).contains(&dbtp.as_f64().unwrap()));
+    }
+    let p = json!({"project":{"sample_rate":8000,"tracks":[{"id":"low","items":[{"takes":[{"input":input,"effects":[
+        {"type":"soft_clipper","preset":"round","automation":{"drive_db":[{"frame":0,"value":1},{"frame":4000,"value":5}]}}]}]}],
+        "effects":[{"type":"multiband_compressor","preset":"premix_bass","automation":{"band1.clip_mix":[{"frame":0,"value":0.4},{"frame":6800,"value":0.9}]}}]}],
+        "master":[last]},"output":{"destination":"out","filename":"mix"}});
+    let r = call(root, &["agent", "dsp", "export-rpp"], Some(p), 0);
+    assert_eq!(r["data"]["measurements"]["maximizer"]["ceiling_dbtp"], -2.);
+    let rpp = fs::read_to_string(root.join("out/mix/SoundProject.rpp")).unwrap();
+    assert!(
+        rpp.contains("org.audiolib.dsp.soft_clipper")
+            && rpp.contains("org.audiolib.dsp.maximizer")
+            && rpp.contains("band1.clip_mix")
+    );
+    for bad in [
+        json!({"type":"maximizer","lookahead_ms":0}),
+        json!({"type":"soft_clipper","knee_db":-1}),
+        json!({"type":"multiband_compressor","bands":[{"mode":"invalid"},{}]}),
+    ] {
+        call(
+            root,
+            &["agent", "dsp", "validate"],
+            Some(json!({"input":input,"effects":[bad]})),
+            2,
+        );
+    }
 }

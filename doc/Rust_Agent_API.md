@@ -21,7 +21,7 @@ AudioLibCli agent ai-search "科幻爆炸" --engine offline --layers
 AudioLibCli agent skill export --to .agents/skills
 ```
 
-最后一条在目标父目录创建独立的 `audiolib-explorer/`，含指令、Agent 配置与四份参考文档。已有同名目录会保留并返回失败。将它放在支持 `SKILL.md` 的 Agent 能发现的技能目录中。Skill 已内嵌于 CLI，不依赖源码、Python 或原有关键词 Skill。导出不会安装程序或复制个人配置。
+最后一条在目标父目录创建独立的 `audiolib-explorer/`，含指令、Agent 配置与七份参考文档。已有同名目录会保留并返回失败。将它放在支持 `SKILL.md` 的 Agent 能发现的技能目录中。Skill 已内嵌于 CLI，不依赖源码、Python 或原有关键词 Skill。导出不会安装程序或复制个人配置。
 
 ### 让 Codex 在其他项目里找到 AudioLib
 
@@ -98,6 +98,10 @@ if (!$receipt.success) { throw $receipt.error }
 每组普通词按 AND 匹配，每条最多 500 字符，一次最多 12 组。独立提交同义词。主搜索范围 `main` 含文件名及 Metadata，可选 `filename`、`path`、`all`。后两者需要目录索引就绪。默认只取在库且后缀为 .wav 或 .bwf 的记录，大小写不敏感，筛选在计数和分页前完成。用 `--type all` 放宽格式。可限定目录、专辑、时长、采样率、位深、声道、收藏、颜色、标签及可见性，字段见 `describe search`。
 
 `groups` 保留各组查询、引用列表、计数及游标。`total_count_exact=false` 表示下界。`results` 按组轮流取样并去重，`matched_queries` 为匹配组的零基下标。`truncated_merge=true` 时还有组内候选可用。分页按组计算，续查时保留原筛选，单独提交该组并使用 `next_cursor` 或增加 `offset`。把返回的 next_cursor 交给单组 search 的 `--cursor`，保持原查询和页大小。CLI 复核上页末条记录，遇到 `STALE_CURSOR` 时从头查询。多次调用之间的本地库仍可能更新。没有完整计数时不要推测跨组总量。
+
+## Agent DSP
+
+先用 `agent dsp list` 检查当前版本的工具清单、调用文档及 Skill 位置。参数和预设用 `agent dsp describe --tool <id>` 获取。支持 `analyze`、`align`、`validate`、`render` 和 `export-rpp`。输入可为显式 WAV/BWF 路径或同一库的 `asset_ref`。工程可使用相对媒体路径，渲染只创建新文件。单输入可用 `output.tail_ms` 延长末端。多段瞬态与色散使用 `multiband_transient_shaper` 和 `bass_drop_shaper`。参见 [Bass Drop 制作指南](dsp/Bass_Drop.md)。详细参数、限制、REAPER 维护方式及验证范围见 [DSP 调用 README](dsp/README.md) 与 [Skill 参考](../.agents/skills/audiolib-explorer/references/dsp.md)。
 
 ## Agent 彩色 Waveform 与动态参考
 

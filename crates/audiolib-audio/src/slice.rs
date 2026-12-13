@@ -545,3 +545,105 @@ fn decode_flac(
 #[cfg(test)]
 #[path = "slice_tests.rs"]
 mod tests;
+
+/// A stable PCM/float handle for offline DSP. No playback precision conversion.
+pub struct PcmReader64 {
+    file: File,
+    before: Metadata,
+    path: std::path::PathBuf,
+    info: WavInfo,
+}
+impl PcmReader64 {
+    /// Accept uncompressed mono or stereo original media, never preview streams.
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut file = open_original(path)?;
+        let before = file.metadata()?;
+        let info = read_info_reader(&mut file, before.len(), false, false)?;
+        let m = &info.metadata;
+        if !(1..=2).contains(&m.channels)
+            || !(8000..=384000).contains(&m.sample_rate)
+            || m.frames == 0
+            || info.pcm_layout.is_none()
+        {
+            return Err(invalid(
+                "DSP requires mono/stereo PCM or float audio at 8–384 kHz",
+            ));
+        }
+        Ok(Self {
+            file,
+            before,
+            path: path.into(),
+            info,
+        })
+    }
+    /// Original sample rate, channel count and frame extent.
+    pub fn metadata(&self) -> &audiolib_core::AudioMetadata {
+        &self.info.metadata
+    }
+    /// Read exactly the requested frames. Mono is duplicated for stereo DSP.
+    pub fn read_at(&mut self, start: u64, out: &mut [[f64; 2]]) -> Result<()> {
+        if start > self.info.metadata.frames || out.len() as u64 > self.info.metadata.frames - start
+        {
+            return Err(invalid("PCM range outside original"));
+        }
+        let align = self.info.block_align as usize;
+        let layout = self.info.pcm_layout.unwrap();
+        let bytes = layout.bytes_per_sample as usize;
+        let n = self.info.metadata.channels as usize;
+        if bytes * n > align {
+            return Err(invalid("Invalid DSP block alignment"));
+        }
+        self.file.seek(SeekFrom::Start(
+            self.info.data_offset + start * align as u64,
+        ))?;
+        let block = (256 * 1024 / align).max(1);
+        let mut buf = vec![0; block.min(out.len()) * align];
+        for chunk in out.chunks_mut(block) {
+            self.file.read_exact(&mut buf[..chunk.len() * align])?;
+            for (frame, data) in chunk.iter_mut().zip(buf.chunks_exact(align)) {
+                let l = layout.decode64(&data[..bytes]);
+                let r = if n == 2 {
+                    layout.decode64(&data[bytes..2 * bytes])
+                } else {
+                    l
+                };
+                if !l.is_finite() || !r.is_finite() {
+                    return Err(invalid("Non-finite PCM sample"));
+                }
+                *frame = [l, r];
+            }
+        }
+        self.verify()
+    }
+    /// Reject replacement or modification during a render.
+    pub fn verify(&self) -> Result<()> {
+        if !same_source(&self.before, &std::fs::metadata(&self.path)?) {
+            return Err(invalid("SOURCE_CHANGED: original replaced"));
+        }
+        Ok(())
+    }
+}
+/// WAV/RF64 header for generated mono/stereo output.
+pub fn render_header(
+    frames: u64,
+    rate: u32,
+    channels: u16,
+    bits: u16,
+    float: bool,
+) -> Result<Vec<u8>> {
+    if !(1..=2).contains(&channels)
+        || !(8000..=384000).contains(&rate)
+        || !matches!((bits, float), (16 | 24 | 32, false) | (32 | 64, true))
+    {
+        return Err(invalid("Invalid render format"));
+    }
+    OutputFormat {
+        channels,
+        rate,
+        bytes: bits / 8,
+        valid_bits: bits,
+        mask: 0,
+        float,
+    }
+    .header(frames)
+}
