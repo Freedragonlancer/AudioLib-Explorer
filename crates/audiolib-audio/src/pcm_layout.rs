@@ -62,4 +62,33 @@ impl PcmLayout {
             },
         }
     }
+
+    pub fn decode64(self, bytes: &[u8]) -> f64 {
+        match self.kind {
+            SampleKind::Unsigned => (f64::from(bytes[0]) - 128.0) / 128.0,
+            SampleKind::Signed => {
+                let width = bytes.len();
+                let mut word = [0_u8; 4];
+                let value = match self.endian {
+                    ByteOrder::Little => {
+                        word[..width].copy_from_slice(bytes);
+                        i32::from_le_bytes(word)
+                    }
+                    ByteOrder::Big => {
+                        word[4 - width..].copy_from_slice(bytes);
+                        i32::from_be_bytes(word)
+                    }
+                };
+                let shift = 32 - width * 8;
+                ((value << shift) >> shift) as f64 / (1_u64 << (width * 8 - 1)) as f64
+            }
+            SampleKind::Float => match (self.endian, bytes.len()) {
+                (ByteOrder::Little, 4) => f32::from_le_bytes(bytes.try_into().unwrap()) as f64,
+                (ByteOrder::Big, 4) => f32::from_be_bytes(bytes.try_into().unwrap()) as f64,
+                (ByteOrder::Little, 8) => f64::from_le_bytes(bytes.try_into().unwrap()),
+                (ByteOrder::Big, 8) => f64::from_be_bytes(bytes.try_into().unwrap()),
+                _ => unreachable!("validated PCM layout"),
+            },
+        }
+    }
 }

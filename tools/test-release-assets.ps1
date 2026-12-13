@@ -182,12 +182,12 @@ try {
     $repo = Join-Path $testRoot 'repo'
     $tools = Join-Path $repo 'tools'
     $skill = Join-Path $repo '.agents/skills/audiolib-explorer'
-    $null = New-Item -ItemType Directory -Path $tools,"$skill/agents","$skill/references" -Force
+    $null = New-Item -ItemType Directory -Path $tools,"$skill/agents","$skill/references","$skill/audio-process" -Force
     Copy-Item -LiteralPath $validator,(Join-Path $PSScriptRoot 'package-agent-skill.ps1') -Destination $tools
     $pack = Join-Path $tools 'package-agent-skill.ps1'
     $fixtureFiles = @('SKILL.md','agents/openai.yaml','references/asset-export.md',
         'references/cli-api.md','references/desktop-control.md','references/semantic-search.md',
-        'references/waveform.md','references/sound-design.md')
+        'references/waveform.md','references/sound-design.md','references/dsp.md','audio-process/SKILL.md')
     foreach ($file in $fixtureFiles) { [IO.File]::WriteAllText((Join-Path $skill $file), "public $file") }
     [IO.File]::WriteAllText("$skill/local-cli.json", '{"cli_path":"private"}')
     $PSNativeCommandUseErrorActionPreference = $true

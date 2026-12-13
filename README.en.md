@@ -169,6 +169,16 @@ Choose **Local reference (offline)** in **Settings → AI Search…** to work wi
 
 Cloud keyword search is optional and the provider may charge for requests. A request includes the description, prompt and a limited reference excerpt. The app does not automatically attach audio, file paths or library Metadata. Server relay is off by default. See [model settings and privacy](doc/Rust_AI_Search.md).
 
+## Agent DSP and REAPER
+
+Run `AudioLibCli agent dsp list` to discover the available tools and `AudioLibCli agent dsp describe --tool compressor` to inspect parameters. Use a local WAV/BWF or an authorized library reference for 4× or 8× processing, sample and spectral edits, pitch, speed and layered mixing. Export a REAPER project with editable tracks, items and takes. Check `agent capabilities` first when using an older build.
+
+Shape attacks and decays with the multiband transient shaper. See the [Bass Drop Shaper guide](doc/dsp/Bass_Drop.md) for cascaded all-pass stages, linear group-delay sweeps and layering examples.
+
+For premixing, try the [8× example](doc/dsp/README.md#预混响度与低频) with per-band soft clipping, a standalone Soft Clipper and a stereo-linked Maximizer with bass-sensitive release and true-peak control.
+
+See the [DSP guide](doc/dsp/README.md), [Agent Skill](.agents/skills/audiolib-explorer/SKILL.md), [Audio Process subskill](.agents/skills/audiolib-explorer/audio-process/SKILL.md), [DSP examples](.agents/skills/audiolib-explorer/references/dsp.md) and [Windows x64 CLAP installation](doc/dsp/CLAP.md).
+
 ## Documentation
 
 The [documentation index](doc/INDEX.md) separates current guides from historical design notes. Many guides under `doc/` are written in Chinese, including [architecture](doc/Rust_Architecture.md), [validation notes](doc/Rust_Validation.md) and the [versioning policy](doc/Rust_Versioning.md). Contributor rules are in [AGENTS.md](AGENTS.md).

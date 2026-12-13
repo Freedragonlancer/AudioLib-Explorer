@@ -6,6 +6,9 @@ AudioLib Explorer uses Rust components and the Windows audio stack. The portable
 | --- | --- | --- |
 | Slint 1.17.1 | Desktop interface and software rendering | Tri-licensed: GPL-3.0-only OR Slint Royalty-free License 2.0 OR Slint commercial license. This project uses Slint under GPL-3.0-only |
 | rusqlite / SQLite | Library storage and FTS5 | MIT / SQLite public domain |
+| RustFFT 6.4.1 | Spectral edits and FIR convolution | MIT OR Apache-2.0 |
+| audio-stretch 0.1.0 | Fixed-duration pitch shifting based on Signalsmith Stretch | MIT |
+| Clack 0.2.0 and clap-sys 0.5.0 | Separate CLAP effect library | MIT OR Apache-2.0 |
 | CPAL 0.18.2 | WASAPI / ASIO output | Apache-2.0 |
 | Symphonia 0.6.1, including FLAC, Ogg and Vorbis components | Streaming WAV/PCM/ADPCM, FLAC and Ogg Vorbis decoding; Opus playback is not enabled | MPL-2.0 |
 | csv / csv-core 1.4.0 / 0.1.13 | Streaming RFC 4180 vendor tables | Unlicense OR MIT |

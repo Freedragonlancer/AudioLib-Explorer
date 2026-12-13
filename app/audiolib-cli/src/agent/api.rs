@@ -4,6 +4,7 @@ use super::*;
 use std::io::Read;
 
 pub(super) const OPS: &[&str] = &[
+    "dsp",
     "capabilities",
     "describe",
     "libraries",
@@ -94,6 +95,26 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                 f["engine"] = json!({"type":"string","enum":["offline","configured"]});
                 example = json!({"intent":"科幻爆炸","engine":"offline","layers":true});
             }
+        }
+        "dsp" => {
+            f["action"] = json!({"type":"string","enum":["list","describe","analyze","align","validate","render","export-rpp"]});
+            required.push("action");
+            for name in [
+                "input",
+                "reference",
+                "quality",
+                "project",
+                "output",
+                "options",
+            ] {
+                f[name] = json!({"type":"object"});
+            }
+            for name in ["effects", "jobs"] {
+                f[name] = json!({"type":"array","items":{"type":"object"}});
+            }
+            f["tool"] = s.clone();
+            f["project_file"] = s.clone();
+            example = json!({"action":"render","input":{"path":"input.wav"},"effects":[{"type":"filter","mode":"highpass","frequency_hz":35}],"quality":{"oversampling":4},"output":{"destination":"Renders","filename":"Processed.wav"}});
         }
         "describe" => {
             f["operation"] = json!({"type":"string","enum":OPS});
@@ -398,7 +419,20 @@ pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
             };
         }
     }
-    validate(&input, spec)?;
+    if op == "dsp" {
+        for (k, x) in input.as_object().unwrap() {
+            let field = &spec["properties"][k];
+            ensure!(!field.is_null(), "Unknown DSP field {k}");
+            match field["type"].as_str() {
+                Some("object") => ensure!(x.is_object(), "Expected object for {k}"),
+                Some("array") => ensure!(x.is_array(), "Expected array for {k}"),
+                _ => validate(x, field)?,
+            }
+        }
+        ensure!(input["action"].is_string(), "DSP action required");
+    } else {
+        validate(&input, spec)?;
+    }
     if matches!(op, "waveform" | "reapeaks") {
         if input["metrics"] == true {
             ensure!(

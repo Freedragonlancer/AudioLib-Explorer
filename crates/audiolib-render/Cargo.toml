@@ -1,0 +1,18 @@
+[package]
+name = "audiolib-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+audiolib-dsp = { path = "../audiolib-dsp" }
+audiolib-core = { path = "../audiolib-core" }
+audiolib-audio = { path = "../audiolib-audio", default-features = false }
+sha2.workspace = true
+uuid.workspace = true
+tempfile.workspace = true
+base64 = "=0.23.1"

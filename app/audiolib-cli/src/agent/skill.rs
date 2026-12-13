@@ -11,9 +11,11 @@ const FILES: &[(&str, &str)] = files!(
     "references/semantic-search.md",
     "references/waveform.md",
     "references/sound-design.md",
+    "references/dsp.md",
     "references/cli-api.md",
     "references/asset-export.md",
     "references/desktop-control.md",
+    "audio-process/SKILL.md",
     "SKILL.md"
 );
 
@@ -34,6 +36,7 @@ pub(super) fn export(root: &str, bind_cli: bool) -> Result<Value> {
         .context("Choose a fresh skill directory. Existing skills are preserved")?;
     fs::create_dir(dest.join("agents"))?;
     fs::create_dir(dest.join("references"))?;
+    fs::create_dir(dest.join("audio-process"))?;
     if let Some(bytes) = binding {
         fs::File::create_new(dest.join("local-cli.json"))?.write_all(&bytes)?;
     }

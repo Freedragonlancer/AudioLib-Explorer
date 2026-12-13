@@ -16,6 +16,7 @@ mod audio_range;
 mod audio_source;
 pub mod compatibility;
 pub mod config;
+pub mod dsp;
 pub mod library;
 pub mod list_waveform;
 pub mod list_waveform_i8;

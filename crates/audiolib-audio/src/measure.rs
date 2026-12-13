@@ -102,9 +102,9 @@ impl Powers {
                 .collect(),
         }
     }
-    pub(crate) fn push(&mut self, frame: &[f32]) -> bool {
+    pub(crate) fn push<T: Copy + Into<f64>>(&mut self, frame: &[T]) -> bool {
         for (ch, &sample) in self.channels.iter_mut().zip(frame) {
-            let y = ch.high_pass.push(ch.shelf.push(f64::from(sample)));
+            let y = ch.high_pass.push(ch.shelf.push(sample.into()));
             ch.block += y * y;
         }
         self.count += 1;
@@ -177,7 +177,8 @@ impl Channel {
     }
 }
 
-pub(crate) struct Meter {
+/// Accumulates PCM measurements for a known nonempty interval.
+pub struct Meter {
     frames: u64,
     pos: u64,
     edge: u64,
@@ -188,7 +189,8 @@ pub(crate) struct Meter {
     gates: Vec<f64>,
 }
 impl Meter {
-    pub(crate) fn new(rate: u32, channels: u16, frames: u64) -> Self {
+    /// Initialize with the rate, channel count and total number of frames.
+    pub fn new(rate: u32, channels: u16, frames: u64) -> Self {
         Self {
             frames,
             pos: 0,
@@ -200,9 +202,10 @@ impl Meter {
             gates: vec![],
         }
     }
-    pub(crate) fn push(&mut self, frame: &[f32]) {
+    /// Supply one complete interleaved frame in its original precision.
+    pub fn push<T: Copy + Into<f64>>(&mut self, frame: &[T]) {
         for (ch, &x) in self.channels.iter_mut().zip(frame) {
-            let x = f64::from(x);
+            let x = x.into();
             ch.sample(x);
             ch.sum += x * x;
             if self.pos == 0 {
@@ -221,7 +224,7 @@ impl Meter {
             }
         }
         if let &[l, r] = frame {
-            let (l, r) = (f64::from(l), f64::from(r));
+            let (l, r): (f64, f64) = (l.into(), r.into());
             self.cross += l * r;
             self.fold += ((l + r) / 2.).powi(2);
         }
@@ -238,7 +241,8 @@ impl Meter {
         self.pos += 1;
     }
 
-    pub(crate) fn finish(mut self) -> Measurements {
+    /// Complete true peak padding and gating and return the measurements.
+    pub fn finish(mut self) -> Measurements {
         let mut peak = 0f64;
         for channel in &mut self.channels {
             for _ in 0..11 {

@@ -2,6 +2,7 @@
 //! Versioned, non-interactive API. Ordinary CLI and desktop settings stay independent.
 mod api;
 mod assets;
+mod dsp;
 mod reapeaks;
 mod search;
 mod skill;
@@ -68,6 +69,7 @@ pub(super) fn main(args: &[String], database: &Option<PathBuf>) -> std::process:
 
 fn code(e: &anyhow::Error) -> &'static str {
     for key in [
+        "PCM_CLIPPING",
         "STALE_ASSET",
         "STALE_SELECTION",
         "STALE_CURSOR",
@@ -118,6 +120,7 @@ fn execute(
     cancel: &Arc<AtomicBool>,
 ) -> Result<Value> {
     match op {
+        "dsp" => return dsp::run(input, database, cancel),
         "reapeaks" => return reapeaks::read(input, cancel),
         "describe" => return api::describe(input["operation"].as_str().unwrap()),
         "skill" => return skill::export(string(input, "destination")?, input["bind_cli"] == true),
@@ -140,7 +143,7 @@ fn execute(
                 .is_some_and(|store| store.selected().is_some());
             return Ok(
                 json!({"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,
-                "operations":api::OPS,"desktop":info,"configured_profile":ai,"offline_ai":true,
+                "operations":api::OPS,"dsp":dsp::summary(),"desktop":info,"configured_profile":ai,"offline_ai":true,
                 "sources":config.as_ref().ok().map(source::libraries),"config_readable":config.is_ok(),
                 "limits":{"input_bytes":1048576,"queries":12,"query_chars":500,"limit":500,"exports":100,"edits":100,"waveform_buckets":2048,"waveform_channel_buckets":32768}}),
             );
