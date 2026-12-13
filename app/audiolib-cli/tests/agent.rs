@@ -398,10 +398,20 @@ fn discovery_validation_and_skill_are_library_independent() {
     let skill = root.join("skills/audiolib-explorer");
     assert!(skill.join("SKILL.md").is_file());
     assert!(skill.join("audio-process/SKILL.md").is_file());
-    for guide in ["sound-design.md", "waveform.md", "dsp.md"] {
+    for guide in ["sound-design.md", "waveform.md", "dsp.md", "envelopes.md"] {
         assert!(skill.join("references").join(guide).is_file());
     }
+    for guide in [
+        "audio-process/references/creative-dsp.md",
+        "audio-process/references/effect-chain-recipes.md",
+        "references/design-guides/impact.md",
+        "references/premix.md",
+        "audio-process/scripts/prepare_premix.py",
+    ] {
+        assert!(skill.join(guide).is_file(), "missing {guide}");
+    }
     assert!(!skill.join("local-cli.json").exists());
+    assert!(!skill.join("audio-process/local-cli.json").exists());
     let bound = call(
         root,
         &[
@@ -1114,7 +1124,7 @@ fn dsp_tool_inventory_mono_edits_and_alignment() {
     let root = tmp.path();
     let list = call(root, &["agent", "dsp", "list"], None, 0);
     let tools = list["data"]["tools"].as_array().unwrap();
-    assert_eq!(tools.iter().filter(|x| x["clap"] == true).count(), 14);
+    assert_eq!(tools.iter().filter(|x| x["clap"] == true).count(), 15);
     for k in tools {
         let spec = call(
             root,
@@ -1378,4 +1388,317 @@ fn dsp_maximizer_verifies_encoded_peaks_and_reaper_premix() {
             2,
         );
     }
+}
+
+#[test]
+fn dsp_envelopes_plan_probes_short_audio_and_structural_render() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let spec = call(
+        root,
+        &["agent", "dsp", "describe", "--tool", "envelope"],
+        None,
+        0,
+    );
+    assert_eq!(spec["data"]["model_tool"]["strict"], true);
+    let plan = call(
+        root,
+        &["agent", "dsp"],
+        Some(spec["data"]["example"].clone()),
+        0,
+    );
+    assert_eq!(plan["data"]["effects"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        plan["data"]["target_values_before_smoothing"][2]["values"][1],
+        -31.
+    );
+    let lanes = json!([
+        {"target":"fx.0.mode","points":[{"ms":0,"value":"lowpass"},{"ms":300,"value":"highpass"}]},
+        {"target":"fx.0.frequency_hz","points":[{"seconds":0,"value":100},{"seconds":1,"value":1600}]},
+        {"target":"fx.0.slope_db_oct","points":[{"frame":4000,"value":24}]},
+        {"target":"fx.0.oversampling","points":[{"frame":4000,"value":8}]},
+        {"target":"pan","points":[{"ms":0,"value":-1},{"ms":500,"value":1}]}]);
+    let fx = json!([{"type":"filter"}]);
+    let data = call(
+        root,
+        &["agent", "dsp", "envelope"],
+        Some(json!({"effects":fx,"envelopes":lanes,"sample_rate":8000,"probe_frames":[0,4000]})),
+        0,
+    );
+    let reports = data["data"]["target_values_before_smoothing"]
+        .as_array()
+        .unwrap();
+    assert!(
+        reports
+            .iter()
+            .any(|r| r["target"] == "fx.0.frequency_hz" && r["values"][1] == 400.)
+    );
+    assert_eq!(data["data"]["offline_switches"], true);
+    wav(&root.join("in.wav"), 80);
+    let input = json!({"path":"in.wav"});
+    let a = call(
+        root,
+        &["agent", "dsp", "analyze"],
+        Some(json!({"input":input,"options":{"audio_preview":true}})),
+        0,
+    );
+    let preview = &a["data"]["audio_preview"];
+    assert!(
+        preview["input"]["audio_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:audio/wav;base64,UklGR")
+    );
+    assert_eq!(preview["sent"], false);
+    let req = json!({"input":input,"effects":fx,"envelopes":lanes,"output":{"destination":"out"}});
+    let v = call(root, &["agent", "dsp", "validate"], Some(req.clone()), 0);
+    assert_eq!(v["data"]["streaming"], false);
+    let w = call(root, &["agent", "dsp", "render"], Some(req.clone()), 0);
+    let e = call(root, &["agent", "dsp", "export-rpp"], Some(req), 0);
+    assert_eq!(e["data"]["printed_automation"], true);
+    assert_eq!(
+        e["data"]["measurements"]["pcm_sha256"],
+        w["data"]["pcm_sha256"]
+    );
+    let saved = Path::new(e["data"]["path"].as_str().unwrap());
+    assert!(saved.join("Renders/Stems/001.wav").is_file());
+    let rpp = fs::read_to_string(saved.join("SoundProject.rpp")).unwrap();
+    assert!(rpp.contains("Renders/Master.wav") && rpp.contains("MUTESOLO 1"));
+    for bad in [
+        json!({"target":"pan","points":[{"frame":0,"value":2}]}),
+        json!({"target":"fx.0.mode","points":[{"ms":0,"value":"not_a_mode"}]}),
+        json!({"target":"fx.0.slope_db_oct","points":[{"frame":0,"shape":"smooth","value":12}]}),
+        json!({"target":"pitch","points":[{"ms":0,"value":0},{"seconds":0.00001,"value":3}]}),
+        json!({"target":"volume_db","points":[{"frame":1,"ms":3,"value":-6}]}),
+    ] {
+        call(
+            root,
+            &["agent", "dsp", "envelope"],
+            Some(json!({"sample_rate":8000,"effects":fx,"envelopes":[bad]})),
+            2,
+        );
+    }
+}
+
+#[test]
+fn dsp_envelopes_scoped_track_take_master_and_external_curve() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    wav(&root.join("source.wav"), 40);
+    let mut job = json!({"project":{"sample_rate":8000,"tracks":[
+        {"id":"key","gain_db":-160,"sends":[{"to":"body","tap":"pre_fx","sidechain":true}],"items":[{"takes":[{"input":{"path":"source.wav"}}]}]},
+        {"id":"body","items":[{"takes":[{"input":{"path":"source.wav"},"envelopes":[{"target":"pan","points":[{"frame":0,"value":-0.25}]}]}]}],
+        "effects":[{"type":"multiband_saturator","sidechain":"external","key_mode":"wide","bands":[
+            {"mode":"custom","xy":[[-1,-0.9],[0,0],[0.4,0.63],[1,1]],"sc_drive_db":12},{"bypass":true}]}],
+        "envelopes":[{"target":"fx.0.band1.curve_mix","points":[{"ms":0,"value":0.1},{"ms":400,"value":1}]},
+        {"target":"pitch","points":[{"seconds":0,"value":2},{"seconds":0.9,"value":-6}]}]}
+    ],"envelopes":[{"target":"volume_db","points":[{"frame":0,"value":-4}]}]},"output":{"destination":"out","filename":"mix"}});
+    let data = call(root, &["agent", "dsp", "export-rpp"], Some(job.clone()), 0);
+    assert_eq!(data["data"]["printed_automation"], false);
+    let rpp = fs::read_to_string(root.join("out/mix/SoundProject.rpp")).unwrap();
+    assert!(
+        rpp.contains("band1.curve_mix")
+            && rpp.contains("org.audiolib.dsp.envelope")
+            && rpp.contains("NCHAN 4")
+    );
+    let saved = call(
+        root,
+        &[
+            "agent",
+            "dsp",
+            "render",
+            "--project-file",
+            "out/mix/project.json",
+        ],
+        Some(json!({"output":{"destination":"out","filename":"retry"}})),
+        0,
+    );
+    assert_eq!(
+        data["data"]["measurements"]["pcm_sha256"],
+        saved["data"]["measurements"]["pcm_sha256"]
+    );
+    job["project"]["tracks"][0]["sends"] = json!([]);
+    call(root, &["agent", "dsp", "validate"], Some(job), 2);
+}
+
+#[test]
+fn dsp_formula_preview_roundtrip_and_invalid_designs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let desc = call(
+        root,
+        &["agent", "dsp", "describe", "--tool", "waveshaper"],
+        None,
+        0,
+    );
+    let compact = call(
+        root,
+        &["agent", "dsp", "describe", "--tool", "multiband_saturator"],
+        Some(json!({"options":{"band":2}})),
+        0,
+    );
+    let params = compact["data"]["parameters"].as_array().unwrap();
+    assert!(
+        params
+            .iter()
+            .any(|x| x["name"] == "band2.sc_curve_mix" && x["automation"] == "continuous")
+    );
+    assert!(!params.iter().any(|x| x["name"] == "band3.drive_db"));
+    let cmd = desc["data"]["example"].clone();
+    let preview = call(root, &["agent", "dsp"], Some(cmd.clone()), 0);
+    assert_eq!(preview["data"]["transfer"].as_array().unwrap().len(), 33);
+    assert_eq!(
+        preview["data"]["harmonics_dbfs"].as_array().unwrap().len(),
+        16
+    );
+    assert_eq!(preview["data"]["morph"], true);
+    let function = &cmd["options"]["function"];
+    let fx = json!([{"type":"multiband_saturator","bands":[{"function":function,"sc_curve_mix":0.2},{}]}]);
+    let env = json!([{"target":"fx.0.band1.curve_mix","points":[{"ms":0,"value":0},{"ms":40,"value":1}]}]);
+    let p = call(
+        root,
+        &["agent", "dsp", "envelope"],
+        Some(json!({"sample_rate":8000,"effects":fx,"envelopes":env,"probe_frames":[160]})),
+        0,
+    );
+    assert_eq!(
+        p["data"]["target_values_before_smoothing"][0]["values"][0],
+        0.5
+    );
+    wav(&root.join("a.wav"), 120);
+    let job = json!({"input":{"path":"a.wav","end_frame":700},"effects":fx,"envelopes":env,"output":{"filename":"test","destination":"out"}});
+    let data = call(root, &["agent", "dsp", "export-rpp"], Some(job), 0);
+    assert_eq!(data["data"]["printed_automation"], false);
+    let saved = call(
+        root,
+        &[
+            "agent",
+            "dsp",
+            "render",
+            "--project-file",
+            "out/test/project.json",
+        ],
+        Some(json!({"output":{"filename":"copy","destination":"out"}})),
+        0,
+    );
+    assert_eq!(
+        data["data"]["measurements"]["pcm_sha256"],
+        saved["data"]["measurements"]["pcm_sha256"]
+    );
+    for payload in [
+        json!({"function":{"expr":"1/x"}}),
+        json!({"xy":[[-1,-1],[1,1]],"function":function}),
+        json!({"function":{"expr":"read('test')"}}),
+    ] {
+        call(
+            root,
+            &["agent", "dsp", "waveshaper"],
+            Some(json!({"options":payload})),
+            2,
+        );
+    }
+}
+
+#[test]
+fn dsp_all_catalog_requests_work_without_implied_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    wav(&root.join("source.wav"), 19);
+    wav(&root.join("target.wav"), 25);
+    let list = call(root, &["agent", "dsp", "list"], None, 0);
+    let tools = list["data"]["tools"].as_array().unwrap();
+    assert_eq!(list["data"]["tool_count"], tools.len());
+    let mut paths = std::collections::HashSet::new();
+    for item in tools {
+        let id = item["id"].as_str().unwrap();
+        let spec = call(root, &["agent", "dsp", "describe", "--tool", id], None, 0);
+        let data = &spec["data"];
+        assert_eq!(data["insertable"], data["effect"].is_object(), "{id}");
+        let args: Vec<_> = data["call"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(args, ["agent", "dsp", "--input", "-"]);
+        let job = data["call"]["stdin"].clone();
+        assert_eq!(job["action"], item["action"], "{id}");
+        if item["writes_files"] == true {
+            let mut validation = job.clone();
+            validation["action"] = json!("validate");
+            let valid = call(root, &args[..2], Some(validation), 0);
+            assert_eq!(valid["data"]["valid"], true, "{id}");
+        }
+        let r = call(root, &args[..2], Some(job), 0);
+        let d = &r["data"];
+        if item["writes_files"] == true {
+            let path = Path::new(d["path"].as_str().unwrap());
+            assert!(path.exists() && paths.insert(path.to_path_buf()), "{id}");
+            if id == "export_rpp" {
+                assert!(path.join("SoundProject.rpp").is_file());
+            }
+            let meter = if path.is_dir() { &d["measurements"] } else { d };
+            assert!(meter["rms"].as_f64().unwrap() > 0., "{id}");
+        } else {
+            assert!(d.get("path").is_none());
+        }
+    }
+    let rate = call(
+        root,
+        &["agent", "dsp", "describe", "--tool", "eq"],
+        Some(json!({"options":{"sample_rate":44100,"band":1}})),
+        0,
+    );
+    assert!(
+        rate["data"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["name"] == "band1.frequency_hz" && x["exclusive_max_hz"] == 22050.)
+    );
+}
+
+#[test]
+fn dsp_bad_options_and_inaudible_requests_are_actionable_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    wav(&root.join("source.wav"), 0);
+    let input = json!({"path":"source.wav"});
+    for job in [
+        json!({"action":"list","tool":"eq"}),
+        json!({"action":"validate","project":{"tracks":[]},"effects":[{"type":"eq"}]}),
+        json!({"action":"validate","input":input,"effects":[{"type":"filter","mode":"allpass","phase":"linear"}]}),
+        json!({"action":"validate","input":input,"effects":[{"type":"eq","phase":"linear","bands":[{"mode":"allpass"}]}]}),
+        json!({"action":"validate","input":input,"effects":[{"type":"filter","mode":"allpass","automation":{"phase":[{"frame":320,"value":1,"shape":"step"}]}}]}),
+        json!({"action":"describe","tool":"eq","options":{"bnd":1}}),
+        json!({"action":"describe","tool":"eq","options":{"sample_rate":1}}),
+        json!({"action":"analyze","input":input,"options":{"rows":2}}),
+        json!({"action":"analyze","input":input,"options":{"spectrum":true,"fft_size":712}}),
+        json!({"action":"validate","input":input,"effects":[{"type":"sample_edit","mode":"invert","fft_size":512}]}),
+        json!({"action":"validate","input":input,"effects":[{"type":"spectral_edit","mode":"erase","fft_size":256,"low_hz":10,"high_hz":12}]}),
+        json!({"action":"validate","input":input,"effects":[{"type":"spectral_edit","mode":"gain","values":[0]}]}),
+    ] {
+        let r = call(root, &["agent", "dsp"], Some(job), 2);
+        assert_eq!(r["error_code"], "INVALID_INPUT");
+    }
+}
+
+#[test]
+fn dsp_align_reports_polarity_without_moving_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    wav(&root.join("one.wav"), 0);
+    let mut bytes = fs::read(root.join("one.wav")).unwrap();
+    bytes[44..].fill(0);
+    bytes[44 + 1000 * 4..][..2].copy_from_slice(&24000i16.to_le_bytes());
+    fs::write(root.join("one.wav"), &bytes).unwrap();
+    bytes[44..].fill(0);
+    bytes[44 + 1234 * 4..][..2].copy_from_slice(&(-24000i16).to_le_bytes());
+    fs::write(root.join("two.wav"), &bytes).unwrap();
+    let job = json!({"input":{"path":"one.wav","start_frame":500},"reference":{"path":"two.wav","start_frame":600}});
+    let data = call(root, &["agent", "dsp", "align"], Some(job), 0);
+    assert_eq!(data["data"]["offset_frames"], 134);
+    assert_eq!(data["data"]["polarity"], "inverted");
+    assert_eq!(data["data"]["applied"], false);
+    assert_eq!(data["data"]["correlation"], -1.);
 }

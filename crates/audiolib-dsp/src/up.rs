@@ -162,6 +162,17 @@ pub fn convert(
             && points.windows(2).all(|p| p[0].frame < p[1].frame),
         "invalid rate"
     );
+    // A constant envelope is the same operation as a fixed rate. Use the
+    // exact passthrough at unity and identical duration rounding otherwise.
+    let rate = points
+        .first()
+        .filter(|p| p.frame == 0)
+        .map_or(rate, |p| p.value);
+    let points = if points.iter().all(|p| p.value == rate) {
+        &[][..]
+    } else {
+        points
+    };
     if rate == 1. && points.is_empty() && src == dst {
         return Ok(input.to_vec());
     }

@@ -1,6 +1,8 @@
 // crates/audiolib-render/src/lib.rs
 //! Non-destructive Agent renderer. Source authorization lives in the CLI adapter.
 mod analysis;
+mod envelope;
+pub use envelope::plan as envelope_plan;
 mod io;
 mod project;
 mod rpp;
@@ -56,6 +58,8 @@ struct Request {
     #[serde(default)]
     effects: Vec<Value>,
     #[serde(default)]
+    envelopes: Vec<envelope::Lane>,
+    #[serde(default)]
     output: Output,
     #[serde(default)]
     quality: Quality,
@@ -84,12 +88,47 @@ fn chain(
         check()?;
         let s = Settings::parse(v, rate, os)?;
         ensure!(
-            s.get("sidechain") == 0. || key.is_some(),
+            !s.needs_key() || key.is_some(),
             "external sidechain has no source"
         );
-        let mut processor = Processor::new(s, rate)?;
-        processor.apply(a, key, check)?;
-        reduction = processor.reduction_db();
+        if !s.has_switches() {
+            let mut processor = Processor::new(s, rate)?;
+            processor.apply(a, key, check)?;
+            reduction = processor.reduction_db();
+            continue;
+        }
+        // Render each structural variant from frame zero, with independent
+        // history and compensated delay. Only two extra audio buffers coexist.
+        let original = a.to_vec();
+        let mut next = original.clone();
+        let fade = rate as usize / 200;
+        for (frame, variant) in s.passes(rate)? {
+            if frame >= a.len() as u64 {
+                break;
+            }
+            let start = frame as usize;
+            let mut processor = Processor::new(variant, rate)?;
+            if start == 0 {
+                processor.apply(a, key, check)?;
+            } else {
+                next.copy_from_slice(&original);
+                processor.apply(&mut next, key, check)?;
+                for (j, (x, y)) in a[start..].iter_mut().zip(&next[start..]).enumerate() {
+                    if j % 8192 == 0 {
+                        check()?;
+                    }
+                    if j >= fade {
+                        *x = *y;
+                        continue;
+                    }
+                    let weight = 0.5 - 0.5 * (std::f64::consts::PI * j as f64 / fade as f64).cos();
+                    for c in 0..2 {
+                        x[c] += weight * (y[c] - x[c]);
+                    }
+                }
+            }
+            reduction = processor.reduction_db();
+        }
     }
     Ok(reduction)
 }
@@ -142,7 +181,8 @@ fn speed(v: &Value) -> Result<(f64, Vec<Point>)> {
     );
     Ok((r, p))
 }
-fn compile(fx: &[Value], fs: u32, os: usize, take: bool) -> Result<()> {
+fn compile(fx: &[Value], fs: u32, os: usize, take: bool) -> Result<bool> {
+    let mut switches = false;
     ensure!(fx.len() <= 64, "too many effects");
     let mut live = false;
     let mut budget = 0usize;
@@ -160,6 +200,7 @@ fn compile(fx: &[Value], fs: u32, os: usize, take: bool) -> Result<()> {
         } else {
             live = true;
             let s = Settings::parse(v, fs, os)?;
+            switches |= s.has_switches();
             // Streaming chains retain all processors. Bound simultaneous FFT plans,
             // overlap buffers, stereo detector splits and pitch history.
             if take && !fx.iter().any(offline) {
@@ -184,12 +225,12 @@ fn compile(fx: &[Value], fs: u32, os: usize, take: bool) -> Result<()> {
                 ensure!(budget <= 1 << 30, "effect chain exceeds memory budget");
             }
             ensure!(
-                !take || s.get("sidechain") == 0.,
+                !take || !s.needs_key(),
                 "Take FX cannot use an external sidechain"
             );
         }
     }
-    Ok(())
+    Ok(switches)
 }
 /// Bounded streaming path for arbitrary-length WAV/RF64 effects chains.
 fn stream(
@@ -244,7 +285,14 @@ fn stream(
     src.input.verify()?;
     Ok((w.finish(path)?, fx.last().and_then(Processor::reduction_db)))
 }
-fn single(src: &mut Source, path: &Path, req: &Request, os: usize, check: &Check) -> Result<Value> {
+fn single(
+    src: &mut Source,
+    path: &Path,
+    req: &Request,
+    os: usize,
+    buffered: bool,
+    check: &Check,
+) -> Result<Value> {
     let last = req
         .effects
         .last()
@@ -257,7 +305,7 @@ fn single(src: &mut Source, path: &Path, req: &Request, os: usize, check: &Check
         last.as_ref(),
         check,
         |file, fmt| {
-            if !req.effects.iter().any(offline) {
+            if !buffered {
                 return stream(src, file, fmt, req, os, check);
             }
             let mut a = src.read(check)?;
@@ -281,8 +329,11 @@ fn single(src: &mut Source, path: &Path, req: &Request, os: usize, check: &Check
     )
 }
 /// Dispatch one request in a fresh staging directory. Only complete results publish.
-pub fn execute(v: Value, provider: &mut dyn Provider, check: &Check) -> Result<Value> {
+pub fn execute(mut v: Value, provider: &mut dyn Provider, check: &Check) -> Result<Value> {
     let started = Instant::now();
+    if let Some(p) = v.get_mut("project") {
+        envelope::project(p, provider).context("INVALID_INPUT: project envelopes")?;
+    }
     let explicit_gain = v["output"].get("attenuation_db").is_some();
     let mut req: Request = serde_json::from_value(v).context("INVALID_INPUT: DSP request")?;
     let os = req
@@ -343,19 +394,27 @@ pub fn execute(v: Value, provider: &mut dyn Provider, check: &Check) -> Result<V
         .transpose()?;
     let validate = req.action == "validate";
     let rpp = req.action == "export-rpp";
+    let mut buffered = req.effects.iter().any(offline);
+    ensure!(
+        req.envelopes.is_empty() || req.input.is_some(),
+        "INVALID_INPUT: put envelopes inside project, track or take"
+    );
     if let Some(s) = &mut src {
         if matches!(req.action.as_str(), "analyze" | "align") {
             ensure!(
-                req.effects.is_empty(),
+                req.effects.is_empty() && req.envelopes.is_empty(),
                 "INVALID_INPUT: analyze and align use the original media"
             );
             let result = analysis::run(s, &req, provider, check)?;
             provider.verify()?;
             return Ok(result);
         }
-        compile(&req.effects, s.rate, os, true).context("INVALID_INPUT: effects")?;
+        envelope::compile_lanes(&mut req.effects, &req.envelopes, s.rate)
+            .context("INVALID_INPUT: envelopes")?;
+        let switches = compile(&req.effects, s.rate, os, true).context("INVALID_INPUT: effects")?;
+        buffered |= switches;
         if validate && !o.stems {
-            if req.effects.iter().any(offline) {
+            if buffered {
                 let mut a = s.read(check)?;
                 for e in req.effects.iter().take_while(|e| offline(e)) {
                     apply(&mut a, e, s.rate, s.channels, os, check)
@@ -369,7 +428,7 @@ pub fn execute(v: Value, provider: &mut dyn Provider, check: &Check) -> Result<V
             provider.verify()?;
             s.input.verify()?;
             return Ok(
-                json!({"valid":true,"source_frames":s.frames,"tail_frames":o.tail(s.rate),"rate":s.rate,"channels":s.channels,"working_rate":s.rate as usize*os,"streaming":!req.effects.iter().any(offline),"estimated_input_bytes":s.frames as u64*16}),
+                json!({"valid":true,"source_frames":s.frames,"tail_frames":o.tail(s.rate),"rate":s.rate,"channels":s.channels,"working_rate":s.rate as usize*os,"streaming":!buffered,"offline_switches":switches,"estimated_input_bytes":s.frames as u64*16}),
             );
         }
     }
@@ -378,7 +437,10 @@ pub fn execute(v: Value, provider: &mut dyn Provider, check: &Check) -> Result<V
         "INVALID_INPUT: unsupported action"
     );
     let mut project = if let Some(p) = req.project.take() {
-        ensure!(req.effects.is_empty(), "put effects inside the project");
+        ensure!(
+            req.effects.is_empty(),
+            "INVALID_INPUT: put effects inside the project"
+        );
         Some(p)
     } else if rpp || o.stems {
         let s = src.as_ref().unwrap();
@@ -448,7 +510,7 @@ pub fn execute(v: Value, provider: &mut dyn Provider, check: &Check) -> Result<V
         result
     } else {
         let s = src.as_mut().unwrap();
-        let mut result = single(s, &stage, &req, os, check)?;
+        let mut result = single(s, &stage, &req, os, buffered, check)?;
         result["effects"] = json!(req.effects);
         result["working_rate"] = json!(s.rate as usize * os);
         result

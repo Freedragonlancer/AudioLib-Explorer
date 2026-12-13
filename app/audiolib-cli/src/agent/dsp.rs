@@ -1,12 +1,14 @@
 // app/audiolib-cli/src/agent/dsp.rs
 //! Agent DSP adapter. Resolve existing sources on demand and never open a writer.
+mod catalog;
 use super::*;
 use audiolib_core::dsp::Media;
 use audiolib_dsp::{TYPES, params};
 use audiolib_remote::OwnedOriginal;
 use std::{collections::HashMap, fs, io::Read};
 
-const OTHER: [&str; 8] = [
+const OTHER: [&str; 9] = [
+    "waveshaper",
     "varispeed",
     "sample_edit",
     "spectral_edit",
@@ -17,7 +19,9 @@ const OTHER: [&str; 8] = [
     "export_rpp",
 ];
 pub(super) fn summary() -> Value {
-    json!({"version":1,"discovery":"agent dsp list","oversampling":[4,8],"max_sample_rate":384000,"channels":[1,2],"readme":"doc/dsp/README.md","skill":".agents/skills/audiolib-explorer/SKILL.md","reference":"references/dsp.md","process_skill":".agents/skills/audiolib-explorer/audio-process/SKILL.md","plugin":"AudioLibDSP.clap","plugin_platform":"windows-x86_64"})
+    json!({"version":1,"catalog_revision":2,"tool_count":TYPES.len()+OTHER.len(),"clap_count":TYPES.len(),"discovery":"agent dsp list",
+    "describe":"agent dsp describe --tool <id>","invocation":"Use data.call.args with data.call.stdin as JSON. Insert data.effect into effects only for insertable tools.",
+    "min_sample_rate":8000,"offline_without_host":true,"oversampling":[4,8],"max_sample_rate":384000,"channels":[1,2],"readme":"doc/dsp/README.md","skill":".agents/skills/audiolib-explorer/SKILL.md","reference":"references/dsp.md","envelope_guide":"references/envelopes.md","process_skill":".agents/skills/audiolib-explorer/audio-process/SKILL.md","plugin":"AudioLibDSP.clap","plugin_platform":"windows-x86_64"})
 }
 fn describe(k: &str, full: bool) -> Result<Value> {
     let live = TYPES.contains(&k);
@@ -25,10 +29,52 @@ fn describe(k: &str, full: bool) -> Result<Value> {
         live || OTHER.contains(&k),
         "INVALID_INPUT: unknown DSP tool"
     );
-    let mut result = json!({"id":k,"status":"available","action":match k {"analyze"|"align"=>k,"export_rpp"=>"export-rpp",_=>"render"},"clap":live,"offline":true,"quality_verification":"doc/dsp/Validation.md"});
+    let mut result = catalog::invocation(k, live);
     if full {
         result["presets"] = audiolib_dsp::presets(k);
-        if k == "bass_drop_shaper" {
+        if live {
+            let specs = params(k);
+            result["accepts_external_key"] = json!(specs.iter().any(|p| p.name == "sidechain"));
+            result["band_count"] = specs
+                .iter()
+                .find(|p| p.name == "bands")
+                .map(|p| json!({"min":p.min,"max":p.max,"default":p.default}))
+                .unwrap_or_else(|| {
+                    if k == "ott" {
+                        json!({"min":3,"max":3,"default":3})
+                    } else {
+                        Value::Null
+                    }
+                });
+        }
+        if k == "waveshaper" {
+            result["usage"] = json!({"purpose":"Preview a band transfer and sine harmonics without media. Copy function or xy and curve_mix into a multiband_saturator band. Use sc_curve_mix or automation to morph.",
+                "syntax":"x in [-1,1]; pi tau a b c d; decimal literals, parentheses, + - * / ^; sin cos atan tanh abs sqrt log exp clip fold softsign spow(x,p) min max cheby(n,x) mix(a,b,t)",
+                "limits":"512 ASCII bytes and 128 operations per expression, nesting <=20. Each endpoint is scaled down only if peak>1. 8193 precomputed knots; constant tails. Use smooth curves.",
+                "mapping":"With to: 0=expr and 1=to. With one shape: 0=tanh and 1=shape. Default curve_mix=1."});
+            result["model_tool"] = json!({"type":"function","name":"propose_waveshaper","strict":true,
+                "description":"Design two transfer functions for the requested band using the supplied bounded grammar. Return expressions of x, no code, numeric literals only for constants.",
+                "parameters":{"type":"object","additionalProperties":false,"required":["expr","to"],"properties":{"expr":{"type":"string"},"to":{"type":"string"}}}});
+        } else if k == "envelope" {
+            // Model proposes only controls. The caller owns media, output
+            // paths, sample rate and chain selection.
+            result["model_tool"] = json!({
+                "type":"function","name":"propose_audio_envelopes","strict":true,
+                "description":"Propose gain, pan, pitch or effect changes against the supplied audio timeline. Use engineering units and increasing seconds from clip start. Use numeric choice indices and step for discrete settings.",
+                "parameters":{"type":"object","additionalProperties":false,"required":["envelopes"],"properties":{
+                "envelopes":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["target","points"],"properties":{
+                "target":{"type":"string","description":"volume_db, pan, pitch or fx.<index>.<parameter> from the supplied catalog"},
+                "points":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["seconds","value","shape"],"properties":{
+                "seconds":{"type":"number"},"value":{"type":"number"},"shape":{"type":"string","enum":["linear","smooth","step"]}}}}}}}}}});
+            result["usage"] = json!({"action":"agent dsp envelope --input -","purpose":"Compile and probe keyframes without media. Pass effects and envelopes to validate/render/export-rpp; use sample_rate and probe_frames only for this plan.",
+            "targets":["volume_db","pan","pitch","fx.<index>.<parameter>"],"order":"Zero-based index into original effects. Pitch then gain/pan are appended after existing effects. Put a final limiter after these using explicit FX targets.",
+            "time":"one of frame, ms or seconds; time relative to input selection, project for tracks or local Take",
+            "policies":{"continuous":"linear, smooth or step","log":"geometric frequency or speed","step":"choice name, bool or index","offline_step":"up to 16 complete delay-compensated states; 5 ms fade; printed RPP with stems"},
+            "audio":"agent dsp analyze with options.audio_preview=true returns a local Responses input_audio item. No uploads."});
+        } else if k == "multiband_saturator" {
+            result["usage"] = json!({"function":"Alternatively set band.function={expr,to?,vars?}. Use agent dsp waveshaper for the grammar and transfer preview.","xy":"For custom mode use 2..64 [x,y] pairs in [-1,1], increasing x from -1 to 1, minimum spacing 0.0001. PCHIP with flat tails and analytic ADAA. curve_mix blends tanh to custom.",
+            "sidechain":"Internal or external track send. key_mode band or wide. Detector maps threshold..threshold+range dB to [0,1]. Signed sc_drive_db, sc_bias, sc_mix, sc_curve_mix, sc_trim_db are additive depths. curve_mix needs custom mode."});
+        } else if k == "bass_drop_shaper" {
             result["usage"] = json!({
                 "guide":"doc/dsp/Bass_Drop.md",
                 "purpose":"Disperse a broadband transient into a descending bass hit. Does not generate missing sub frequencies or pitch-shift a sine.",
@@ -41,9 +87,35 @@ fn describe(k: &str, full: bool) -> Result<Value> {
             result["usage"] = json!({"purpose":"Shape onsets with attack_db and decays with sustain_db per band. Stereo linked. Set solo per band to audition, then clear all solos before delivery.","sidechain":"External key requires a routed track send."});
         }
         result["parameters"] = if live {
-            json!(params(k))
+            let params = params(k)
+                .into_iter()
+                .map(|p| {
+                    let mut info = json!(p);
+                    info["automation"] = json!(p.policy());
+                    if p.name.ends_with("frequency_hz")
+                        || p.name.starts_with("crossover")
+                        || p.name == "high_hz"
+                    {
+                        info["below_nyquist"] = json!(true);
+                    }
+                    if p.name.ends_with("slope_db_oct") {
+                        info["multiple_of"] = json!(6);
+                    }
+                    if p.name == "oversampling" {
+                        info["allowed_values"] = json!([4, 8]);
+                    }
+                    if p.name.ends_with(".mode") && k == "multiband_saturator" {
+                        info["custom_requires"] = json!(["xy", "function"]);
+                    }
+                    info
+                })
+                .collect::<Vec<_>>();
+            json!(params)
         } else {
             match k {
+                "waveshaper" => {
+                    json!({"options":{"xy":"2..64 [x,y] pairs OR function","function":{"expr":"required","to":"optional","vars":"a,b,c,d [-128,128]"},"samples":[3,513],"amplitude":[0,1],"drive_db":[0,48],"bias":[-0.9,0.9],"curve_mix":[0,1]}})
+                }
                 "varispeed" => json!({"rate":[0.25,4],"points":"[{frame,value,shape}]"}),
                 "sample_edit" => {
                     json!({"mode":["write","draw","silence","invert","gain","fade_in","fade_out","repair","copy"],"channel":[0,1,2],"frames":["start_frame","end_frame"],"operands":["values","points","from_frame","gain_db"]})
@@ -55,7 +127,7 @@ fn describe(k: &str, full: bool) -> Result<Value> {
                     json!({"input":"media","reference":"media","options":{"search_frames":[0,8192]}})
                 }
                 "analyze" => {
-                    json!({"options":["samples","spectrum","channel","rows","fft_size","start_bin","bins"]})
+                    json!({"options":["samples","spectrum","channel","rows","fft_size","start_bin","bins","audio_preview"]})
                 }
                 _ => {
                     json!({"input":["input","project","project_file"],"output":["destination","filename","format","stems","attenuation_db","tail_ms"]})
@@ -63,6 +135,18 @@ fn describe(k: &str, full: bool) -> Result<Value> {
             }
         };
         result["example"] = match k {
+            "waveshaper" => {
+                json!({"action":"waveshaper","options":{"function":{"expr":"tanh(a*x)","to":"mix(fold(2.2*x), cheby(3,x), 0.22)","vars":{"a":2.4}},"curve_mix":0.6,"samples":33}})
+            }
+            "envelope" => {
+                json!({"action":"envelope","sample_rate":48000,"effects":[{"type":"multiband_saturator","preset":"body"}],"envelopes":[
+                {"target":"volume_db","points":[{"ms":0,"value":-60},{"ms":20,"value":-2}]},
+                {"target":"pitch","points":[{"seconds":0,"value":4,"shape":"smooth"},{"seconds":1.2,"value":-9}]},
+                {"target":"fx.0.band2.drive_db","points":[{"frame":0,"value":2},{"frame":24000,"value":10}]}],"probe_frames":[0,480,24000]})
+            }
+            "multiband_saturator" => {
+                json!({"type":k,"bands":[{"drive_db":2},{"mode":"custom","xy":[[-1,-1],[-0.3,-0.6],[0,0],[0.35,0.68],[1,0.93]],"curve_mix":0.8,"sc_drive_db":4,"mix":0.35},{"bypass":true}]})
+            }
             "bass_drop_shaper" => json!({"type":k,"preset":"sub_drop"}),
             "multiband_transient_shaper" => {
                 json!({"type":k,"preset":"drum_punch","band2.attack_db":3.0})
@@ -83,6 +167,7 @@ fn describe(k: &str, full: bool) -> Result<Value> {
             }
             _ => json!({"type":k}),
         };
+        catalog::complete(&mut result, k);
     }
     Ok(result)
 }
@@ -240,6 +325,11 @@ fn one(mut v: Value, cfg: &AppConfig, cancel: &AtomicBool) -> Result<Value> {
 pub(super) fn run(v: &Value, db: &Option<PathBuf>, cancel: &AtomicBool) -> Result<Value> {
     match string(v, "action")? {
         "list" => {
+            ensure!(
+                v.as_object()
+                    .is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "source" | "action"))),
+                "INVALID_INPUT: list accepts no tool or processing fields"
+            );
             let mut data = summary();
             data["tools"] = Value::Array(
                 TYPES
@@ -250,13 +340,67 @@ pub(super) fn run(v: &Value, db: &Option<PathBuf>, cancel: &AtomicBool) -> Resul
             );
             return Ok(data);
         }
-        "describe" => return describe(string(v, "tool")?, true),
+        "describe" => {
+            ensure!(
+                v.as_object().is_some_and(|o| o
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "source" | "action" | "tool" | "options"))),
+                "INVALID_INPUT: describe accepts only tool and options"
+            );
+            if let Some(options) = v.get("options") {
+                ensure!(
+                    options.as_object().is_some_and(|o| o
+                        .keys()
+                        .all(|k| matches!(k.as_str(), "band" | "sample_rate"))),
+                    "INVALID_INPUT: describe options are band and sample_rate"
+                );
+            }
+            let mut data = describe(string(v, "tool")?, true)?;
+            if let Some(rate) = v["options"].get("sample_rate") {
+                let fs = rate
+                    .as_u64()
+                    .filter(|fs| (8000..=384000).contains(fs))
+                    .context("INVALID_INPUT: sample_rate must be 8000..384000")?;
+                let list = data["parameters"]
+                    .as_array_mut()
+                    .context("INVALID_INPUT: only inserts have a parameter catalog")?;
+                for p in list {
+                    if p["below_nyquist"] == true {
+                        p["exclusive_max_hz"] = json!(fs as f64 / 2.);
+                    }
+                }
+                data["sample_rate"] = json!(fs);
+            }
+            if let Some(b) = v["options"].get("band") {
+                let n = b.as_u64().context("INVALID_INPUT: positive band number")?;
+                let prefix = format!("band{n}.");
+                let list = data["parameters"]
+                    .as_array_mut()
+                    .context("INVALID_INPUT: no parameter bands")?;
+                let name = |p: &Value| p["name"].as_str().is_some_and(|k| k.starts_with(&prefix));
+                ensure!(list.iter().any(name), "INVALID_INPUT: unknown band");
+                list.retain(|p| name(p) || !p["name"].as_str().is_some_and(|k| k.contains('.')));
+                data["band"] = json!(n);
+            }
+            return Ok(data);
+        }
         _ => {}
     }
     ensure!(
         v.get("tool").is_none(),
         "INVALID_INPUT: --tool only applies to describe"
     );
+    if v["action"] == "waveshaper" {
+        ensure!(
+            v.as_object()
+                .is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "options" | "action"))),
+            "INVALID_INPUT: waveshaper accepts options only"
+        );
+        return audiolib_dsp::preview_wave(&v["options"]).context("INVALID_INPUT: waveshaper");
+    }
+    if v["action"] == "envelope" {
+        return audiolib_render::envelope_plan(v.clone()).context("INVALID_INPUT: envelope");
+    }
     let cfg = source::select(v, db)?;
     let Some(batch) = v["jobs"].as_array() else {
         return one(v.clone(), &cfg, cancel);

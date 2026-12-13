@@ -1,24 +1,29 @@
 // crates/audiolib-dsp/src/lib.rs
 //! Stereo DSP shared by the file renderer and CLAP processor.
+mod automation;
 mod dispersion;
 mod dynamics;
 pub mod edit;
 mod filter;
+mod formula;
 pub mod glide;
 mod loudness;
 mod processor;
 mod transient;
 mod up;
+mod waveshaper;
 use anyhow::{Result, ensure};
+pub use formula::Formula;
 pub use processor::Processor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use up::{convert, oversampled};
+pub use waveshaper::{Definition as WaveDefinition, preview as preview_wave};
 
 /// A mono stream is represented by two identical channels until export.
 pub type Frame = [f64; 2];
 /// Stable order used for the CLAP factory. Only append new effects.
-pub const TYPES: [&str; 14] = [
+pub const TYPES: [&str; 15] = [
     "filter",
     "eq",
     "compressor",
@@ -33,6 +38,7 @@ pub const TYPES: [&str; 14] = [
     "maximizer",
     "multiband_transient_shaper",
     "bass_drop_shaper",
+    "envelope",
 ];
 pub const MODES: [&str; 10] = [
     "lowpass",
@@ -95,6 +101,11 @@ pub fn params(kind: &str) -> Vec<Param> {
     add(0, "output_db", -60., 36., 0., "dB", &[], false);
     add(0, "mix", 0., 1., 1., "", &[], false);
     add(0, "oversampling", 4., 8., 4., "x", &[], true);
+    if kind == "envelope" {
+        add(0, "volume_db", -160., 24., 0., "dB", &[], false);
+        add(0, "pan", -1., 1., 0., "", &[], false);
+        return v;
+    }
     if kind == "bass_drop_shaper" {
         add(0, "mode", 0., 1., 0., "", &["linear", "cascade"], true);
         add(0, "low_hz", 20., 18000., 40., "Hz", &[], true);
@@ -294,7 +305,27 @@ pub fn params(kind: &str) -> Vec<Param> {
             }
         } else if kind.ends_with("saturator") {
             add(g, "drive_db", 0., 48., 6., "dB", &[], false);
-            add(g, "mode", 0., 4., 0., "", &SHAPES, false);
+            if multi {
+                add(
+                    g,
+                    "mode",
+                    0.,
+                    5.,
+                    0.,
+                    "",
+                    &[
+                        "soft_clip",
+                        "asymmetric",
+                        "tape",
+                        "tube",
+                        "symmetric",
+                        "custom",
+                    ],
+                    false,
+                );
+            } else {
+                add(g, "mode", 0., 4., 0., "", &SHAPES, false);
+            }
             add(g, "bias", -0.9, 0.9, 0., "", &[], false);
             add(g, "match", 0., 1., 1., "", &[], false);
             if multi {
@@ -304,6 +335,33 @@ pub fn params(kind: &str) -> Vec<Param> {
     }
     // Append controls after the old bank. Existing CLAP automation uses both
     // the parameter ID and the positional index in REAPER projects.
+    if kind == "multiband_saturator" {
+        add(
+            0,
+            "sidechain",
+            0.,
+            1.,
+            0.,
+            "",
+            &["internal", "external"],
+            false,
+        );
+        add(0, "key_mode", 0., 1., 0., "", &["band", "wide"], false);
+        for g in 1..=8 {
+            add(g, "trim_db", -48., 24., 0., "dB", &[], false);
+            add(g, "tone_db", -18., 18., 0., "dB", &[], false);
+            add(g, "curve_mix", 0., 1., 1., "", &[], false);
+            add(g, "sc_threshold_db", -120., 0., -42., "dB", &[], false);
+            add(g, "sc_range_db", 1., 96., 30., "dB", &[], false);
+            add(g, "sc_attack_ms", 0.05, 2000., 8., "ms", &[], false);
+            add(g, "sc_release_ms", 0.1, 10000., 95., "ms", &[], false);
+            add(g, "sc_drive_db", -48., 48., 0., "dB", &[], false);
+            add(g, "sc_bias", -1.8, 1.8, 0., "", &[], false);
+            add(g, "sc_mix", -1., 1., 0., "", &[], false);
+            add(g, "sc_curve_mix", -1., 1., 0., "", &[], false);
+            add(g, "sc_trim_db", -48., 24., 0., "dB", &[], false);
+        }
+    }
     if kind == "multiband_compressor" {
         for g in 1..=8 {
             add(
@@ -419,7 +477,16 @@ pub fn presets(kind: &str) -> Value {
         }
         "saturator" => serde_json::json!({"warm":{"mode":"tape","drive_db":5,"mix":0.25}}),
         "multiband_saturator" => {
-            serde_json::json!({"body":{"bands":[{"drive_db":4,"mix":0.1},{"mode":"tube","drive_db":6,"mix":0.3},{"bypass":true}]}})
+            serde_json::json!({
+                "body":{"bands":[{"drive_db":4,"mix":0.1},{"mode":"tube","drive_db":6,"mix":0.3},{"bypass":true}]},
+                "prism_fold":{"crossovers_hz":[120,2150],"key_mode":"wide","bands":[
+                    {"drive_db":2,"mix":0.14},
+                    {"function":{"expr":"tanh(a*x)","to":"0.74*fold(b*x+0.27*x^2)+0.26*cheby(3,x)","vars":{"a":1.6,"b":2.65}},
+                     "drive_db":4,"mix":0.5,"curve_mix":0.24,"sc_curve_mix":0.44,"sc_drive_db":4,"sc_trim_db":-1.1},
+                    {"mode":"tape","mix":0.13,"sc_drive_db":-1.8}]},
+                "valve_xy":{"crossovers_hz":[95,3200],"bands":[
+                    {"bypass":true},{"xy":[[-1,-0.9],[-0.45,-0.78],[-0.13,-0.33],[0,0],[0.25,0.55],[0.49,0.74],[1,0.87]],"drive_db":5,"mix":0.28,"curve_mix":0.75,"sc_bias":0.05},{"mix":0.08}]}
+            })
         }
         "soft_clipper" => serde_json::json!({
             "round":{"drive_db":4,"ceiling_db":-2,"knee_db":6},
@@ -438,6 +505,8 @@ pub fn presets(kind: &str) -> Value {
         _ => serde_json::json!({}),
     }
 }
+/// Optional XY transfer points per multiband saturator slot.
+pub type WaveBank = [Option<WaveDefinition>; 8];
 /// Unpacked parameters indexed in the same order on both backends.
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -445,6 +514,8 @@ pub struct Settings {
     pub specs: Vec<Param>,
     pub values: Vec<f64>,
     pub automation: Vec<(usize, Vec<Point>)>,
+    /// Immutable control knots. Runtime coefficients are built at activation.
+    pub xy: WaveBank,
 }
 impl Settings {
     pub fn index(&self, k: &str) -> Option<usize> {
@@ -479,6 +550,7 @@ impl Settings {
             specs,
             values,
             automation: vec![],
+            xy: Default::default(),
         };
         s.values[4] = os as f64;
         // Apply dotted overrides last, independently of JSON map ordering.
@@ -499,15 +571,9 @@ impl Settings {
                             .index(key)
                             .ok_or_else(|| anyhow::anyhow!("unknown automation {key}"))?;
                         let spec = &s.specs[i];
-                        let points: Vec<Point> = serde_json::from_value(a.clone())?;
-                        ensure!(
-                            !spec.structural
-                                && spec.choices.is_empty()
-                                && !points.is_empty()
-                                && points.windows(2).all(|p| p[0].frame < p[1].frame)
-                                && points.iter().all(|p| spec.valid(p.value, fs)),
-                            "invalid automation {key}"
-                        );
+                        let points = spec
+                            .points(a, fs)
+                            .map_err(|e| anyhow::anyhow!("invalid automation {key}: {e}"))?;
                         s.automation.push((i, points));
                     }
                 }
@@ -542,7 +608,39 @@ impl Settings {
         }
         // CLAP exposes every slot so a host can retain inactive settings.
         // Reject inaudible recipe edits rather than reporting false success.
-        let count = s.count();
+        let count = s
+            .automation
+            .iter()
+            .filter(|(i, _)| s.specs[*i].name == "bands")
+            .flat_map(|(_, lane)| lane.iter().map(|pt| pt.value as usize))
+            .fold(s.count(), usize::max);
+        if kind == "multiband_saturator" {
+            for n in 1..=count {
+                let key = format!("band{n}.mode");
+                let idx = s.index(&key).unwrap();
+                let band = &v["bands"][n - 1];
+                if s.xy[n - 1].is_some() && !fields.contains_key(&key) && band.get("mode").is_none()
+                {
+                    s.values[idx] = 5.;
+                }
+                let custom = s.values[idx] == 5.
+                    || s.automation
+                        .iter()
+                        .any(|(i, l)| *i == idx && l.iter().any(|pt| pt.value == 5.));
+                if !custom {
+                    ensure!(
+                        s.xy[n - 1].is_none()
+                            && ["curve_mix", "sc_curve_mix"].iter().all(|k| {
+                                let name = format!("band{n}.{k}");
+                                !fields.contains_key(&name)
+                                    && band.get(*k).is_none()
+                                    && v["automation"].get(&name).is_none()
+                            }),
+                        "band{n} curve controls require custom mode with xy or function"
+                    );
+                }
+            }
+        }
         for key in fields.keys().chain(
             fields
                 .get("automation")
@@ -564,16 +662,6 @@ impl Settings {
             }
         }
         ensure!(s.values[4] == os as f64, "set oversampling once in quality");
-        if matches!(kind, "eq" | "filter") && s.get("phase") == 1. {
-            ensure!(
-                s.automation.iter().all(|(i, _)| *i < 4)
-                    && s.specs
-                        .iter()
-                        .zip(&s.values)
-                        .all(|(p, x)| !p.name.ends_with("channel") || *x == 0.),
-                "linear phase requires static stereo bands"
-            );
-        }
         if kind == "bass_drop_shaper" {
             let inactive: &[&str] = if s.get("mode") == 0. {
                 &["frequency_hz", "q", "stages"]
@@ -581,11 +669,20 @@ impl Settings {
                 &["low_hz", "high_hz", "spread_ms", "direction"]
             };
             ensure!(
-                inactive.iter().all(|key| v.get(*key).is_none()),
+                inactive
+                    .iter()
+                    .all(|key| v.get(*key).is_none() && v["automation"].get(*key).is_none())
+                    || s.automation
+                        .iter()
+                        .any(|(i, points)| s.specs[*i].name == "mode"
+                            && points.iter().any(|p| p.value != s.values[*i])),
                 "parameters do not apply to selected bass drop mode"
             );
         }
         s.validate(fs)?;
+        if s.has_switches() {
+            s.passes(fs)?;
+        }
         if let Some(arr) = v["crossovers_hz"].as_array() {
             ensure!(
                 arr.len() + 1 == s.count(),
@@ -595,6 +692,23 @@ impl Settings {
         Ok(s)
     }
     fn set(&mut self, key: &str, x: &Value, fs: u32) -> Result<()> {
+        if self.kind == "multiband_saturator"
+            && let Some((n, "xy" | "function")) =
+                key.strip_prefix("band").and_then(|k| k.split_once('.'))
+        {
+            let slot = n.parse::<usize>()?;
+            ensure!((1..=8).contains(&slot), "invalid xy band");
+            ensure!(
+                self.xy[slot - 1].is_none(),
+                "provide only one xy or function per band"
+            );
+            self.xy[slot - 1] = Some(if key.ends_with(".xy") {
+                WaveDefinition::Xy(serde_json::from_value(x.clone())?)
+            } else {
+                WaveDefinition::Function(serde_json::from_value(x.clone())?)
+            });
+            return Ok(());
+        }
         let i = self
             .index(key)
             .ok_or_else(|| anyhow::anyhow!("unknown {} parameter {key}", self.kind))?;
@@ -621,7 +735,7 @@ impl Settings {
             && !self
                 .automation
                 .iter()
-                .any(|(i, _)| self.specs[*i].name == "ceiling_db"))
+                .any(|(i, _)| matches!(self.specs[*i].name.as_str(), "ceiling_db" | "bypass")))
         .then(|| self.get("ceiling_db"))
     }
     pub fn count(&self) -> usize {
@@ -646,12 +760,51 @@ impl Settings {
             (8000..=384000).contains(&fs) && matches!(self.values[4], 4.0 | 8.0),
             "unsupported sample rate or oversampling"
         );
+        // A magnitude-only FIR has no all-pass rotation. Validate each
+        // active band here, including offline structural passes and host states.
+        if matches!(self.kind.as_str(), "eq" | "filter") && self.get("phase") == 1. {
+            for band in 1..=self.count() {
+                let prefix = if self.kind == "eq" {
+                    format!("band{band}.")
+                } else {
+                    String::new()
+                };
+                ensure!(
+                    self.get(&format!("{prefix}channel")) == 0.,
+                    "linear phase requires static stereo bands"
+                );
+                ensure!(
+                    self.get(&format!("{prefix}mode")) != 4.,
+                    "allpass requires minimum phase"
+                );
+            }
+        }
         if self.kind == "bass_drop_shaper" && self.get("mode") == 0. {
             ensure!(
                 self.get("high_hz") - self.get("low_hz") >= 100.
                     && self.get("high_hz") < fs as f64 * 0.5,
                 "bass drop requires a band at least 100 Hz wide below Nyquist"
             );
+        }
+        if self.kind == "multiband_saturator" {
+            for (b, xy) in self.xy.iter().enumerate() {
+                if let Some(knots) = xy {
+                    knots.prepare()?;
+                }
+                let i = self.index(&format!("band{}.mode", b + 1)).unwrap();
+                if self.values[i] == 5.
+                    || self
+                        .automation
+                        .iter()
+                        .any(|(k, p)| *k == i && p.iter().any(|x| x.value == 5.))
+                {
+                    ensure!(
+                        xy.is_some(),
+                        "custom mode requires band{}.xy or function",
+                        b + 1
+                    );
+                }
+            }
         }
         if self.index("crossover1").is_some() {
             let mut prev = 0.;
@@ -671,6 +824,7 @@ impl Param {
     pub fn valid(&self, x: f64, fs: u32) -> bool {
         (self.min..=self.max).contains(&x)
             && (self.choices.is_empty() || x.fract() == 0.)
+            && (self.name != "oversampling" || matches!(x, 4. | 8.))
             && (!self.name.ends_with("frequency_hz") || x < fs as f64 / 2.)
             && (!matches!(self.name.as_str(), "bands" | "stages") || x.fract() == 0.)
             && (!self.name.ends_with("slope_db_oct") || x % 6. == 0.)
@@ -689,9 +843,31 @@ impl Settings {
             bytes.extend(p.id.to_le_bytes());
             bytes.extend(x.to_le_bytes());
         }
+        if self.xy.iter().any(Option::is_some) {
+            let mut state = b"ALW2".to_vec();
+            state.extend((bytes.len() as u32).to_le_bytes());
+            state.extend(bytes);
+            // Bounded finite XY pairs and restricted ASCII expressions.
+            state.extend(serde_json::to_vec(&self.xy).expect("serializable wave bank"));
+            return state;
+        }
         bytes
     }
     pub fn load_state(&mut self, b: &[u8]) -> Result<()> {
+        self.xy = Default::default();
+        let b = if b.starts_with(b"ALW2") {
+            ensure!(
+                self.kind == "multiband_saturator" && (16..=65536).contains(&b.len()),
+                "bad XY state"
+            );
+            let size = u32::from_le_bytes(b[4..8].try_into()?) as usize;
+            ensure!(size <= b.len() - 16, "short XY state");
+            let (bank, tail) = b[8..].split_at(size);
+            self.xy = serde_json::from_slice(tail)?;
+            bank
+        } else {
+            b
+        };
         ensure!(
             b.starts_with(b"ALD1")
                 && b.len() >= 5

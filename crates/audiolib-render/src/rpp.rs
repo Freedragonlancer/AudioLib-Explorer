@@ -85,7 +85,7 @@ pub fn write(
     let sec = |n: usize| n as f64 / rate as f64;
     let mut r = format!(
         "<REAPER_PROJECT 0.1 \"7.82/x64\" 0\nSAMPLERATE {rate} 1 0\nPANLAW 1\nTIMELOCKMODE 0\nITEMMIX 1\nMASTER_VOLUME {} 0 -1 -1 1\nMASTER_FX 1\n",
-        gain(attenuation)
+        if g.switches { 1. } else { gain(attenuation) }
     );
     for (i, m) in p.markers.iter().enumerate() {
         writeln!(
@@ -99,6 +99,35 @@ pub fn write(
         if let Some(end) = m.end_frame {
             writeln!(r, "MARKER {} {:.15} \"\" 1", i + 1, sec(end))?;
         }
+    }
+    if g.switches {
+        // Rebuilding a crossover or changing latency inside a callback is
+        // unsafe. Print the actual routing result and muted, aligned stems.
+        let length = sec(p.frames.context("missing print length")?);
+        for i in 0..=p.tracks.len() {
+            let (name, path, mute) = if i == 0 {
+                ("Master [offline switches]", "Renders/Master.wav".into(), 0)
+            } else {
+                (
+                    p.tracks[i - 1].name.as_str(),
+                    format!("Renders/Stems/{i:03}.wav"),
+                    1,
+                )
+            };
+            let guid = id();
+            writeln!(
+                r,
+                "<TRACK {guid}\nNAME {}\nTRACKID {guid}\nVOLPAN 1 0 -1 -1 1\nMUTESOLO {mute} 0 0\nNCHAN 2\nMAINSEND 1 0\n<ITEM\nPOSITION 0\nLENGTH {length:.15}\nLOOP 0\nFADEIN 0 0 0 1 0 0 0\nFADEOUT 0 0 0 1 0 0 0\nIGUID {}\nNAME {}\nVOLPAN 1 0 1 -1\nGUID {}\n<SOURCE WAVE\nFILE {}\n>\n>\n>",
+                quote(name),
+                id(),
+                quote(name),
+                id(),
+                quote(&path)
+            )?;
+        }
+        r.push_str(">\n");
+        fs::write(dir.join("SoundProject.rpp"), r)?;
+        return Ok(());
     }
     effects(&mut r, "MASTERFXLIST", &p.master, rate, os)?;
     // REAPER folders use depth deltas rather than parent GUIDs. Preserve

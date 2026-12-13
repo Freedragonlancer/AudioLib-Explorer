@@ -9,4 +9,4 @@
 - 仅按明确请求执行 `edit --input -`，例如 `{"refs":["<asset_ref>"],"favorite":true,"tags":"review","tag_mode":"append"}`。标签默认为追加，可显式 remove 或 replace。notes 与 color 会替换现值，先确认覆盖意图。
 - 仅按明确请求执行本地 `scan --path <dir>` 或服务器 `sync`，默认增量。不要擅自执行全量扫描、数据库维护、移除、迁移或应用设置修改。
 
-见 [DSP 工具与 REAPER 工程](dsp.md) 了解 agent dsp 的能力发现、渲染和交付。
+DSP 先查 `agent dsp list`。目录第 2 版用 `agent dsp describe --tool <id>` 获取 `data.call.stdin` 完整请求和可插入效果的 `data.effect`。动作只传一次。见 [DSP 工具与 REAPER 工程](dsp.md)。
