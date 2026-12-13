@@ -1,8 +1,10 @@
 # AudioLib Explorer 版本规范
 
-当前正式版为 **[1.4.0](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.4.0)**，于 2026-12-13 06:28:13 UTC（北京时间 14:28:13）发布。正式 main/tag 为 `f470b9a31f8a4f14fef679a1305e7dd402d411a6`，注释标签对象为 `9539ab604effccbd10b7efc52eb0b83e684f72ce`。相对 1.3.0 升 MINOR，新增 Agent DSP 和独立 Windows x64 CLAP 插件。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。九个归档及验收见 [1.4.0 发布记录](Rust_Release_1.4.0.md)。
+当前正式版为 **[1.4.1](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.4.1)**，于 2026-12-13 21:39:29 UTC（北京时间 2026-12-14 05:39:29）发布。正式提交为 `0d6acf2690f47886c56cabe2b22cdeae69e5b83d`，注释标签对象为 `6ce2308565c3fc724fbb3622fa76ce9235a18cbb`。本次为 PATCH，API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。参数包络、波形整形、搜索更新和交付核验见 [1.4.1 发布记录](Rust_Release_1.4.1.md)。
 
-上一正式版为 **1.3.0**，于 2026-12-12 20:37:18 UTC（北京时间 2026-12-13 04:37:18）发布。正式 main/tag 为 `0b047f522b48be69be3d9a7dafe2fa6f7b504986`，注释标签对象为 `b0d2d10daaeeb6860c344a57a8aa5dd6ad69bbc2`。相对 1.2.0 升 MINOR，新增原生 ReaPeaks 和 Agent 波形操作。服务端默认在就绪前执行 schema 8→9 迁移。HTTP API v1、本地写 schema 8 和快照读取 `3..=9` 保持兼容。[1.3.0 正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.3.0) · [1.3.0 发布记录](Rust_Release_1.3.0.md)
+上一正式版为 **[1.4.0](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.4.0)**，于 2026-12-13 06:28:13 UTC（北京时间 14:28:13）发布。正式 main/tag 为 `f470b9a31f8a4f14fef679a1305e7dd402d411a6`，注释标签对象为 `9539ab604effccbd10b7efc52eb0b83e684f72ce`。相对 1.3.0 升 MINOR，新增 Agent DSP 和独立 Windows x64 CLAP 插件。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。九个归档及验收见 [1.4.0 发布记录](Rust_Release_1.4.0.md)。
+
+历史正式版为 **1.3.0**，于 2026-12-12 20:37:18 UTC（北京时间 2026-12-13 04:37:18）发布。正式 main/tag 为 `0b047f522b48be69be3d9a7dafe2fa6f7b504986`，注释标签对象为 `b0d2d10daaeeb6860c344a57a8aa5dd6ad69bbc2`。相对 1.2.0 升 MINOR，新增原生 ReaPeaks 和 Agent 波形操作。服务端默认在就绪前执行 schema 8→9 迁移。HTTP API v1、本地写 schema 8 和快照读取 `3..=9` 保持兼容。[1.3.0 正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.3.0) · [1.3.0 发布记录](Rust_Release_1.3.0.md)
 
 历史正式版为 **1.2.0**，于 2026-12-12 10:39:46 UTC（北京时间 18:39:46） 发布。正式 main/tag 为 `923296f740f40e07e7f87086ff0f9b6241df9a55`，注释标签对象为 `83198a2be2fe4ac9ed7b88fe069b6eb7398544fc`。相对 1.1.11 升 MINOR，新增 Agent CLI v1 和独立 Skill ZIP。HTTP API v1、本地写 schema 8、服务端写 schema 9、快照读取 `3..=9` 均保持不变。[正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.2.0) · [1.2.0 发布记录](Rust_Release_1.2.0.md)
 

@@ -8,6 +8,8 @@
 
 **AI agents** can use the CLI to search your library, analyze waveforms and retrieve original WAVs or frame-accurate clips. Pair it with an end-to-end audio model such as [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) to build a [sound design pipeline](#ai-agents-and-sound-design) from source selection through editing, layering and quality checks.
 
+**[What's new in v1.4.1](doc/Rust_Release_1.4.1.md)** Search now includes indexed folders by default. DSP adds parameter envelopes and custom waveshaping. The [Windows CLAP plug-in](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/download/v1.4.1/AudioLibDSP-v1.4.1-win-x64-clap.zip) now has 15 effects. Check saturation and crossover levels on a copy of older projects.
+
 **[What's new in v1.4.0](doc/Rust_Release_1.4.0.md)** Agents can use the [DSP CLI](doc/dsp/README.md) to edit audio offline, mix layers and export REAPER projects. The [Windows x64 CLAP plug-in](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/download/v1.4.0/AudioLibDSP-v1.4.0-win-x64-clap.zip) includes 14 effects.
 
 **[What's new in v1.3.0](doc/Rust_Release_1.3.0.md)** The color Waveform view reads [REAPER `.reapeaks` files](doc/Rust_Spectral_Audition.md#reapeaks) directly. Agents can compare peaks across segments and measure loudness and true peak from the original audio. The server now migrates libraries automatically at startup. [Back up your library and update clients first](doc/Rust_Schema9_Migration.md).

@@ -7,6 +7,8 @@
 - **Windows x64 CLAP。** 新增 `envelope`，共 15 个效果器。修复单段饱和器可能只输出干声、多段效果内部干湿混合在分频点发生相位抵消的问题。旧工程升级后饱和度和部分频段电平可能变化，请保留旧插件和工程副本，匹配电平后复核。
 - **编辑与对齐。** 修复短时频选区带羽化时可能漏处理的问题，对齐分析可识别反相素材。详见 [DSP 指南](dsp/README.md) 和 [CLAP 安装说明](dsp/CLAP.md)。
 
+已于 2026-12-13 21:39:29 UTC（北京时间 2026-12-14 05:39:29）正式发布。[1.4.1 正式发布](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.4.1) · [1.4.1 发布记录](Rust_Release_1.4.1.md)
+
 # 1.4.0 Agent DSP 离线处理与 Windows CLAP 插件
 
 程序 1.4.0 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
