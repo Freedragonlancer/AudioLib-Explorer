@@ -1,7 +1,7 @@
 # tools/package-dsp-clap.ps1
 #Requires -Version 7.3
 [CmdletBinding()]
-param([string]$OutputDirectory='dist/dsp',[bool]$CleanBuildArtifacts=$true)
+param([string]$OutputDirectory='dist/dsp',[bool]$CleanBuildArtifacts=$true,[string]$Tag)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot -Parent
@@ -9,10 +9,21 @@ $root = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'dependency-licenses.ps1')
 $triple = 'x86_64-pc-windows-msvc'
 if (!$IsWindows) { throw 'This package requires Windows x64 MSVC.' }
+$name = 'AudioLibDSP-win-x64.clap.zip'
+if ($PSBoundParameters.ContainsKey('Tag')) {
+    $name = "AudioLibDSP-$Tag-win-x64-clap.zip"
+    $assets = & (Join-Path $PSScriptRoot 'verify-release-assets.ps1') -Tag $Tag -ListExpectedAssets
+    if ($name -cnotin $assets) { throw 'This release does not ship the standalone CLAP plugin.' }
+    $commit = git -C $root rev-parse --verify "refs/tags/$Tag^{commit}"
+    if ($commit -cne (git -C $root rev-parse HEAD) -or (git -C $root status --porcelain)) {
+        throw 'The CLAP package requires a clean checkout of the requested tag.'
+    }
+    & (Join-Path $PSScriptRoot 'check-release.ps1') -Tag $Tag | Out-Host
+}
 $destination = [IO.Path]::GetFullPath($OutputDirectory, $root)
 $null = [IO.Directory]::CreateDirectory($destination)
 $null = Assert-LicensePath $destination
-$zip = Join-Path $destination 'AudioLibDSP-win-x64.clap.zip'
+$zip = Join-Path $destination $name
 $payload = Join-Path $destination 'AudioLibDSP'
 if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath "$zip.sha256") -or (Test-Path -LiteralPath $payload)) { throw 'Select a fresh output directory.' }
 $ctx = $null
