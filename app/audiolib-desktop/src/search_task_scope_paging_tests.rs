@@ -1011,6 +1011,43 @@ fn child_lower_bound_path_pages() {
     let controller = &fixture.controller;
     ui.set_visibility_index(2);
     ui.set_search_scope_index(2);
+    // Warm the sidebar with a different page size. Reusing the same size
+    // would hit the first-page cache and issue a different continuation.
+    let original = controller.audio_table.lock().unwrap().clone();
+    {
+        let mut table = controller.audio_table.lock().unwrap();
+        table.pagination_enabled = true;
+        table.page_size = 100;
+    }
+    search(&fixture, "wind", 100);
+    *controller.audio_table.lock().unwrap() = original;
+    // search() waits for both the page and the folder model. The completed
+    // folder index has an exact total by then, even for a provisional page.
+    let request = controller.request.lock().unwrap().clone();
+    let revision = fixture.provider.search_revision().unwrap().unwrap();
+    assert_eq!(
+        fixture.provider.completed_search_total(&request, revision),
+        Some(251)
+    );
+    assert_eq!(ui.get_page_label(), "1/3");
+    assert!(
+        ui.get_result_summary().contains("of 251 sounds"),
+        "{}",
+        ui.get_result_summary()
+    );
+
+    // Keep the controller's sidebar facets while another query replaces the
+    // provider's single index. This exercises the real unindexed page path
+    // without racing a background folder count or changing the library.
+    let other = SearchRequest {
+        query: "gore".into(),
+        ..request.clone()
+    };
+    fixture.provider.search_folders(&other).unwrap();
+    assert_eq!(
+        fixture.provider.completed_search_total(&request, revision),
+        None
+    );
     search(&fixture, "wind", PAGE_SIZE);
     assert!(ui.get_result_summary().contains("≥201"));
     assert_eq!(ui.get_page_label(), "1/?");
