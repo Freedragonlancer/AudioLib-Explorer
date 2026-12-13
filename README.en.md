@@ -1,43 +1,49 @@
 # AudioLib Explorer
 
-> [中文](README.md) · **English**
->
-> The repository home shows the Chinese introduction. This page is the same introduction in English. GitHub does not choose between these pages from a visitor's language.
+<img src="resources/icons/AudioLibExplorer.png" align="right" width="96" height="96" alt="AudioLib Explorer icon">
 
-<img src="resources/icons/AudioLibExplorer.png" width="128" height="128" alt="AudioLib Explorer icon">
+[中文](README.md) · **English** · [Download](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/latest) · [Quick start](#download-and-quick-start) · [Agent CLI](#ai-agents-and-sound-design)
 
-**AudioLib Explorer helps sound designers build a sound-effects library of their own.**
+**AudioLib Explorer is an open-source alternative to Soundminer for sound designers, game audio teams and Foley artists.** Search, audition and organize local or server-based sound effects libraries on Windows and macOS.
 
-It is free, open-source software for sound design, game audio and Foley: browse, search, preview and maintain Metadata for a personal sound-effects library. It is an open-source alternative to Soundminer. The desktop app is written in Rust with a [Slint](https://slint.dev) interface. Libraries are indexed in SQLite with FTS5.
+**AI agents** can use the CLI to search your library, analyze waveforms and retrieve original WAVs or frame-accurate clips. Pair it with an end-to-end audio model such as [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) to build a [sound design pipeline](#ai-agents-and-sound-design) from source selection through editing, layering and quality checks.
 
-Use it on one computer, or connect the desktop app to `audiolib-server` on a LAN or behind a public domain. In server mode the client searches a local snapshot. Internet audio can be cached and read on demand. The desktop interface itself can switch between English and Chinese at runtime; that switch is separate from the link above.
+**[What's new in v1.3.0](doc/Rust_Release_1.3.0.md)** The color Waveform view reads [REAPER `.reapeaks` files](doc/Rust_Spectral_Audition.md#reapeaks) directly. Agents can compare peaks across segments and measure loudness and true peak from the original audio. The server now migrates libraries automatically at startup. [Back up your library and update clients first](doc/Rust_Schema9_Migration.md).
 
-From v1.0.0 the desktop app can turn a plain-language sound description into English keyword searches and keep the queries that hit the current library. Limits are in [AI search](#ai-search).
+![Desktop app with AI search tags, sound effects, Waveform previews and embedded cover art](resources/screenshot-en.png)
 
-This page describes the source in the branch you are reading. Published packages keep the behavior of their own tag. The latest GitHub Release is [v1.1.1](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.1.1), published 2026-11-20 18:09:43 UTC. Its record is [AudioLib Explorer 1.1.1](doc/Rust_Release_1.1.1.md). The workspace `Cargo.toml` version is shared by the desktop app, `AudioLibCli` and `audiolib-server`.
+## AI agents and sound design
 
-![English desktop with AI keyword tags, a sound list and an embedded cover](resources/screenshot-en.png)
+> audio lib, find five recordings of ice cracking. Compare their attacks and pick the crispest one. Export the initial snap and the ice fragments that follow as separate WAVs in the project's `Audio/Ice` folder.
 
-English interface. AI is on, **Get tags** has produced verified keyword tags, and the current task lists the matching sounds with their waveforms. The selected sound shows its embedded cover beside the list.
+An AI agent can handle this request in three steps. To try the search, install the desktop client, set up a library and add `AudioLibCli` to your PATH.
+
+```sh
+AudioLibCli agent capabilities
+AudioLibCli agent search --query "ice crack" --query "ice break" --limit 5
+```
+
+- **Search.** `agent search` returns JSON and looks for WAV/BWF files by default. For server libraries it searches a local snapshot, so listing candidates requires no audio downloads.
+- **Select.** Pass a result's `asset_ref` to `agent waveform` to locate transients. Run `agent resolve --ref <asset_ref>` to get a readable local path to the original. Remote files download on demand.
+- **Export.** Send a JSON request to [`agent export --input -`](doc/Rust_Agent_API.md#取得路径和交付片段) to copy originals or write WAV clips from source frame ranges. The default JSON manifest lets you trace each clip to its source and edit points. Source files stay unchanged.
+
+An external agent can pass selected clips to an audio model to compare timbre or check whether the first snap lines up with the crack appearing on screen. A sound designer can then adjust the level and timing of each layer in a DAW. CLI search and export do not send audio to a model.
+
+[Install the Agent Skill](doc/Rust_Agent_API.md#从-release-安装-skill) · [CLI example](doc/Rust_Agent_API.md#从当前库复制第一条匹配素材) · [Layering, loops and quality checks](.agents/skills/audiolib-explorer/references/sound-design.md)
 
 ## Features
 
-- Up to 30 independent search tasks. The limit is adjustable from 1 to 30 and defaults to 30; a saved personal limit is kept. Each task has its own folder or library index, filters and list state. See [Search tasks](doc/Rust_Search_Tasks.md).
-- Four search scopes: **Main fields** (filenames and Metadata), **All** (those fields plus directory names), **Path** (directory names and ancestors) and **Filename**. Path needs a prepared directory index. Without that index, All uses Main fields. FTS5 matches letter fragments of at least two characters, and Chinese text is segmented for indexing. Search text is limited to 500 characters. The search performance **target** is **P95 latency <500ms for 1M+ records**.
-- Scan WAV/BWF, MP3, AIFF, FLAC, Ogg Vorbis and Ogg FLAC, including embedded Metadata such as BWF `bext`, iXML, INFO, ID3, XMP and read-only Soundminer `SMED`. Rescans keep user annotations. Source audio is not modified. Opus tags can be probed separately; `.opus` is not scanned by default, and Opus playback is not supported. See [WAV Metadata](doc/Rust_Wav_Metadata.md).
-- Playback uses streaming decode, device-rate resampling, Waveform and spectral views, and independent pitch and rate audition. Windows output is WASAPI, with optional ASIO. The macOS arm64 client uses CoreAudio. A remote Waveform can appear progressively and be zoomed after the full peaks are ready. The audition area can be dragged up to 2.5 times its default height. Double-click the pitch or rate control to reset that control.
-- Import vendor CSV, TSV, TXT, XLS and XLSX Metadata locally, or on a server when management is allowed. Preview the mapping, confirm ambiguous matches, then commit. An import can be rolled back. Embedded Metadata and user annotations are kept. See [library management](doc/Rust_Library_Management.md#厂商-csv--xls--xlsx-资料导入).
-- Library management: add folders, repair moved or renamed files, batch annotations, backup and restore, integrity checks, and JSONL/CSV exchange. Removing records removes database rows and their annotations. It does not delete the source audio.
-- `AudioLibCli` for search, scanning, library management and JSON, table or CSV output. It can also control playback in a running desktop app.
-- Server mode: `audiolib-server` serves one library over `/api/v1/`. The client opens a validated read-only snapshot. Metadata and management writes go through HTTP bound to that library. See [Local and server mode](#local-and-server-mode).
-- English and Chinese desktop interface.
-- Desktop AI search, described in [AI search](#ai-search).
+- **Search** by filename, Metadata or folder. Use Chinese word segmentation, [AI search](#ai-search) and up to 30 independent [search tasks](doc/Rust_Search_Tasks.md). The SQLite FTS5 search target is **P95 latency <500ms for 1M+ records**.
+- **Audition** and trim clips in the Waveform and spectral views. Adjust pitch and playback rate independently. Windows supports WASAPI and optional ASIO. macOS uses CoreAudio.
+- **Organize** WAV/BWF, MP3, AIFF, FLAC, Ogg Vorbis and Ogg FLAC files. Read [embedded Metadata](doc/Rust_Wav_Metadata.md), import vendor spreadsheets and annotate files in batches. Rescans preserve user annotations.
+- **Maintain** libraries with [backup, restore, relinking, integrity checks and JSONL/CSV exchange](doc/Rust_Library_Management.md). Removing records leaves source audio intact.
+- **Share** a library through a [self-hosted server](#server). The desktop app supports English and Chinese. `AudioLibCli` also manages libraries and controls desktop playback.
 
 <a name="download--install"></a>
 
 ## Download and quick start
 
-Installable builds are on [GitHub Releases](https://github.com/Freedragonlancer/AudioLib-Explorer/releases). From 0.8.5, a release contains seven archives and a `.sha256` file for each (fourteen assets). Version 0.8.4 has six archives and twelve assets; 0.8.3 has three archives and six assets; releases through 0.8.2 have two archives and four assets. A tag ending in `-beta.N` or `-rc.N` is a pre-release. Stable and beta installs keep separate data directories.
+Choose your platform on [GitHub Releases](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/latest). Both desktop clients include `AudioLibCli`. The optional Agent Skill package provides instructions for your agent. Use the version that matches your client.
 
 > [!IMPORTANT]
 > Verify each archive against its `.sha256` file before extracting it. The macOS client is ad-hoc signed unless that release's notes name a Developer ID, and it is not Apple-notarized. Do not commit or print server tokens or provider API keys.
@@ -46,18 +52,19 @@ Installable builds are on [GitHub Releases](https://github.com/Freedragonlancer/
 | --- | --- | --- |
 | Windows x64 desktop client | `AudioLibExplorer-<tag>-win-x64-portable.zip` | In-app prompt |
 | macOS arm64 desktop client | `AudioLibExplorer-<tag>-macos-arm64.zip` | Manual |
-| macOS arm64 server | `AudioLibServer-<tag>-macos-arm64.tar.gz` | Server admin page, after the 0.9 layout is installed |
-| Windows x64 server, from 0.8.5 | `AudioLibServer-<tag>-win-x64.zip` | Server admin page; the program directory must be writable |
-| Linux x64 server | `AudioLibServer-<tag>-linux-x64.tar.gz` | Server admin page, after the 0.9 layout is installed |
+| Agent Skill | `AudioLibExplorer-<tag>-cli-skill.zip` | [Match the client version](doc/Rust_Agent_API.md#从-release-安装-skill) |
+| macOS arm64 server | `AudioLibServer-<tag>-macos-arm64.tar.gz` | Server admin page |
+| Windows x64 server | `AudioLibServer-<tag>-win-x64.zip` | Server admin page with a writable program directory |
+| Linux x64 server | `AudioLibServer-<tag>-linux-x64.tar.gz` | Server admin page |
 | Docker linux/amd64 | `AudioLibServer-<tag>-docker-linux-amd64.tar.gz` | Load a new image and recreate the container |
 | Docker linux/arm64 | `AudioLibServer-<tag>-docker-linux-arm64.tar.gz` | Load a new image and recreate the container |
 
-There is no published standalone Linux arm64 server archive. That build is an input to the arm64 Docker image. The desktop updater does not replace the server, and the server updater does not replace the desktop app.
+Use the Docker image on Linux arm64. The desktop client and server update separately.
 
 ### Windows client
 
 1. Download `AudioLibExplorer-<tag>-win-x64-portable.zip` and its `.sha256` file.
-2. Compare the archive with that file:
+2. Replace `<tag>` with the release tag and compare the ZIP's SHA256 with the checksum file.
 
    ```powershell
    Get-FileHash .\AudioLibExplorer-<tag>-win-x64-portable.zip -Algorithm SHA256
@@ -143,7 +150,7 @@ curl -fsS "http://<server-host>:<port>/api/v1/health"
 
 **Libraries on the server.** Add a root in `[[roots]]`, on the LAN admin page, or from the client when `manage_mode` allows it. Removing a root deletes indexed records and leaves the audio files in place. Clients see new rows after the snapshot sync.
 
-**Upgrades.** Drain scans and requested Metadata writes before stopping the process. Keep the config, library, SQLite sidecars, tokens and audio directories. Native Windows, macOS arm64 and Linux x64 servers can update from the admin page once `audiolib-migrate` is already beside `audiolib-server`. The first move from a pre-0.9 package is a manual extract. Ordinary local writers stay on schema 8. The published v1.2.0 server requires an explicit schema 8 to 9 migration. In this branch, the server automatically upgrades supported legacy libraries to schema 8 and then to schema 9 before readiness. Back up the library and update clients first. Set `AUDIOLIB_DEFER_SCHEMA9=1` to defer the second step, check the status and start it manually during a maintenance window. Administrative pauses, cancellations and rollbacks survive restart. See [server deployment](doc/Server_Deployment.md).
+**Upgrades.** Drain scans and requested Metadata writes before stopping the process. Keep the config, library, SQLite sidecars, tokens and audio directories. Native Windows, macOS arm64 and Linux x64 servers can update from the admin page once `audiolib-migrate` is already beside `audiolib-server`. Back up the library and update clients first. Local writers stay on schema 8. At startup the server upgrades supported older libraries to schema 8, then automatically migrates to schema 9. Set `AUDIOLIB_DEFER_SCHEMA9=1` before startup to defer the second step. Check the status and start migration during a maintenance window. Administrative pauses, cancellations and rollbacks survive restart. See [migration and rollback](doc/Rust_Schema9_Migration.md).
 
 ```sh
 audiolib-migrate status --db /path/to/library.db
@@ -156,25 +163,11 @@ The tool keeps `audiolib-rollback-mig9-*.db` beside the library. Replacing the b
 
 ## AI search
 
-Desktop AI search shipped in [v1.0.0](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.0.0). That release kept at most five verified tags. The current source keeps at most six main-sound queries. When layered material is allowed and those layers have verified hits, main and layer queries together stop at eight, and main queries still stop at six. Color and the M/L markers distinguish main sounds from layers. **Search all** opens the current verified set. Automatic search stays within three tasks.
+Turn on AI in the desktop search bar, describe a sound and select **Get tags**. For a scene like “ice cracking and shards falling into water,” **Allow layers** can suggest separate searches for the main sound and details such as splashes. The app tests English keywords against the current folder and filters, keeping only tags with matches. Click a tag to search in the current task, **+** to open a new task or **Search all** to open the entire set.
 
-Use `AudioLibCli agent search --query "ice crack" --query "ice break"` for Agent-supplied queries or `AudioLibCli agent ai-search "sci-fi explosion" --layers` for offline keyword generation and search. The saved provider requires an explicit `--engine configured`. See the [Agent CLI API](doc/Rust_Agent_API.md) for original WAV delivery, frame ranges, desktop control and the portable Skill.
+Choose **Local reference (offline)** in **Settings → AI Search…** to work without an account, network or API key. The CLI command `AudioLibCli agent ai-search "ice cracking" --layers` also runs offline by default. Use `--engine configured` to explicitly request the configured model.
 
-The server can relay a provider request only when that relay is explicitly enabled. It is off by default and needs an authenticated library server plus an allowlist of upstream protocol and base URL. The provider key is sent with that single request and is not stored on the server. Behavior, editable skills and provider settings are specified in [AI search](doc/Rust_AI_Search.md). [Research and design](doc/AI_Keyword_Search_Design.md) keeps concepts that the app does not ship. SVG wireframes in that note are not application screenshots.
-
-Turn AI on in the desktop search bar and describe the sound in 1–500 characters. **Get tags** (Chinese UI: **生成标签**) asks the offline lexicon, or a configured model, for plain-text keywords, then searches the current folder, scope and filters. The current source verifies at most twelve raw candidates. Each kept query is one or two English words, and a space means AND. A verified single word is placed first when one exists. Clicking the tag text searches the current task. The tag **+** opens one new task with the same folder, scope and filters and does not call the model again.
-
-**Allow layers** starts checked. It lets the model consider independent layers such as impact, bass or debris. The result grows from six to eight only when those layers have verified hits. Clear it to ask only for the main sound. **Search all** opens one task per verified tag, at most six without layers or eight in total with layers, and rejects the whole batch when too few task slots remain. **Auto-search** starts off. When enabled, it opens 1–3 tasks and defaults to 3.
-
-Offline use needs no account, network or API key. The built-in lexicon is version `1.0.0-UCS8.2.1`: 431 keywords, 753 UCS 8.2.1 subcategories and 19 scene recipes. It ranks those stored entries. It is not a general language model. Choose **Local reference (offline)** in **Settings → AI Search…** (Chinese UI: **设置 → AI智能搜索…**).
-
-A cloud model is optional. You supply an HTTPS base URL, an API key and a model id. The model list can be fetched before the profile is saved. Protocols: OpenAI-compatible Chat, OpenAI Responses, OpenAI Official, Anthropic Messages, Gemini, Jev TypeSafe, OpenCode Go, DeepSeek and Magpie. HTTP is allowed for an explicit loopback address. Magpie may also use an explicitly configured private-IP gateway. Windows stores the AI key with the current user's DPAPI. macOS and Linux keep that key for the session. The application does not apply an in-app monthly request limit or sell a subscription. Provider billing stays with the provider.
-
-Optional custom skills are text instructions for a cloud model. The app does not run scripts, open links or load arbitrary paths from those files. Jev selects among a bounded local candidate list and may answer that it is uncertain. Its acceptance thresholds are application policy and have not been calibrated on a sound library.
-
-The request sends the description, the selected prompt and a bounded reference excerpt. Audio, file paths and the open library's Metadata stay out unless you type them into the description or prompt. The model cannot send SQL or write the library.
-
-The current app does not include audio embeddings, in-app subscription purchase or OAuth, provider billing sync, a cross-platform persistent key store, a task for every layer, or a loop that rewrites queries from search results.
+Cloud keyword search is optional and the provider may charge for requests. A request includes the description, prompt and a limited reference excerpt. The app does not automatically attach audio, file paths or library Metadata. Server relay is off by default. See [model settings and privacy](doc/Rust_AI_Search.md).
 
 ## Documentation
 
@@ -184,6 +177,7 @@ The [documentation index](doc/INDEX.md) separates current guides from historical
 | --- | --- |
 | Portable Windows use | [PORTABLE_README.md](PORTABLE_README.md) |
 | Mac client | [MACOS_README.md](MACOS_README.md) |
+| AI agents and WAV retrieval | [Agent CLI API](doc/Rust_Agent_API.md) |
 | AI search | [doc/Rust_AI_Search.md](doc/Rust_AI_Search.md) |
 | Local libraries | [doc/Rust_Library_Management.md](doc/Rust_Library_Management.md) |
 | Server mode | [doc/Rust_Remote_Mode.md](doc/Rust_Remote_Mode.md) |
@@ -196,17 +190,13 @@ The [documentation index](doc/INDEX.md) separates current guides from historical
 
 ### Versions and releases
 
-The program version, the HTTP API (`/api/v1/`) and the database schema are independent. Ordinary local writers use schema 8. Release tags are `vX.Y.Z`, `vX.Y.Z-beta.N` or `vX.Y.Z-rc.N`, and the numeric version matches `Cargo.toml`. A suffixed tag is published as a pre-release. The release title is `AudioLib Explorer <tag>`. The policy is [doc/Rust_Versioning.md](doc/Rust_Versioning.md).
-
-The Windows desktop client and the supported native servers check GitHub Releases after a normal start. Confirm the prompt before an update is downloaded and applied. macOS desktop updates are manual. Docker updates replace the image. Channels, checks and the files that stay outside the payload are in [automatic updates](doc/Rust_Auto_Update.md).
-
-GitHub Actions on this repository runs a format check. Functional tests run locally. Publishing a release is a separate, explicit operation and is not part of opening this page.
+The Windows client and native servers can update after you confirm the prompt. Update the macOS app manually. For Docker, replace the image and keep the data volume. See [automatic updates](doc/Rust_Auto_Update.md) and the [versioning policy](doc/Rust_Versioning.md).
 
 <a name="build"></a>
 
 ## Building from source
 
-Application users can install a Release package and skip this section. The pinned Rust version is 1.97.1. Windows desktop builds use the MSVC toolchain. An ASIO build uses the SDK prepared by `tools/prepare-asio.ps1`; the release scripts do not download an unpinned SDK. Pass `-WithoutAsio` only when that build should omit ASIO.
+The desktop app uses Rust 1.97.1 and [Slint](https://slint.dev). Windows desktop builds use the MSVC toolchain. ASIO builds use the SDK prepared by `tools/prepare-asio.ps1`. To omit ASIO, pass `-WithoutAsio` to both build and packaging scripts.
 
 ```powershell
 ./tools/build-release.ps1
