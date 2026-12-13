@@ -12,6 +12,7 @@
   "pregenerate_list_waveforms": true,
   "hold_list_waveform_batches_after_audition": false,
   "max_search_tasks": 30,
+  "search_scope": "all",
   "audio_table": {
     "waveform_seek_enabled": true,
     "name_width": 360.0,

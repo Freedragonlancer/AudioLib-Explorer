@@ -27,6 +27,8 @@ AudioLibCli agent skill export --to .agents/skills
 
 [Codex 的 Skill 发现规则](https://learn.chatgpt.com/docs/build-skills)支持项目目录和用户目录。仓库自带的 `.agents/skills/audiolib-explorer` 适合在本项目中使用。跨项目使用时，建议从可信的固定安装位置导出到用户目录，一次完成 Skill 安装和程序定位。
 
+当前导出包括 Audio Process 子技能、包络与函数塑形、效果链、预混和声音设计参考。可选的合轨和手势转移脚本仅供另行使用。CLI 自身的 DSP 调用无需 Python。默认导出不包含任何本机 CLI 绑定，已有同名目录会保留。
+
 Windows 在包含新版 `AudioLibCli.exe` 的目录中运行以下 PowerShell 命令。
 
 ```powershell
@@ -91,17 +93,21 @@ if (!$receipt.success) { throw $receipt.error }
     {"text":"crystal shimmer","kind":"layer","layer":"尾音"}
   ],
   "filters":{"type":"wav","duration_max":8,"exclude_tags":["reject"]},
-  "scope":"main","limit":12
+  "scope":"all","limit":12
 }
 ```
 
-每组普通词按 AND 匹配，每条最多 500 字符，一次最多 12 组。独立提交同义词。主搜索范围 `main` 含文件名及 Metadata，可选 `filename`、`path`、`all`。后两者需要目录索引就绪。默认只取在库且后缀为 .wav 或 .bwf 的记录，大小写不敏感，筛选在计数和分页前完成。用 `--type all` 放宽格式。可限定目录、专辑、时长、采样率、位深、声道、收藏、颜色、标签及可见性，字段见 `describe search`。
+每组普通词按 AND 匹配，每条最多 500 字符，一次最多 12 组。独立提交同义词。`agent search` 和 `agent ai-search` 默认用 `all`，允许关键词分别命中文件名、Metadata 和目录路径。省略 `scope` 且目录索引未就绪时，仍可查主字段。显式指定 `all` 或 `path` 需要目录索引就绪。`main` 限定文件名及 Metadata，`filename` 只查文件名，`path` 只查目录。
+
+文件格式默认只取在库且后缀为 .wav 或 .bwf 的记录，大小写不敏感，筛选在计数和分页前完成。用 `--type all` 放宽格式。可限定目录、专辑、时长、采样率、位深、声道、收藏、颜色、标签及可见性，字段见 `describe search`。
 
 `groups` 保留各组查询、引用列表、计数及游标。`total_count_exact=false` 表示下界。`results` 按组轮流取样并去重，`matched_queries` 为匹配组的零基下标。`truncated_merge=true` 时还有组内候选可用。分页按组计算，续查时保留原筛选，单独提交该组并使用 `next_cursor` 或增加 `offset`。把返回的 next_cursor 交给单组 search 的 `--cursor`，保持原查询和页大小。CLI 复核上页末条记录，遇到 `STALE_CURSOR` 时从头查询。多次调用之间的本地库仍可能更新。没有完整计数时不要推测跨组总量。
 
 ## Agent DSP
 
-先用 `agent dsp list` 检查当前版本的工具清单、调用文档及 Skill 位置。参数和预设用 `agent dsp describe --tool <id>` 获取。支持 `analyze`、`align`、`validate`、`render` 和 `export-rpp`。输入可为显式 WAV/BWF 路径或同一库的 `asset_ref`。工程可使用相对媒体路径，渲染只创建新文件。单输入可用 `output.tail_ms` 延长末端。多段瞬态与色散使用 `multiband_transient_shaper` 和 `bass_drop_shaper`。参见 [Bass Drop 制作指南](dsp/Bass_Drop.md)。详细参数、限制、REAPER 维护方式及验证范围见 [DSP 调用 README](dsp/README.md) 与 [Skill 参考](../.agents/skills/audiolib-explorer/references/dsp.md)。
+DSP 目录第 2 版仍使用 Agent API v1。`agent dsp list` 返回 `catalog_revision`、`tool_count`、`clap_count` 以及每项的 `role/action/insertable/writes_files`。用 `describe` 的 `data.call.stdin` 构造带动作的完整 JSON，替换媒体和输出后交给 `agent dsp --input -`。仅拼接效果时使用 `data.effect`。按需用 `options.band` 和 `options.sample_rate` 限制参数清单并查询 Nyquist 上界。旧版没有这些字段。详见[调用步骤](dsp/README.md#让-agent-生成可执行请求)。
+
+先用 `agent dsp list` 检查当前版本的工具清单、调用文档及 Skill 位置。参数和预设用 `agent dsp describe --tool <id>` 获取。支持 `analyze`、`align`、`validate`、`render` 和 `export-rpp`，以及无需媒体的 [envelope 与 waveshaper](../.agents/skills/audiolib-explorer/references/envelopes.md)。输入可为显式 WAV/BWF 路径或同一库的 `asset_ref`。工程可使用相对媒体路径，渲染只创建新文件。单输入可用 `output.tail_ms` 延长末端。多段瞬态与色散使用 `multiband_transient_shaper` 和 `bass_drop_shaper`。参见 [Bass Drop 制作指南](dsp/Bass_Drop.md)。详细参数、限制、REAPER 维护方式及验证范围见 [DSP 调用 README](dsp/README.md) 与 [Skill 参考](../.agents/skills/audiolib-explorer/references/dsp.md)。
 
 ## Agent 彩色 Waveform 与动态参考
 

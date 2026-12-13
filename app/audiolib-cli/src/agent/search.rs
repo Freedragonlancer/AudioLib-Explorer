@@ -64,6 +64,7 @@ fn base(input: &Value) -> Result<SearchRequest> {
     );
     filters["wav_only"] = json!(input["type"] != "all" && input["filters"]["type"] != "all");
     let mut req = SearchRequest {
+        scope: SearchScope::CLIENT_DEFAULT,
         filters: serde_json::from_value(filters).context("INVALID_INPUT: invalid filters")?,
         folder_id: input["folder"].as_i64(),
         include_subfolders: input["direct_only"] != true,
@@ -173,7 +174,9 @@ pub(super) fn search(
     if let Some(intent) = input["intent"].as_str() {
         validate_intent(intent)?;
     }
-    if matches!(request.scope, SearchScope::All | SearchScope::Path) {
+    // An implicit All uses the provider's main-field fallback on older libraries.
+    // Keep the readiness guarantee for callers requesting an explicit scope.
+    if !input["scope"].is_null() && matches!(request.scope, SearchScope::All | SearchScope::Path) {
         ensure!(
             lib.db.path_search_ready()?,
             "INVALID_INPUT: directory index unavailable for this scope"

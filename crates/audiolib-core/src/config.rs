@@ -472,8 +472,7 @@ pub struct AppConfig {
     /// [`AppConfig::ui_font_size`].
     #[serde(default = "default_font_size")]
     pub list_font_size: u32,
-    /// Search scope beside the query box: `all` (default), `main`, or `path`
-    /// (DESIGN-SEARCH-METADATA-V2 §2.5). Unknown values load as `all`.
+    /// Preferred scope for new searches: `all` (default), `main`, `filename`, or `path`.
     #[serde(default = "default_search_scope")]
     pub search_scope: String,
     /// Persistent table layout and sorting, applied to every search page.
@@ -565,15 +564,17 @@ fn default_max_search_tasks() -> u32 {
 }
 
 fn default_search_scope() -> String {
-    "all".into()
+    crate::SearchScope::CLIENT_DEFAULT.as_str().into()
 }
 
 /// Keep a supported search-scope preference; anything else becomes `all`.
 pub fn normalize_search_scope(value: &str) -> String {
-    match value.trim() {
-        "main" | "path" | "all" => value.trim().to_string(),
-        _ => "all".into(),
-    }
+    value
+        .trim()
+        .parse()
+        .unwrap_or(crate::SearchScope::CLIENT_DEFAULT)
+        .as_str()
+        .into()
 }
 
 fn lenient_max_search_tasks<'de, D: serde::Deserializer<'de>>(
@@ -1678,6 +1679,23 @@ mod tests {
         let mut expected_sources = config.clone();
         expected_sources.reconcile_local_libraries().unwrap();
         assert_eq!(loaded.data_source, expected_sources.data_source);
+    }
+
+    #[test]
+    fn search_scope_defaults_to_all_and_keeps_explicit_choices() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("userdata");
+        let mut config = AppConfig::load_with_roots(root.clone(), &[]).unwrap();
+        assert_eq!(config.search_scope, "all");
+        for scope in ["main", "filename", "path", "all", "unknown"] {
+            config.search_scope = scope.into();
+            config.save().unwrap();
+            let restored = AppConfig::load_with_roots(root.clone(), &[]).unwrap();
+            assert_eq!(
+                restored.search_scope,
+                if scope == "unknown" { "all" } else { scope }
+            );
+        }
     }
 
     #[test]

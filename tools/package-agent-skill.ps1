@@ -20,7 +20,24 @@ $skill = 'audiolib-explorer'
 $tree = "$($commit):.agents/skills/$skill"
 $files = @('SKILL.md', 'agents/openai.yaml', 'references/asset-export.md',
     'references/cli-api.md', 'references/desktop-control.md', 'references/semantic-search.md',
-    'references/waveform.md', 'references/sound-design.md','references/dsp.md','audio-process/SKILL.md')
+    'references/waveform.md', 'references/sound-design.md','references/dsp.md','references/envelopes.md',
+    'audio-process/references/constructive-dsp.md', 'audio-process/references/corrective-dsp.md',
+    'audio-process/references/creative-dsp.md', 'audio-process/references/effect-chain-recipes.md',
+    'audio-process/references/mix-dsp.md', 'audio-process/scripts/prepare_premix.py',
+    'audio-process/scripts/transfer_gesture.py', 'references/ai-audio-generation.md',
+    'references/art-direction.md', 'references/critical-listening.md',
+    'references/design-guides/ambience.md', 'references/design-guides/creature.md',
+    'references/design-guides/destruction.md', 'references/design-guides/explosion.md',
+    'references/design-guides/foley.md', 'references/design-guides/impact.md',
+    'references/design-guides/loop.md', 'references/design-guides/magic-energy.md',
+    'references/design-guides/magic-experiments.md', 'references/design-guides/mechanical.md',
+    'references/design-guides/organic-gore.md', 'references/design-guides/tonal.md',
+    'references/design-guides/ui.md', 'references/design-guides/whoosh.md',
+    'references/event-classification.md', 'references/in-game-review.md',
+    'references/layer-design.md', 'references/premix.md',
+    'references/source-selection.md', 'references/temporal-spectral-spatial.md',
+    'references/variation-design.md',
+    'audio-process/SKILL.md')
 # Pin individual regular files. This excludes local-cli.json, untracked data and links.
 $entries = @(& git -C $root ls-tree -r $tree -- @files)
 if ($entries.Count -ne $files.Count -or @($entries -cnotmatch '^100644 blob ').Count) {

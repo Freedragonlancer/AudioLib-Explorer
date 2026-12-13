@@ -97,7 +97,13 @@ impl Band {
             x[i] * gain(*env + makeup)
         })
     }
-    pub fn saturation(&mut self, x: Frame, p: &[f64], fs: f64) -> Frame {
+    pub fn saturation(
+        &mut self,
+        x: Frame,
+        p: &[f64],
+        fs: f64,
+        curve: Option<&super::waveshaper::Transfer>,
+    ) -> Frame {
         let d = gain(p[0]);
         let mode = p[1].round() as usize;
         let offset = p[2]
@@ -128,7 +134,15 @@ impl Band {
             } else {
                 (integral(now) - integral(old)) / (now - old)
             };
-            let w = (v - f(offset)) / d.powf(p[3] * 0.7);
+            let mut centered = v - f(offset);
+            if mode == 5
+                && let Some(shape) = curve
+            {
+                // Evaluate both endpoints with this sample's drive and bias,
+                // so automation never appears in the ADAA denominator.
+                centered = shape.centered(now, old, offset, centered, p[5]);
+            }
+            let w = centered / d.powf(p[3] * 0.7);
             self.dc[i] = w - self.prev[i] + (-std::f64::consts::TAU * 5. / fs).exp() * self.dc[i];
             self.prev[i] = w;
             x[i] + mix * (self.dc[i] - x[i])

@@ -1,119 +1,211 @@
 // crates/audiolib-dsp/src/glide.rs
-//! Sample-clock pitch automation for exported track inserts. A host envelope
-//! can be sampled only once or twice per block, even during an offline bounce.
+//! Track-insert automation at the compensated input clock. Older single
+//! pitch glides keep their binary encoding and host control ID.
 use super::{Point, Settings, Shape, curve};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
-/// The original curve and the frame rate of its project.
+#[derive(Clone, Debug)]
+struct Lane {
+    index: usize,
+    initial: f64,
+    points: Vec<Point>,
+    logarithmic: bool,
+}
+/// Original keyframes and smoother seeds, independent of the last host event.
 #[derive(Clone, Debug)]
 pub struct Glide {
     rate: u32,
-    initial: f64,
-    points: Vec<Point>,
+    lanes: Vec<Lane>,
 }
-
 impl Glide {
-    /// Preserve the recipe's keyframes without baking the pitch audio.
+    /// Track automation in engineering units. Rebuilds are rendered offline.
     pub fn from_settings(s: &Settings, rate: u32) -> Option<Self> {
-        let i = s.index("semitones")?;
-        let (_, points) = s.automation.iter().find(|(k, _)| *k == i)?;
+        if s.automation.is_empty() || s.has_switches() {
+            return None;
+        }
         Some(Self {
             rate,
-            initial: s.values[i],
-            points: points.clone(),
+            lanes: s
+                .automation
+                .iter()
+                .map(|(i, points)| Lane {
+                    index: *i,
+                    initial: s.values[*i],
+                    points: points.clone(),
+                    logarithmic: s.specs[*i].policy() == "log",
+                })
+                .collect(),
         })
     }
 
-    /// Initial smoother seed, independent of the last host automation event.
-    pub fn initial(&self) -> f64 {
-        self.initial
-    }
-
-    /// Evaluate in the source timebase, including when previewing at another rate.
-    pub fn value(&self, frame: u64, rate: u32) -> f64 {
-        let frame = if rate == self.rate {
+    fn frame(&self, frame: u64, rate: u32) -> u64 {
+        if rate == self.rate {
             frame
         } else {
             (frame as f64 * self.rate as f64 / rate as f64).round() as u64
-        };
-        curve(&self.points, frame, self.initial, false)
+        }
+    }
+    /// First lane value for inspection and legacy pitch callers.
+    pub fn value(&self, frame: u64, rate: u32) -> f64 {
+        let p = &self.lanes[0];
+        curve(&p.points, self.frame(frame, rate), p.initial, p.logarithmic)
+    }
+    /// Restore each smoothing seed before processing a new timeline.
+    pub fn seed(&self, s: &mut Settings) {
+        for p in &self.lanes {
+            s.values[p.index] = p.initial;
+        }
+    }
+    pub(super) fn update(
+        &self,
+        frame: u64,
+        rate: u32,
+        env_delay: usize,
+        s: &mut Settings,
+        control: &mut [f64],
+    ) {
+        for lane in &self.lanes {
+            let i = lane.index;
+            let direct = env_delay > 0 && i >= 5;
+            let t = if direct {
+                frame.saturating_sub(env_delay as u64)
+            } else {
+                frame
+            };
+            let v = curve(
+                &lane.points,
+                self.frame(t, rate),
+                lane.initial,
+                lane.logarithmic,
+            );
+            if s.specs[i].valid(v, rate) {
+                s.values[i] = v;
+                if direct {
+                    control[i] = v;
+                }
+            }
+        }
     }
 
-    /// Binary wrapper around the stable ALD1 parameter bank. Store exact
-    /// floats, not display-rounded values or host-normalized parameters.
+    /// Encode stable parameter IDs, exact values and strictly ordered points.
     pub fn encode(&self, s: &Settings) -> Result<Vec<u8>> {
+        let legacy = s.kind == "pitch_shift"
+            && self.lanes.len() == 1
+            && s.specs[self.lanes[0].index].name == "semitones";
         let bank = s.state();
-        ensure!(
-            s.kind == "pitch_shift" && (1..=3800).contains(&self.points.len()),
-            "pitch glide needs 1..3800 points"
-        );
-        let mut bytes = b"ALG1".to_vec();
+        let mut bytes = if legacy { b"ALG1" } else { b"ALG2" }.to_vec();
         bytes.extend((bank.len() as u32).to_le_bytes());
         bytes.extend(bank);
         bytes.extend(self.rate.to_le_bytes());
-        bytes.extend(self.initial.to_le_bytes());
-        for p in &self.points {
-            bytes.extend(p.frame.to_le_bytes());
-            bytes.extend(p.value.to_le_bytes());
-            bytes.push(match p.shape {
-                Shape::Linear => 0,
-                Shape::Step => 1,
-                Shape::Smooth => 2,
-            });
+        for lane in &self.lanes {
+            ensure!(
+                lane.points.len() <= 3800,
+                "at most 3800 embedded keyframes per lane"
+            );
+            if !legacy {
+                bytes.extend(s.specs[lane.index].id.to_le_bytes());
+                bytes.extend((lane.points.len() as u16).to_le_bytes());
+            }
+            bytes.extend(lane.initial.to_le_bytes());
+            for p in &lane.points {
+                bytes.extend(p.frame.to_le_bytes());
+                bytes.extend(p.value.to_le_bytes());
+                bytes.push(match p.shape {
+                    Shape::Linear => 0,
+                    Shape::Step => 1,
+                    Shape::Smooth => 2,
+                });
+            }
+            ensure!(
+                bytes.len() <= 65536,
+                "embedded track automation exceeds 64 KiB; simplify points"
+            );
         }
-        ensure!(bytes.len() <= 65536, "glide state too large");
         Ok(bytes)
     }
 
-    /// Accept existing ALD1 sessions without opting them into recipe playback.
+    /// Accept unwrapped legacy chunks and reject malformed or structural lanes.
     pub fn restore(s: &mut Settings, bytes: &[u8]) -> Result<Option<Self>> {
-        if !bytes.starts_with(b"ALG1") {
+        let legacy = bytes.starts_with(b"ALG1");
+        if !legacy && !bytes.starts_with(b"ALG2") {
             s.load_state(bytes)?;
             return Ok(None);
         }
         ensure!(
-            s.kind == "pitch_shift" && (20..=65536).contains(&bytes.len()),
-            "invalid glide header"
+            (20..=65536).contains(&bytes.len()),
+            "invalid automation header"
         );
         let n = u32::from_le_bytes(bytes[4..8].try_into()?) as usize;
-        ensure!(n <= bytes.len() - 20, "invalid pitch state size");
+        ensure!(n <= bytes.len() - 20, "invalid parameter bank size");
         s.load_state(&bytes[8..8 + n])?;
-        let data = &bytes[8 + n..];
+        let mut data = &bytes[8 + n..];
         let rate = u32::from_le_bytes(data[..4].try_into()?);
-        let initial = f64::from_le_bytes(data[4..12].try_into()?);
-        let spec = &s.specs[s.index("semitones").unwrap()];
-        let body = &data[12..];
-        ensure!(
-            (8000..=384000).contains(&rate)
-                && spec.valid(initial, rate)
-                && body.len().is_multiple_of(17)
-                && (1..=3800).contains(&(body.len() / 17)),
-            "invalid pitch curve"
-        );
-        let mut points = Vec::<Point>::with_capacity(body.len() / 17);
-        for record in body.chunks_exact(17) {
-            let frame = u64::from_le_bytes(record[..8].try_into()?);
-            let value = f64::from_le_bytes(record[8..16].try_into()?);
-            let shape = match record[16] {
-                0 => Shape::Linear,
-                1 => Shape::Step,
-                2 => Shape::Smooth,
-                _ => anyhow::bail!("invalid glide shape"),
+        ensure!((8000..=384000).contains(&rate), "invalid project rate");
+        data = &data[4..];
+        let mut lanes = Vec::<Lane>::new();
+        while !data.is_empty() {
+            ensure!(data.len() >= if legacy { 8 } else { 14 }, "short lane");
+            let (index, count) = if legacy {
+                ensure!((data.len() - 8).is_multiple_of(17), "short pitch curve");
+                (
+                    s.index("semitones").context("expected a pitch state")?,
+                    (data.len() - 8) / 17,
+                )
+            } else {
+                let id = u32::from_le_bytes(data[..4].try_into()?);
+                let count = u16::from_le_bytes(data[4..6].try_into()?) as usize;
+                data = &data[6..];
+                (
+                    s.specs
+                        .iter()
+                        .position(|p| p.id == id)
+                        .context("unknown lane ID")?,
+                    count,
+                )
             };
+            let initial = f64::from_le_bytes(data[..8].try_into()?);
+            data = &data[8..];
+            let spec = &s.specs[index];
             ensure!(
-                spec.valid(value, rate) && points.last().is_none_or(|p| p.frame < frame),
-                "invalid glide point"
+                !spec.structural
+                    && !matches!(spec.name.as_str(), "glide_source" | "automation_source")
+                    && !lanes.iter().any(|l| l.index == index)
+                    && spec.valid(initial, rate)
+                    && (1..=3800).contains(&count)
+                    && data.len() >= count * 17,
+                "invalid automation lane"
             );
-            points.push(Point {
-                frame,
-                value,
-                shape,
+            let mut points = Vec::<Point>::with_capacity(count);
+            for record in data[..count * 17].chunks_exact(17) {
+                let frame = u64::from_le_bytes(record[..8].try_into()?);
+                let value = f64::from_le_bytes(record[8..16].try_into()?);
+                let shape = match record[16] {
+                    0 => Shape::Linear,
+                    1 => Shape::Step,
+                    2 => Shape::Smooth,
+                    _ => anyhow::bail!("invalid shape"),
+                };
+                ensure!(
+                    spec.valid(value, rate)
+                        && (spec.choices.is_empty() || matches!(shape, Shape::Step))
+                        && points.last().is_none_or(|p| p.frame < frame),
+                    "invalid automation point"
+                );
+                points.push(Point {
+                    frame,
+                    value,
+                    shape,
+                });
+            }
+            data = &data[count * 17..];
+            lanes.push(Lane {
+                index,
+                initial,
+                points,
+                logarithmic: spec.policy() == "log",
             });
         }
-        Ok(Some(Self {
-            rate,
-            initial,
-            points,
-        }))
+        ensure!(!lanes.is_empty(), "empty automation state");
+        Ok(Some(Self { rate, lanes }))
     }
 }

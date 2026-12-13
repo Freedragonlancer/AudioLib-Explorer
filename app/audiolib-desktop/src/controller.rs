@@ -134,12 +134,7 @@ fn search_scope_from_index(index: i32) -> SearchScope {
 }
 
 fn search_scope_from_pref(value: &str) -> SearchScope {
-    match audiolib_core::config::normalize_search_scope(value).as_str() {
-        "main" => SearchScope::Main,
-        "path" => SearchScope::Path,
-        "filename" => SearchScope::Filename,
-        _ => SearchScope::All,
-    }
+    value.trim().parse().unwrap_or(SearchScope::CLIENT_DEFAULT)
 }
 
 fn sort_index(order: SortOrder) -> i32 {
@@ -3254,6 +3249,8 @@ impl Controller {
                     c2.publish_metadata_recovery_notice(&ui);
                 }
                 if switches_workspace && succeeded {
+                    let scope = search_scope_from_pref(&c2.config.lock().unwrap().search_scope);
+                    ui.set_search_scope_index(search_scope_index(scope));
                     c2.init_search_workspace();
                 }
                 if !operation.changes_records() || !succeeded {
@@ -5237,7 +5234,8 @@ impl Controller {
         true
     }
 
-    /// DESIGN §2.5: keep the chosen search scope in preferences.
+    /// Only a menu choice updates the preference. Restored tasks and history
+    /// keep their own scopes, even if they are active when the window closes.
     fn persist_search_scope(&self, ui: &AppWindow) {
         let scope = search_scope_from_index(ui.get_search_scope_index());
         let mut config = self.config.lock().unwrap();
@@ -8698,11 +8696,6 @@ impl Controller {
         config.ui_font_size = self.ui_font_size.load(Ordering::Acquire);
         config.list_font_size = self.list_font_size.load(Ordering::Acquire);
         config.audio_table = self.audio_table.lock().unwrap().clone();
-        if let Some(ui) = self.ui.upgrade() {
-            config.search_scope = search_scope_from_index(ui.get_search_scope_index())
-                .as_str()
-                .to_string();
-        }
         config.max_search_tasks = self.max_search_tasks.load(Ordering::Acquire);
         config.window_layout = self.window_layout.lock().unwrap().clone();
         if let Ok(status) = confirmed {

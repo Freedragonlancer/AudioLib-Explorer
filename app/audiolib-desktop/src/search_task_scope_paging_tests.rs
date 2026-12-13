@@ -184,6 +184,14 @@ fn child_scopes_survive_task_switches() {
     let fixture = fixture();
     let ui = &fixture.ui;
     let controller = &fixture.controller;
+    // The initial settings omit search_scope. Only a directory contains "deep".
+    assert_eq!(
+        search_scope_from_index(ui.get_search_scope_index()),
+        SearchScope::All
+    );
+    search(&fixture, "deep", 1);
+    assert_eq!(ui.get_rows().row_data(0).unwrap().name, "gore three.wav");
+    ui.set_query("".into());
     ui.set_search_scope_index(2);
     ui.invoke_search_scope_changed();
     search(&fixture, "wind", 1);
@@ -271,7 +279,20 @@ fn child_scopes_survive_task_switches() {
     select_task(&fixture, &path_task, 1);
     assert_eq!(ui.get_search_scope_index(), 1);
     assert_eq!(controller.request.lock().unwrap().scope, SearchScope::Main);
+    // The restored legacy task must not replace the user's last menu choice.
+    ui.invoke_search_task_created();
+    wait_for(ui, |ui| {
+        ui.get_search_tasks().row_count() == 3 && !ui.get_task_restoring() && !ui.get_searching()
+    });
+    assert_eq!(ui.get_search_scope_index(), 3);
+    select_task(&fixture, &path_task, 1);
     finish(&fixture);
+    assert_eq!(
+        AppConfig::load_in(fixture.root.join("preferences"))
+            .unwrap()
+            .search_scope,
+        "filename"
+    );
 }
 
 pub(super) fn seed_path_pages(fixture: &Fixture) {
@@ -990,6 +1011,43 @@ fn child_lower_bound_path_pages() {
     let controller = &fixture.controller;
     ui.set_visibility_index(2);
     ui.set_search_scope_index(2);
+    // Warm the sidebar with a different page size. Reusing the same size
+    // would hit the first-page cache and issue a different continuation.
+    let original = controller.audio_table.lock().unwrap().clone();
+    {
+        let mut table = controller.audio_table.lock().unwrap();
+        table.pagination_enabled = true;
+        table.page_size = 100;
+    }
+    search(&fixture, "wind", 100);
+    *controller.audio_table.lock().unwrap() = original;
+    // search() waits for both the page and the folder model. The completed
+    // folder index has an exact total by then, even for a provisional page.
+    let request = controller.request.lock().unwrap().clone();
+    let revision = fixture.provider.search_revision().unwrap().unwrap();
+    assert_eq!(
+        fixture.provider.completed_search_total(&request, revision),
+        Some(251)
+    );
+    assert_eq!(ui.get_page_label(), "1/3");
+    assert!(
+        ui.get_result_summary().contains("of 251 sounds"),
+        "{}",
+        ui.get_result_summary()
+    );
+
+    // Keep the controller's sidebar facets while another query replaces the
+    // provider's single index. This exercises the real unindexed page path
+    // without racing a background folder count or changing the library.
+    let other = SearchRequest {
+        query: "gore".into(),
+        ..request.clone()
+    };
+    fixture.provider.search_folders(&other).unwrap();
+    assert_eq!(
+        fixture.provider.completed_search_total(&request, revision),
+        None
+    );
     search(&fixture, "wind", PAGE_SIZE);
     assert!(ui.get_result_summary().contains("≥201"));
     assert_eq!(ui.get_page_label(), "1/?");

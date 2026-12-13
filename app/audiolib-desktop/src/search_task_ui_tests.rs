@@ -2617,7 +2617,7 @@ fn thirty_task_tabs_page_in_both_directions_with_a_fixed_new_task_control() {
 }
 
 #[test]
-fn minimum_width_tabs_keep_keywords_ahead_of_auxiliary_labels_in_both_languages() {
+fn minimum_width_tabs_keep_keywords_and_selected_index_in_both_languages() {
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: true,
         threading: false,
@@ -2671,21 +2671,25 @@ fn minimum_width_tabs_keep_keywords_ahead_of_auxiliary_labels_in_both_languages(
                 .next()
                 .unwrap();
             assert!((tab.size().width - 170.0).abs() < 1.0);
-            assert!(keyword.size().width >= 90.0);
+            assert!(keyword.size().width > 0.0);
             assert!(keyword.absolute_position().x >= tab.absolute_position().x);
             assert!(
                 keyword.absolute_position().x + keyword.size().width <= close.absolute_position().x,
                 "Keyword text must stop before the close control: theme={theme}, chinese={chinese}"
             );
-            for id in [
-                "SearchTaskTab::directory-separator",
-                "SearchTaskTab::directory-label",
-            ] {
-                assert!(
-                    ElementHandle::find_by_element_id(&ui, id).next().is_none(),
-                    "Auxiliary labels must yield space to long keywords: {id}, theme={theme}, chinese={chinese}"
-                );
-            }
+            let directory =
+                ElementHandle::find_by_element_id(&ui, "SearchTaskTab::directory-label")
+                    .next()
+                    .expect("Long keywords must keep the selected index visible");
+            assert!(directory.size().width > 0.0);
+            assert!(
+                keyword.absolute_position().x + keyword.size().width
+                    < directory.absolute_position().x
+            );
+            assert!(
+                directory.absolute_position().x + directory.size().width
+                    <= close.absolute_position().x
+            );
             assert!(tab.accessible_description().unwrap().contains(summary));
             let language = if chinese { "cn" } else { "en" };
             snapshot_if_requested(&ui, &format!("task-keywords-minimum-{theme}-{language}"));
@@ -2750,8 +2754,7 @@ fn minimum_width_tabs_keep_keywords_ahead_of_auxiliary_labels_in_both_languages(
             );
             snapshot_if_requested(&ui, &format!("task-index-modes-{theme}-{language}"));
 
-            // The directory follows the full query as more terms are added.
-            // Wider tabs retain it; narrower tabs give the keywords that space.
+            // The optional all-sounds hint can yield to a long query without a selected index.
             let mut previous_keyword_width = 0.0;
             let mut previous_directory_x = 0.0;
             for (stage, keywords) in [
@@ -2990,12 +2993,21 @@ fn rename_keeps_task_and_saved_search_targets_separate_and_blocks_background_act
 
 #[test]
 fn favorites_categories_keep_audio_filtering_and_saved_search_opening_distinct() {
-    i_slint_backend_testing::init_no_event_loop();
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
     let ui = window();
+    let summary = "Search: wind\nFolder: D:/Ambience\nInclude subfolders";
     ui.set_saved_search_tasks(ModelRc::new(VecModel::from(vec![SavedSearchTaskRow {
         id: "saved-9".into(),
         name: "Forest".into(),
-        summary: "wind · Ambience".into(),
+        query: "wind".into(),
+        index_name: "Ambience".into(),
+        summary: summary.into(),
+        ..Default::default()
     }])));
     let searches = Rc::new(RefCell::new(0));
     let observed = searches.clone();
@@ -3010,6 +3022,28 @@ fn favorites_categories_keep_audio_filtering_and_saved_search_opening_distinct()
     click(&ui, "Search task favorites category");
     assert_eq!(ui.get_favorites_category(), 1);
     assert_eq!(*searches.borrow(), 1);
+    let saved = ElementHandle::find_by_accessible_label(&ui, "Open saved search: Forest")
+        .next()
+        .unwrap();
+    assert_eq!(saved.accessible_description().as_deref(), Some(summary));
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(
+            saved.absolute_position().x + saved.size().width / 2.0,
+            saved.absolute_position().y + saved.size().height / 2.0,
+        ),
+    });
+    settle();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
+    settle();
+    snapshot_if_requested(&ui, "saved-search-hover");
+    let tip = ElementHandle::find_by_accessible_label(&ui, summary)
+        .next()
+        .expect("Hover exposes the saved folder path");
+    assert!(
+        tip.absolute_position().x >= 0.0,
+        "The folder path is clipped"
+    );
+    assert!(opened.borrow().is_empty());
     click(&ui, "Open saved search: Forest");
     assert_eq!(&*opened.borrow(), &["saved-9"]);
     click(&ui, "Audio favorites category");
@@ -3028,7 +3062,8 @@ fn saved_search_update_and_delete_use_the_identity_captured_when_the_menu_opened
         ModelRc::new(VecModel::from(vec![SavedSearchTaskRow {
             id: "saved-9".into(),
             name: "Forest".into(),
-            summary: "wind".into(),
+            query: "wind".into(),
+            ..Default::default()
         }]))
     };
     ui.set_saved_search_tasks(saved());
@@ -3115,7 +3150,10 @@ fn thirty_task_tabs_and_saved_searches_render_at_all_supported_layout_extremes()
                 ui.set_saved_search_tasks(ModelRc::new(VecModel::from(vec![SavedSearchTaskRow {
                     id: "saved-1".into(),
                     name: "森林环境声音 / Forest ambience".into(),
-                    summary: "wind -interior · Ambience/Forest".into(),
+                    query: "wind -interior".into(),
+                    index_name: "Forest".into(),
+                    summary: "Search: wind -interior\nFolder: D:/Ambience/Forest".into(),
+                    ..Default::default()
                 }])));
                 ui.show().unwrap();
                 let pixels = ui.window().take_snapshot().unwrap();

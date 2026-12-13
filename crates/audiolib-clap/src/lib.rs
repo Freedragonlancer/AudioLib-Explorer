@@ -65,22 +65,19 @@ impl Prepared {
             frame: 0,
             started: false,
         });
-        if prepared
-            .recipe()
-            .is_some_and(|g| g.initial() != prepared.processor.settings.values[SEMITONES])
-        {
+        if prepared.uses_recipe() {
             prepared.reset();
         }
         prepared
     }
-    fn recipe(&self) -> Option<&Glide> {
-        self.glide
-            .as_ref()
-            .filter(|_| self.processor.settings.values[GLIDE_SOURCE] == 0.)
+    fn uses_recipe(&self) -> bool {
+        self.glide.is_some() && self.processor.settings.values.last() == Some(&0.)
     }
     fn reset(&mut self) {
-        if let Some(g) = self.recipe() {
-            self.processor.set(SEMITONES, g.initial());
+        if self.uses_recipe()
+            && let Some(g) = &self.glide
+        {
+            g.seed(&mut self.processor.settings);
         }
         self.processor.reset();
         self.padding.fill([0.; 2]);
@@ -107,9 +104,11 @@ impl Prepared {
             }
             self.started = true;
         }
-        if let Some(g) = self.recipe() {
+        if self.uses_recipe()
+            && let Some(g) = &self.glide
+        {
             self.processor
-                .set(SEMITONES, g.value(frame.max(0) as u64, self.rate));
+                .follow_project(g, frame.max(0) as u64, self.rate);
         }
         let y = self.processor.tick(x, side);
         if self.padding.is_empty() {
@@ -133,7 +132,7 @@ struct Shared<'a> {
     awaiting_audio: AtomicU32,
     initial: InitialState,
 }
-// Host-only selector, appended after the existing pitch parameters.
+// Host-only selector, always last to preserve every existing DSP index.
 // Recipe playback uses the saved project clock. Host mode keeps the native
 // REAPER envelope editable, including for all older, curve-less projects.
 const SEMITONES: usize = 5;
@@ -143,17 +142,22 @@ fn host_params(kind: &str) -> Vec<Param> {
     if kind == "pitch_shift" {
         debug_assert_eq!(spec.len(), GLIDE_SOURCE);
         debug_assert_eq!(spec[SEMITONES].name, "semitones");
-        spec.push(Param {
-            id: 0x474c4944,
-            name: "glide_source".into(),
-            min: 0.,
-            max: 1.,
-            default: 0.,
-            unit: "",
-            choices: &["project if present", "host"],
-            structural: false,
-        });
     }
+    spec.push(Param {
+        id: 0x474c4944,
+        name: if kind == "pitch_shift" {
+            "glide_source"
+        } else {
+            "automation_source"
+        }
+        .into(),
+        min: 0.,
+        max: 1.,
+        default: 0.,
+        unit: "",
+        choices: &["project if present", "host"],
+        structural: false,
+    });
     spec
 }
 // CLAP state changes and activation are main-thread operations. The audio
@@ -162,6 +166,7 @@ struct Main<'a>(
     &'a Shared<'a>,
     HostMainThreadHandle<'a>,
     RefCell<Option<Glide>>,
+    RefCell<audiolib_dsp::WaveBank>,
 );
 struct AudioFx<'a> {
     shared: &'a Shared<'a>,
@@ -222,7 +227,7 @@ impl PluginFactoryImpl for Factory {
                     initial: InitialState::default(),
                 })
             },
-            |host, s| Ok(Main(s, host, RefCell::default())),
+            |host, s| Ok(Main(s, host, RefCell::default(), RefCell::default())),
         ))
     }
 }
@@ -287,16 +292,18 @@ impl Shared<'_> {
             specs: self.spec.clone(),
             values: (0..self.spec.len()).map(|i| self.value(i)).collect(),
             automation: vec![],
+            xy: Default::default(),
         }
     }
 }
 impl PluginStateImpl for Main<'_> {
     fn save(&self, output: &mut OutputStream) -> Result<(), PluginError> {
-        let settings = self.0.settings();
+        let mut settings = self.0.settings();
+        settings.xy = self.3.borrow().clone();
         let state = match self.2.borrow().as_ref() {
             Some(g) => g
                 .encode(&settings)
-                .map_err(|_| PluginError::Message("pitch state too large"))?,
+                .map_err(|_| PluginError::Message("project state too large"))?,
             None => settings.state(),
         };
         output.write_all(&state)?;
@@ -327,6 +334,7 @@ impl PluginStateImpl for Main<'_> {
                     || self.0.initial.replace(None).is_none()
                 {
                     self.2.replace(glide);
+                    self.3.replace(s.xy);
                     for (dst, x) in self.0.values.iter().zip(s.values) {
                         dst.store(x.to_bits(), Release);
                     }
@@ -334,7 +342,8 @@ impl PluginStateImpl for Main<'_> {
                 }
             }
         }
-        let changed = glide.is_some() || self.2.borrow().is_some();
+        let changed = glide.is_some() || self.2.borrow().is_some() || *self.3.borrow() != s.xy;
+        self.3.replace(s.xy);
         self.2.replace(glide);
         for (i, x) in s.values.into_iter().enumerate() {
             self.0.set(i, x);
@@ -452,7 +461,9 @@ impl<'a> PluginAudioProcessor<'a, Shared<'a>, Main<'a>> for AudioFx<'a> {
         s: &'a Shared<'a>,
         config: PluginAudioConfiguration,
     ) -> Result<Self, PluginError> {
-        let processor = Processor::new(s.settings(), config.sample_rate.round() as u32)
+        let mut settings = s.settings();
+        settings.xy = main.3.borrow().clone();
+        let processor = Processor::new(settings, config.sample_rate.round() as u32)
             .map_err(|_| PluginError::Message("invalid effect configuration"))?;
         let latency = processor.host_latency() as u32;
         if s.latency.swap(latency, Relaxed) != latency
@@ -635,9 +646,117 @@ mod tests {
     }
 
     #[test]
+    fn track_morph_and_gain_survive_block_events_and_resave() {
+        let rate = 16000;
+        for job in [
+            json!({"type":"multiband_saturator","preset":"prism_fold","sidechain":"external",
+              "automation":{"band2.tone_db":[{"frame":0,"value":-2},{"frame":1400,"value":4}],
+              "band2.curve_mix":[{"frame":0,"value":0.15,"shape":"smooth"},{"frame":2100,"value":0.92}]}}),
+            json!({"type":"envelope","automation":{"pan":[{"frame":0,"value":-0.5},{"frame":1550,"value":0.7}],
+                "volume_db":[{"frame":0,"value":-15},{"frame":1800,"value":-1}]}}),
+        ] {
+            let recipe = Settings::parse(&job, rate, 8).unwrap();
+            let project = Glide::from_settings(&recipe, rate).unwrap();
+            let mut s = Settings::parse(&json!({"type":recipe.kind}), rate, 4).unwrap();
+            s.specs = host_params(&recipe.kind);
+            s.values.push(0.);
+            let state = project.encode(&recipe).unwrap();
+            let loaded = Glide::restore(&mut s, &state).unwrap().unwrap();
+            let lane = recipe.automation[0].0;
+            s.values[lane] = 0.9;
+            let saved = loaded.encode(&s).unwrap();
+            let loaded = Glide::restore(&mut s, &saved).unwrap();
+            let p = Processor::new(s, rate).unwrap();
+            let latency = p.host_latency();
+            let mut host = Prepared::new(p, latency, rate, loaded);
+            let input: Vec<_> = (0..3500)
+                .map(|i| [(i as f64 * 0.42).sin() * 0.3; 2])
+                .collect();
+            let mut expected = input.clone();
+            let key = vec![[0.3, -0.1]; input.len()];
+            Processor::new(recipe, rate)
+                .unwrap()
+                .apply(&mut expected, Some(&key), &|| Ok(()))
+                .unwrap();
+            host.frame = -123;
+            for _ in 0..123 {
+                host.tick([0.; 2], [0.; 2]);
+            }
+            for i in 0..input.len() + latency {
+                if i % 509 == 0 {
+                    host.processor.set(lane, 0.5);
+                }
+                let y = host.tick(
+                    input.get(i).copied().unwrap_or_default(),
+                    key.get(i).copied().unwrap_or_default(),
+                );
+                if i >= latency {
+                    assert_eq!(y, expected[i - latency], "frame {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_host_parameter_bank_matches_the_offline_insert() {
+        // Use the real host-only selector. Testing the smaller CLI parameter
+        // bank on both sides masks positional reads past an effect's controls.
+        let rate = 48000;
+        for kind in TYPES {
+            let mut job = json!({"type":kind});
+            match kind {
+                "eq" => job["band1.gain_db"] = json!(6),
+                "saturator" => job["drive_db"] = json!(17),
+                "pitch_shift" => job["semitones"] = json!(3),
+                "multiband_transient_shaper" => job["preset"] = json!("drum_punch"),
+                "envelope" => job["volume_db"] = json!(-3),
+                _ => {}
+            }
+            let s = Settings::parse(&job, rate, 4).unwrap();
+            let mut restored = Settings::parse(&json!({"type":kind}), rate, 4).unwrap();
+            restored.specs = host_params(kind);
+            restored.values.push(0.);
+            restored.load_state(&s.state()).unwrap();
+            let p = Processor::new(restored, rate).unwrap();
+            let latency = p.host_latency();
+            let mut host = Prepared::new(p, latency, rate, None);
+            let mut reference: Vec<_> = (0..4096)
+                .map(|i| {
+                    let x = 0.8 * (i as f64 * 0.21).sin();
+                    [x, -0.68 * x]
+                })
+                .collect();
+            let input = reference.clone();
+            Processor::new(s, rate)
+                .unwrap()
+                .apply(&mut reference, None, &|| Ok(()))
+                .unwrap();
+            let mut diff = 0f64;
+            for i in 0..latency + input.len() {
+                let y = host.tick(input.get(i).copied().unwrap_or_default(), [0.; 2]);
+                if i >= latency {
+                    for (a, b) in y.iter().zip(reference[i - latency]) {
+                        diff = diff.max((a - b).abs());
+                    }
+                }
+            }
+            assert!(diff < 1e-12, "{kind} peak difference {diff}");
+        }
+    }
+
+    #[test]
     fn activation_before_state_recall_matches_offline_from_frame_zero() {
         for (rate, job) in [
             (44100, json!({"type":"soft_clipper","preset":"drum_bus"})),
+            (48000, json!({"type":"envelope","pan":0.25,"volume_db":-4})),
+            (
+                48000,
+                json!({"type":"multiband_saturator","preset":"prism_fold"}),
+            ),
+            (
+                48000,
+                json!({"type":"multiband_saturator","preset":"valve_xy"}),
+            ),
             (
                 48000,
                 json!({"type":"multiband_compressor","preset":"premix_bass","lookahead_ms":30}),
