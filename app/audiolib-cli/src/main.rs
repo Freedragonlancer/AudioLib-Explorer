@@ -4,7 +4,8 @@ mod agent;
 mod migration;
 use audiolib_core::{
     BatchMetadataRequest, DataProvider, FileVisibility, LibraryExportFormat, MaintenanceAction,
-    MetadataPatch, SearchFilters, SearchRequest, SortOrder, TagEditMode, config::AppConfig,
+    MetadataPatch, SearchFilters, SearchRequest, SearchScope, SortOrder, TagEditMode,
+    config::AppConfig,
 };
 use audiolib_db::{
     SqliteProvider, import_legacy_local,
@@ -90,6 +91,9 @@ enum Command {
         visibility: Visibility,
         #[arg(default_value = "")]
         query: String,
+        /// Search all (main fields and indexed folders), main, filename or path.
+        #[arg(long, default_value = SearchScope::CLIENT_DEFAULT.as_str())]
+        scope: SearchScope,
         #[arg(long)]
         folder: Option<i64>,
         #[arg(long)]
@@ -697,6 +701,7 @@ fn operation(args: &Arguments) -> anyhow::Result<Value> {
         Command::Search {
             visibility,
             query,
+            scope,
             folder,
             direct_only,
             sample_rate,
@@ -728,6 +733,7 @@ fn operation(args: &Arguments) -> anyhow::Result<Value> {
             };
             let request = SearchRequest {
                 query: query.clone(),
+                scope: *scope,
                 folder_id: *folder,
                 include_subfolders: !direct_only,
                 filters: SearchFilters {

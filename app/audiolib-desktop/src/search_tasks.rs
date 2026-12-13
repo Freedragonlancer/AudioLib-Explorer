@@ -1235,6 +1235,7 @@ impl Controller {
             return;
         }
         self.capture_search_task(&ui);
+        let scope = search_scope_from_pref(&self.config.lock().unwrap().search_scope);
         let mut state = self.task_workspace.lock().unwrap();
         if state.workspace.session.tasks.len()
             >= self.max_search_tasks.load(Ordering::Acquire) as usize
@@ -1249,7 +1250,7 @@ impl Controller {
         let task = fresh_task(
             prefs.order_by,
             prefs.descending,
-            search_scope_from_index(ui.get_search_scope_index()),
+            scope,
             self.chinese.load(Ordering::Acquire),
         );
         let id = task.id.clone();
@@ -1504,6 +1505,7 @@ impl Controller {
             return;
         }
         self.capture_search_task(&ui);
+        let scope = search_scope_from_pref(&self.config.lock().unwrap().search_scope);
         let mut state = self.task_workspace.lock().unwrap();
         let Some(index) = state
             .workspace
@@ -1522,7 +1524,7 @@ impl Controller {
             state.workspace.session.tasks.push(fresh_task(
                 SortOrder::Relevance,
                 false,
-                search_scope_from_index(ui.get_search_scope_index()),
+                scope,
                 self.chinese.load(Ordering::Acquire),
             ));
         }
