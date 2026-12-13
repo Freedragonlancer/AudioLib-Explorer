@@ -3,10 +3,11 @@
 use super::{
     dispersion::Dispersion,
     dynamics::Band,
-    filter::{Filter, Linear, Lr},
+    filter::{AllPass, Filter, Linear, Lr},
     loudness::{Clipper, Curve, Maximizer},
     transient::Transient,
     up::Cascade,
+    waveshaper::Modulator,
     *,
 };
 use audio_stretch::AudioStretch;
@@ -74,6 +75,7 @@ impl Split {
 }
 struct BandState {
     dynamics: Band,
+    modulator: Option<Modulator>,
     transient: Option<Transient>,
     start: usize,
     clip_start: Option<usize>,
@@ -100,18 +102,24 @@ pub struct Processor {
     dispersion: Option<Dispersion>,
     look: Delay,
     dry: Delay,
+    dry_phase: Vec<AllPass>,
     base: Delay,
     control: Vec<f64>,
     initial: Vec<f64>,
     slew: f64,
     frame: u64,
     side: Option<usize>,
+    key_mode: Option<usize>,
     attack: f64,
     slow: f64,
 }
 impl Processor {
     pub fn new(s: Settings, rate: u32) -> Result<Self> {
         s.validate(rate)?;
+        ensure!(
+            !s.has_switches(),
+            "structural automation requires offline render passes"
+        );
         let kind = TYPES
             .iter()
             .position(|&v| v == s.kind)
@@ -164,6 +172,15 @@ impl Processor {
                 };
                 bands.push(BandState {
                     dynamics: Band::default(),
+                    modulator: if kind == 7 {
+                        Some(Modulator::new(
+                            s.index(&format!("band{i}.trim_db")).unwrap(),
+                            s.xy[i - 1].as_ref(),
+                            fs,
+                        )?)
+                    } else {
+                        None
+                    },
                     transient: transient
                         .then(|| Transient::new(fs, cut.last().copied().unwrap_or(20.))),
                     start: j,
@@ -202,6 +219,7 @@ impl Processor {
         let side = s.index("sidechain");
         Ok(Self {
             control: initial.clone(),
+            key_mode: s.index("key_mode"),
             settings: s,
             latency: latency + guard_delay,
             maximizer,
@@ -221,6 +239,11 @@ impl Processor {
             look: Delay::new(look),
             base: Delay::new(latency),
             dry: Delay::new(inner),
+            dry_phase: cut
+                .iter()
+                .filter(|_| !linear)
+                .map(|&hz| AllPass::new(fs, hz, std::f64::consts::FRAC_1_SQRT_2, 1))
+                .collect(),
             initial,
             slew: 1. - (-2000. / rate as f64).exp(),
             frame: 0,
@@ -273,6 +296,16 @@ impl Processor {
         };
         (rate * seconds).ceil() as usize
     }
+    /// Use precise per-frame control values in place of held host events.
+    pub fn follow_project(&mut self, program: &glide::Glide, frame: u64, rate: u32) {
+        program.update(
+            frame,
+            rate,
+            if self.kind == 14 { self.up.delay } else { 0 },
+            &mut self.settings,
+            &mut self.control,
+        );
+    }
     /// Apply host changes without allocation; structural changes require reactivation.
     pub fn set(&mut self, i: usize, x: f64) {
         let p = &self.settings.specs[i];
@@ -289,7 +322,11 @@ impl Processor {
         for (i, points) in &s.automation {
             s.values[*i] = curve(
                 points,
-                self.frame,
+                if self.kind == 14 && *i >= 5 {
+                    self.frame.saturating_sub(self.up.delay as u64)
+                } else {
+                    self.frame
+                },
                 self.initial[*i],
                 s.specs[*i].name.ends_with("frequency_hz"),
             );
@@ -298,7 +335,9 @@ impl Processor {
         for (i, v) in a.iter_mut().enumerate() {
             let target = s.values[i];
             if *v != target {
-                *v = if s.specs[i].choices.is_empty() {
+                *v = if self.kind == 14 && i >= 5 && s.automation.iter().any(|(j, _)| *j == i) {
+                    target
+                } else if s.specs[i].choices.is_empty() {
                     *v + self.slew * (target - *v)
                 } else {
                     target
@@ -323,6 +362,12 @@ impl Processor {
         if let Some(d) = &mut self.dispersion {
             for x in &mut hi[..self.os] {
                 *x = d.tick(*x);
+            }
+        } else if self.kind == 14 {
+            let level = gain(a[5]);
+            for x in &mut hi[..self.os] {
+                x[0] *= level * (1. - a[6].max(0.));
+                x[1] *= level * (1. + a[6].min(0.));
             }
         } else if self.kind == 10 {
             let clip = Curve::new(a[5], a[6], if a[8] >= 0.5 { 0. } else { a[7] });
@@ -380,6 +425,19 @@ impl Processor {
                 } else {
                     parts
                 };
+                // Recombine the aligned detector bands. With FIR crossovers
+                // this preserves the split delay on the full-band key too.
+                let wide_key = if self.key_mode.is_some_and(|idx| a[idx] >= 0.5) {
+                    if self.split.linear.is_some() {
+                        Some(std::array::from_fn(|c| {
+                            keys[..self.bands.len()].iter().map(|v| v[c]).sum()
+                        }))
+                    } else {
+                        Some(if external { sc[j] } else { x })
+                    }
+                } else {
+                    None
+                };
                 let mut y = [0.; 2];
                 for (b, band) in self.bands.iter_mut().enumerate() {
                     let p = &a[band.start..];
@@ -392,8 +450,20 @@ impl Processor {
                         detector.tick(parts[b], keys[b], p, disabled, soloed)
                     } else if disabled || clip.is_some_and(|q| q[0] == 1.) {
                         parts[b]
-                    } else if matches!(self.kind, 6 | 7) {
-                        band.dynamics.saturation(parts[b], p, self.fs)
+                    } else if let Some(m) = &mut band.modulator {
+                        let key = wide_key.unwrap_or(keys[b]);
+                        let controls = m.controls(key, p, &a[m.start..]);
+                        let wet = band.dynamics.saturation(
+                            parts[b],
+                            &controls,
+                            self.fs,
+                            m.curve.as_ref(),
+                        );
+                        m.finish(wet, &controls)
+                    } else if self.kind == 6 {
+                        // Single-band mix is global. A trailing CLAP selector
+                        // must never be interpreted as the band's wet fraction.
+                        band.dynamics.saturation(parts[b], &p[..4], self.fs, None)
                     } else {
                         band.dynamics.dynamics(
                             parts[b],
@@ -418,14 +488,30 @@ impl Processor {
                 hi[j] = y;
             }
         }
-        for y in &mut hi[..self.os] {
-            for v in y {
+        // The sum of an LR4 split carries one second-order all-pass per
+        // crossover. Match that phase on the parallel path, before the common
+        // decimator. Delay-only dry otherwise nulls the crossover at 50% mix.
+        let parallel = !self.dry_phase.is_empty();
+        for (y, mut unprocessed) in hi[..self.os].iter_mut().zip(dry) {
+            for stage in &mut self.dry_phase {
+                unprocessed = stage.tick(unprocessed);
+            }
+            for (v, d) in y.iter_mut().zip(unprocessed) {
                 *v *= output;
+                if parallel {
+                    *v = d * (1. - mix) + mix * *v;
+                }
             }
         }
         let direct = self.base.tick(x);
         let wet = self.down.down(&mut hi);
-        let y = std::array::from_fn(|c| direct[c] * (1. - mix) + mix * wet[c]);
+        let y = if mix == 0. {
+            direct
+        } else if parallel {
+            wet
+        } else {
+            std::array::from_fn(|c| direct[c] * (1. - mix) + mix * wet[c])
+        };
         if let Some(m) = &mut self.maximizer {
             m.finish(y, gain(a[6]), a[0] >= 0.5)
         } else {
@@ -474,6 +560,9 @@ impl Processor {
         self.slow = 0.;
         self.base.reset();
         self.dry.reset();
+        for stage in &mut self.dry_phase {
+            stage.reset();
+        }
         self.look.reset();
         self.up.reset();
         self.key_up.reset();
@@ -502,6 +591,9 @@ impl Processor {
         self.clipper = Clipper::default();
         for b in &mut self.bands {
             b.dynamics = Band::default();
+            if let Some(m) = &mut b.modulator {
+                m.reset();
+            }
             if let Some(t) = &mut b.transient {
                 t.reset();
             }

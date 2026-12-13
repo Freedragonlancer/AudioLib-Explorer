@@ -12,6 +12,7 @@ pub(crate) struct Edge {
     pub parent: bool,
 }
 pub(crate) struct Graph {
+    pub switches: bool,
     pub order: Vec<usize>,
     pub edges: Vec<Edge>,
     pub enabled: Vec<bool>,
@@ -95,6 +96,7 @@ fn graph(p: &Project, os: usize) -> Result<Graph> {
             && (1..=128).contains(&p.tracks.len()),
         "invalid project version, format or track count"
     );
+    let mut switches = false;
     let mut ids = HashMap::new();
     for (i, t) in p.tracks.iter().enumerate() {
         ensure!(
@@ -112,7 +114,7 @@ fn graph(p: &Project, os: usize) -> Result<Graph> {
                 "invalid track envelope"
             );
         }
-        compile(&t.effects, p.sample_rate, os, false)?;
+        switches |= compile(&t.effects, p.sample_rate, os, false)?;
         for it in &t.items {
             ensure!(
                 it.active_take < it.takes.len()
@@ -124,15 +126,15 @@ fn graph(p: &Project, os: usize) -> Result<Graph> {
             for take in &it.takes {
                 level(take.gain_db, take.pan)?;
                 take.input.validate()?;
-                compile(&take.effects, p.sample_rate, os, true)?;
+                switches |= compile(&take.effects, p.sample_rate, os, true)?;
             }
         }
     }
-    compile(&p.master, p.sample_rate, os, false)?;
+    switches |= compile(&p.master, p.sample_rate, os, false)?;
     ensure!(
         p.master
             .iter()
-            .all(|e| e["sidechain"] != "external" && e["sidechain"] != 1 && e["sidechain"] != true),
+            .all(|e| Settings::parse(e, p.sample_rate, os).is_ok_and(|s| !s.needs_key())),
         "route master sidechain processing through a group"
     );
     for m in &p.markers {
@@ -180,9 +182,9 @@ fn graph(p: &Project, os: usize) -> Result<Graph> {
     }
     for (i, t) in p.tracks.iter().enumerate() {
         ensure!(
-            t.effects.iter().all(|e| e["sidechain"] != "external"
-                && e["sidechain"] != 1
-                && e["sidechain"] != true)
+            t.effects
+                .iter()
+                .all(|e| Settings::parse(e, p.sample_rate, os).is_ok_and(|s| !s.needs_key()))
                 || edges.iter().any(|e| e.to == i && e.key),
             "missing sidechain route"
         );
@@ -213,6 +215,7 @@ fn graph(p: &Project, os: usize) -> Result<Graph> {
         }
     }
     Ok(Graph {
+        switches,
         order,
         edges,
         enabled,
@@ -283,7 +286,7 @@ pub fn validate(
     );
     provider.verify()?;
     Ok(
-        json!({"valid":true,"frames":frames,"working_rate":p.sample_rate as usize*os,"routing_order":g.order,"estimated_mix_bytes":frames*(p.tracks.len()+1)*16}),
+        json!({"valid":true,"frames":frames,"working_rate":p.sample_rate as usize*os,"offline_switches":g.switches,"routing_order":g.order,"estimated_mix_bytes":frames*(p.tracks.len()+1)*16}),
     )
 }
 pub struct Clip {
@@ -330,10 +333,11 @@ pub fn render(
     let frames = report["frames"].as_u64().unwrap() as usize;
     let fs = p.sample_rate;
     let g = graph(&p, os)?;
+    let print = rpp && g.switches;
     for d in ["Media/Source", "Media/Processed", "Reports", "Renders"] {
         fs::create_dir_all(dir.join(d))?;
     }
-    if out.stems {
+    if out.stems || print {
         fs::create_dir(dir.join("Renders/Stems"))?;
     }
     let mut clips: Clips = vec![];
@@ -502,7 +506,7 @@ pub fn render(
                 }
             }
         }
-        if out.stems {
+        if out.stems || print {
             let path = format!("Renders/Stems/{:03}.wav", i + 1);
             let meter = io::write(&dir.join(&path), &a, fs, p.channels, "float32", check)?;
             stems.push(json!({"track":t.id,"path":path,"meter":meter,"tap":"post_fader"}));
@@ -533,13 +537,20 @@ pub fn render(
     )?;
     fs::write(dir.join("project.json"), serde_json::to_vec_pretty(&p)?)?;
     if rpp {
+        if print {
+            p.frames = Some(frames);
+        }
         super::rpp::write(dir, &p, &g, &clips, os, out.attenuation_db)?;
     }
     fs::write(
         dir.join("README.md"),
-        "Media paths are relative to this directory. Master.wav is the rendered reference. Stems are post-fader and can contain routed signals. Do not sum groups twice. Install AudioLibDSP.clap for live effects. Original and offline processed Takes share one Item. Re-render from project.json using agent dsp render --project-file project.json.\n",
+        if print {
+            "Structural automation: SoundProject.rpp plays the rendered master. Post-fader stems are muted references. Use project.json and Media/Source to edit the DSP and render again."
+        } else {
+            "Media paths are relative to this directory. Master.wav is the rendered reference. Stems are post-fader and can contain routed signals. Do not sum groups twice. Install AudioLibDSP.clap for live effects. Original and offline processed Takes share one Item. Re-render from project.json using agent dsp render --project-file project.json.\n"
+        },
     )?;
     Ok(
-        json!({"project":"project.json","rpp":rpp.then_some("SoundProject.rpp"),"master":"Renders/Master.wav","measurements":meter,"stems":stems,"origins":origin,"oversampling":os,"plan":report}),
+        json!({"project":"project.json","printed_automation":print,"rpp":rpp.then_some("SoundProject.rpp"),"master":"Renders/Master.wav","measurements":meter,"stems":stems,"origins":origin,"oversampling":os,"plan":report}),
     )
 }

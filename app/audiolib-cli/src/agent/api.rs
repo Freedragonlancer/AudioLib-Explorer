@@ -97,7 +97,7 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             }
         }
         "dsp" => {
-            f["action"] = json!({"type":"string","enum":["list","describe","analyze","align","validate","render","export-rpp"]});
+            f["action"] = json!({"type":"string","enum":["list","describe","analyze","align","validate","render","export-rpp","envelope","waveshaper"]});
             required.push("action");
             for name in [
                 "input",
@@ -114,6 +114,13 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             }
             f["tool"] = s.clone();
             f["project_file"] = s.clone();
+            f["sample_rate"] = json!({"type":"integer","minimum":8000,"maximum":384000});
+            f["probe_frames"] =
+                json!({"type":"array","maxItems":256,"items":{"type":"integer","minimum":0}});
+            f["envelopes"] = json!({"type":"array","maxItems":256,"items":{"type":"object","required":["target","points"],"additionalProperties":false,
+                "properties":{"target":{"type":"string","description":"volume_db | pan | pitch (semitones) | fx.0.band1.drive_db (zero-based effect index)"},
+                "points":{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"object","additionalProperties":false,"required":["value"],"oneOf":[{"required":["frame"]},{"required":["ms"]},{"required":["seconds"]}],
+                "properties":{"frame":{"type":"integer","minimum":0},"ms":{"type":"number","minimum":0},"seconds":{"type":"number","minimum":0},"value":{"type":["number","boolean","string"]},"shape":{"type":"string","enum":["smooth","linear","step"]}}}}}}});
             example = json!({"action":"render","input":{"path":"input.wav"},"effects":[{"type":"filter","mode":"highpass","frequency_hz":35}],"quality":{"oversampling":4},"output":{"destination":"Renders","filename":"Processed.wav"}});
         }
         "describe" => {

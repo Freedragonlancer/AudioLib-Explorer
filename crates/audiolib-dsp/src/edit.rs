@@ -5,6 +5,25 @@ use anyhow::{Context, bail};
 use rustfft::{FftPlanner, num_complex::Complex64 as C};
 use serde_json::json;
 use std::f64::consts::{PI, TAU};
+/// Gain edits use source-relative frame times. Selection geometry is static.
+pub fn gain_lane(v: &Value) -> Result<Vec<Point>> {
+    let Some(map) = v.get("automation") else {
+        return Ok(Vec::new());
+    };
+    let obj = map.as_object().context("invalid edit automation")?;
+    ensure!(
+        v["mode"] == "gain" && obj.len() == 1 && obj.contains_key("gain_db"),
+        "use gain_db automation on gain edits"
+    );
+    let lane: Vec<Point> = serde_json::from_value(obj["gain_db"].clone())?;
+    ensure!(
+        !lane.is_empty()
+            && lane.windows(2).all(|w| w[0].frame < w[1].frame)
+            && lane.iter().all(|p| (-240.0..=60.).contains(&p.value)),
+        "invalid edit gain lane"
+    );
+    Ok(lane)
+}
 fn size(v: &Value, k: &str, d: usize) -> Result<usize> {
     v.get(k).map_or(Ok(d), |x| {
         usize::try_from(x.as_u64().context("expected integer frame")?).map_err(Into::into)
@@ -44,6 +63,7 @@ pub fn apply(
                 | "start_frame"
                 | "end_frame"
                 | "gain_db"
+                | "automation"
                 | "from_frame"
                 | "values"
                 | "points"
@@ -61,6 +81,18 @@ pub fn apply(
     let end = size(v, "end_frame", a.len())?;
     ensure!(start < end && end <= a.len(), "invalid edit interval");
     let mode = v["mode"].as_str().context("edit mode required")?;
+    let spectrum = v["type"] == "spectral_edit";
+    for key in v.as_object().unwrap().keys() {
+        let applies = match key.as_str() {
+            "values" => !spectrum && mode == "write",
+            "points" => !spectrum && mode == "draw",
+            "gain_db" | "automation" => mode == "gain",
+            "fft_size" | "low_hz" | "high_hz" | "polygon" | "feather_frames" | "feather_hz"
+            | "from_hz" => spectrum,
+            _ => true,
+        };
+        ensure!(applies, "{key} does not apply to {} {mode}", v["type"]);
+    }
     let ch = channel(v)?;
     let from = size(v, "from_frame", 0)?;
     let len = end - start;
@@ -70,6 +102,7 @@ pub fn apply(
         return spectral(a, fs, os, v, start..end, check);
     }
     ensure!(v["type"] == "sample_edit", "unknown edit type");
+    let lane = gain_lane(v)?;
     let copied = if mode == "copy" {
         Some(
             a.get(from..from.checked_add(len).context("invalid copy")?)
@@ -83,7 +116,9 @@ pub fn apply(
     let knots: Vec<Point> = serde_json::from_value(v.get("points").cloned().unwrap_or(json!([])))?;
     if mode == "draw" {
         ensure!(
-            !knots.is_empty() && knots.windows(2).all(|p| p[0].frame < p[1].frame),
+            !knots.is_empty()
+                && knots.windows(2).all(|p| p[0].frame < p[1].frame)
+                && knots.last().is_some_and(|p| p.frame < len as u64),
             "invalid draw points"
         );
     }
@@ -111,7 +146,7 @@ pub fn apply(
                 "draw" => curve(&knots, i as u64, x[c], false),
                 "silence" => 0.,
                 "invert" => -x[c],
-                "gain" => x[c] * gain(db),
+                "gain" => x[c] * gain(curve(&lane, (start + i) as u64, db, false)),
                 "fade_in" => x[c] * (PI * t / 2.).sin(),
                 "fade_out" => x[c] * (PI * t / 2.).cos(),
                 "copy" => copied.as_ref().unwrap()[i][c],
@@ -196,11 +231,8 @@ fn spectral(
         src_hz >= 0. && src_hz + hi - lo <= fs as f64 / 2.,
         "copy outside band"
     );
-    let g = if mode == "erase" {
-        0.
-    } else {
-        gain(num(v, "gain_db", 0.)?)
-    };
+    let lane = gain_lane(v)?;
+    let base_db = num(v, "gain_db", 0.)?;
     let first = range.start.saturating_sub(2 * base).min(if mode == "copy" {
         from.saturating_sub(base)
     } else {
@@ -212,6 +244,7 @@ fn spectral(
         0
     }));
     let len = last - first;
+    let mut selected = false;
     let mut delta = a[first..last].to_vec();
     oversampled(&mut delta, os, |data| {
         let mut planner = FftPlanner::new();
@@ -260,14 +293,22 @@ fn spectral(
             } else {
                 None
             };
-            for center in (l..r).step_by(hop) {
+            // A sub-hop selection otherwise sees only its left edge, where
+            // a nonzero feather or polygon mask can have zero weight.
+            let first_center = if r - l <= hop { l + (r - l) / 2 } else { l };
+            for center in (first_center..r).step_by(hop) {
                 check()?;
                 let mut z = spectrum(center as isize);
                 let copy = (mode == "copy").then(|| {
                     spectrum(center as isize + (from as isize - range.start as isize) * os as isize)
                 });
                 let t = (center as isize - before) as f64 / (after - before) as f64;
-                let x = (first + center / os) as f64;
+                let x = first as f64 + center as f64 / os as f64;
+                let g = if mode == "erase" {
+                    0.
+                } else {
+                    gain(curve(&lane, x as u64, base_db, false))
+                };
                 let hz = fs as f64 / base as f64;
                 for k in 0..=n / 2 {
                     let y = k as f64 * hz;
@@ -279,6 +320,7 @@ fn spectral(
                     } else {
                         0.
                     };
+                    selected |= w > 0.;
                     let new = if w == 0. {
                         old
                     } else if let Some((a, b, prev, next)) = &context {
@@ -333,6 +375,10 @@ fn spectral(
         }
         Ok(())
     })?;
+    ensure!(
+        selected,
+        "spectral selection missed every bin; adjust time, band, feather or FFT size"
+    );
     for (x, d) in a[first..last].iter_mut().zip(delta) {
         for c in 0..2 {
             x[c] += d[c];

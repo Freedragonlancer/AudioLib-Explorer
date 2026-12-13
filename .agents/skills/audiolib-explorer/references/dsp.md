@@ -8,6 +8,33 @@
 4. 先 `analyze` 测量，`validate` 核对同一请求，再 `render` 或 `export-rpp`。声道 0/1 代表左右，2 表示两者。帧范围左闭右开。原始帧区间由 input 指定，编辑帧从所选片段的零帧开始。多次变长处理后重新定位。单声道使用 0 或 2 编辑。纯逐点编辑默认保留 float64。频谱查询只读一个声道，默认 0。
 5. 检查退出码、success、error_code、data.path 和实际测量，必要时降低增益重做。部分成功时只重做失败项。对最终文件再次执行 analyze。原件、输出、副本和试听结论应清楚区分。
 
+## 让 Agent 生成可执行请求
+
+`agent dsp list` 的 `data.catalog_revision=2` 表示支持完整样例。按实际 `tools[].id` 选择工具，用 `role`、`action`、`insertable` 和 `writes_files` 判断调用方式。当前有 24 项，其中 15 个可作 CLAP 插入。老版缺少这些字段时，只用其已有文档和已确认的能力。
+
+1. 调用 `agent dsp describe --tool <id>`。保留已核验的 CLI 可执行文件。取 `data.call.stdin` 作为请求模板，替换所有媒体和输出占位符，包含嵌套 Take 和 reference。核对采样率、区间、尾音和写入目录。使用固定参数数组 `["agent","dsp","--input","-"]`，与 `data.call.args` 一致。把整个请求序列化一次写入 stdin。请求已有 `action`，不要再加位置动作。
+2. 组链时只提取 `insertable=true` 项的 `data.effect` 放入 `effects`。查看 `placement`、`band_count`、`accepts_external_key` 和 `guidance`。旧字段 `example` 可能只是片段。查询单段可向 `agent dsp describe --tool multiband_saturator --input -` 传 `{"options":{"band":2,"sample_rate":44100}}`。返回全局参数与第 2 段，仍须配置实际段数。频率同时满足参数范围和严格小于 `exclusive_max_hz` 的要求。检查 `multiple_of`、`allowed_values`、`choices`、`automation`。超采样统一在 `quality.oversampling` 设 4 或 8。
+3. 对写入请求复制一份，把副本的 `action` 换成 `validate`。成功后将原请求交给同一个 CLI。若使用 `agent dsp render --input -` 这种位置动作写法，移除 JSON 中的 `action`。检查真实输出与测量。只执行离线渲染和导出时无需启动 REAPER。
+
+| 工具 ID | 用法和适用场景 |
+| --- | --- |
+| `analyze`、`align` | 只读测量或定位两层起音。频谱参数要同时设 `options.spectrum=true`。偏移以两个选段起点为基准，正值将输入推迟相应的参考帧。检查有符号的 `correlation` 和 `polarity`。强负相关也能有高 `confidence`。试听相加、反极性和单声道，不自动移动或翻转。 |
+| `envelope`、`waveshaper` | 先预览参数或传输函数。前者另有音量、声像插入。后者将设计交给多段饱和的指定段。 |
+| `sample_edit`、`spectral_edit`、`varispeed` | 仅单输入或 Take 前缀。从选段的零帧起算。频谱选区至少命中一个时频点。恒速 1× 保持样本，变速点按输出时钟走。 |
+| `filter`、`eq` | 限带、共振、M/S 修整、全通相位旋转。全通用 minimum。linear 只接受立体声，变系数须离线重建。 |
+| `compressor`、`multiband_compressor`、`ott` | 控制动态或增加细节。监听压缩量、呼吸感与底噪。OTT 固定三段。 |
+| `expander`、`multiband_expander` | 下扩降噪，上扩加强超过阈值的部分，门限检查回差和尾音。 |
+| `saturator`、`multiband_saturator` | 单段着色或按频段设计谐波。自定义 XY 和函数二选一。 |
+| `multiband_transient_shaper`、`bass_drop_shaper`、`pitch_shift` | 分别改起音与尾音、打散宽频素材到达时间、做保时滑音。 |
+| `soft_clipper`、`maximizer` | 先削局部峰值，末级做真峰值控制。复测导出文件。 |
+| `render`、`mix`、`export_rpp` | 单文件或工程渲染、分层和总线、可移植工程导出。后两项分别调用 `render` 加 `project` 和 `export-rpp`。叠层用多个 Track，备选素材用同一 Item 下的多个 Take。 |
+
+五类多段效果在 minimum 模式将并行干声与分频器相位匹配，旁通或全干保留直接路径。不要假设独立干轨能与 minimum 湿轨抵消。外部并行优先试 linear 并做等响度、单声道对照。
+
+## 包络与波形塑形
+
+先查 [包络、函数塑形和原生音频预览](envelopes.md)。`agent dsp envelope` 检查关键帧，`agent dsp waveshaper` 返回静态传输曲线和谐波。常规操作不启动 REAPER。
+
 ## 示例
 
 对明确指定的本地文件分析一小段原始采样值和频谱。矩阵每个元素为线性幅度、弧度相位。超大查询按时间区间及 start_bin 分块读取。

@@ -33,6 +33,19 @@ description: 用于游戏音效分层、创意 DSP、音色重构、合轨、干
 3. 分开记录库素材、实际模型生成、程序合成和用户输入。库素材保留授权来源和原件，走服务器时先用 Waveform 粗筛。模型记录工具、模型、提示要点、采用片段及可复现参数。按原始帧记录切点、起音、工程位置、变速和职责。来源表与原件保留在本地制作目录，不随源码推送。
 4. 调用 DSP CLI 时使用 UTF-8 JSON 标准输入。先 analyze，按同一份配方 validate 后再 render。需要导出工程时可对合并后的预混布局用 export-rpp。读取实际结果路径，同名输出会编号。批量 jobs 要分别查 items 和部分失败状态。详见 [CLI 参数示例](../references/dsp.md) 和 [协议](../references/cli-api.md)。
 
+### 从目录直接调用
+
+- 检查 `list` 的 `data.catalog_revision`。第 2 版含 24 项工具及 15 个 CLAP 插入。按本机清单判断可用性。用 `describe` 的 `data.call.stdin` 构造完整请求，替换占位的源、参考和输出目录。固定参数为 `agent dsp --input -`，动作已在 JSON 内。只组链时取 `data.effect`。详见[工具分组与请求步骤](../references/dsp.md#让-agent-生成可执行请求)。
+- `mix` 通过 `render` 的 `project` 调用，`export_rpp` 用 `export-rpp`。变速、逐点和频谱编辑放在单输入或 Take 链开头。外部侧链仅接收有对应发送的轨道。
+- 分层先查 `align` 的偏移和极性。检查低频单声道叠加。最小相位多段效果内部补偿并行相位，外部干轨仍须试听。做全通旋转选 `phase:"minimum"`。要求固定真峰值时在最后一级使用固定上限的 Maximizer 并回读成品。
+
+## 包络与函数塑形
+
+- 先查 `agent dsp describe --tool envelope`，再用 `agent dsp envelope --input -` 预览目标值。通过 `volume_db`、`pitch`、`pan` 或 `fx.0.band2.drive_db` 等目标控制对应层，按 `automation` 字段区分连续插值、离散选择和离线重建。具体请求及限制见[包络与函数塑形](../references/envelopes.md)。
+- 普通轨道的关键帧随插件状态保存，默认按工程时钟回放。在 REAPER 手调时先将 `automation_source` 切到 `host`，Pitch 仍用 `glide_source`。结构参数切换会导出打印成品和静音分轨，需改配方再渲染。
+- 需要从柔和音色变到折叠、非对称或指定谐波时，用 `agent dsp waveshaper` 检查两条函数或 XY 设计，再让多段饱和的 `curve_mix` 包络和 `sc_curve_mix` 侧链共同控制。保留独立干起音，先检查听感和峰值。
+- 音频模型需要听原声时，按授权范围取同一短区间的 `audio_preview`。优先将原生音频与受限参数工具一起交给 GPT-6.3 Astra 等支持音频输入的模型。先在本地验证模型建议，媒体来源及写入位置由调用方确定。没有实际发送时不要声称模型听过。
+
 ## 按声音问题选工具
 
 | 场景 | 工具和起点 | 复核 |

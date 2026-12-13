@@ -30,7 +30,9 @@ AudioLibCli agent describe dsp
 | `expander` | 可用 | 可用 | `downward` 下扩、`upward` 上扩、`gate` 门限及 `hysteresis_db` 回差 |
 | `multiband_expander` | 可用 | 可用 | 2–8 段独立扩展或门限 |
 | `saturator` | 可用 | 可用 | `soft_clip/asymmetric/tape/tube/symmetric` 五种非线性，驱动、偏置、增益补偿和干湿比 |
-| `multiband_saturator` | 可用 | 可用 | 2–8 段独立饱和与混合 |
+| `multiband_saturator` | 可用 | 可用 | 2–8 段独立饱和，XY、自定义函数、双曲线变形及内外侧链 |
+| `envelope` | 可用 | 音量与声像 | 检查关键帧，按路径控制整个效果链。保时音高使用 pitch_shift |
+| `waveshaper` | 可用 | 集成在多段饱和内 | 本地查询 XY 或函数的传输曲线与正弦谐波 |
 | `ott` | 可用 | 可用 | 三段上下行压缩。`depth`、`time` 及每段 `lower_db`、`up_ratio`。独立实现 |
 | `pitch_shift` | 可用 | 可用 | 保持时长，±24 半音，可保留共振峰、保护瞬态和滑音 |
 | `varispeed` | 可用 | 离线 Take | 0.25–4 倍变速，音高随速度变化 |
@@ -38,6 +40,34 @@ AudioLibCli agent describe dsp
 | `spectral_edit` | 可用 | 离线 Take | 矩形或多边形选区、羽化、增减益、消除、邻域修复、复制替换 |
 | `analyze` / `align` | 可用 | 无 | 原件测量、原始样本、复数频谱查询、对齐建议 |
 | `mix` / `render` / `export_rpp` | 可用 | 工程 | `mix` 使用 `render` 的 project 输入。`export_rpp` 对应 CLI 动作 `export-rpp` |
+
+## 让 Agent 生成可执行请求
+
+`agent dsp list` 的 `data.catalog_revision=2` 表示支持完整样例。按实际 `tools[].id` 选择工具，用 `role`、`action`、`insertable` 和 `writes_files` 判断调用方式。当前有 24 项，其中 15 个可作 CLAP 插入。老版缺少这些字段时，只用其已有文档和已确认的能力。
+
+1. 调用 `agent dsp describe --tool <id>`。保留已核验的 CLI 可执行文件。取 `data.call.stdin` 作为请求模板，替换所有媒体和输出占位符，包含嵌套 Take 和 reference。核对采样率、区间、尾音和写入目录。使用固定参数数组 `["agent","dsp","--input","-"]`，与 `data.call.args` 一致。把整个请求序列化一次写入 stdin。请求已有 `action`，不要再加位置动作。
+2. 组链时只提取 `insertable=true` 项的 `data.effect` 放入 `effects`。查看 `placement`、`band_count`、`accepts_external_key` 和 `guidance`。旧字段 `example` 可能只是片段。查询单段可向 `agent dsp describe --tool multiband_saturator --input -` 传 `{"options":{"band":2,"sample_rate":44100}}`。返回全局参数与第 2 段，仍须配置实际段数。频率同时满足参数范围和严格小于 `exclusive_max_hz` 的要求。检查 `multiple_of`、`allowed_values`、`choices`、`automation`。超采样统一在 `quality.oversampling` 设 4 或 8。
+3. 对写入请求复制一份，把副本的 `action` 换成 `validate`。成功后将原请求交给同一个 CLI。若使用 `agent dsp render --input -` 这种位置动作写法，移除 JSON 中的 `action`。检查真实输出与测量。只执行离线渲染和导出时无需启动 REAPER。
+
+例如在 PowerShell 7 查询中段驱动参数并准备一份可执行请求。将示例文件名换成已授权素材。若使用多个库，传入原有来源配置。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$desc = '{"options":{"band":2,"sample_rate":48000}}' |
+    & AudioLibCli agent dsp describe --tool multiband_saturator --input - | ConvertFrom-Json
+if (!$desc.success -or !$desc.data.call.stdin) { throw 'Need DSP catalog revision 2' }
+$desc.data.parameters | Where-Object name -eq 'band2.drive_db'
+$job = $desc.data.call.stdin
+$job.input.path = 'source.wav'
+$job.output.destination = 'Renders'
+foreach ($action in 'validate','render') {
+    $job.action = $action
+    $r = $job | ConvertTo-Json -Depth 64 -Compress |
+        & AudioLibCli agent dsp --input - | ConvertFrom-Json
+    if (!$r.success) { throw $r.error }
+}
+$r.data.path
+```
 
 ## 第一次渲染
 
@@ -129,7 +159,7 @@ if ($LASTEXITCODE -eq 0) {
 
 ## 参数、关键帧和 Pitch
 
-`preset` 先展开，再按输入逐字段覆盖。`bands` 数组整体覆盖。多段处理传 `N` 个 band 对象和 `N-1` 个升序 `crossovers_hz`。频率须低于原采样率的一半。多段默认 `phase: "linear"`，可用 `minimum` 降低延迟。滤波和 EQ 默认 `minimum`，`linear` 仅支持静态立体声滤波参数。动态处理的 `detector` 为 `peak` 或 `rms`，`threshold_db`、`ratio`、`knee_db`、`attack_ms`、`release_ms`、`hold_ms`、`range_db`、`makeup_db` 和 `link` 在多段中分段填写。`lookahead_ms` 和 `sidechain` 为整个处理器的参数。
+`preset` 先展开，再按输入逐字段覆盖。`bands` 数组整体覆盖。多段处理传 `N` 个 band 对象和 `N-1` 个升序 `crossovers_hz`。频率须低于原采样率的一半。多段默认 `phase: "linear"`，可用 `minimum` 降低延迟。最小相位多段的内部并行干路匹配各处分频器的相位，外部独立轨道没有该补偿。旁通和全干仍为延迟对齐的直接信号。滤波和 EQ 默认 `minimum`。全通旋转必须用 `minimum`。`linear` 仅支持静态立体声滤波参数，切换系数需要离线重建。动态处理的 `detector` 为 `peak` 或 `rms`，`threshold_db`、`ratio`、`knee_db`、`attack_ms`、`release_ms`、`hold_ms`、`range_db`、`makeup_db` 和 `link` 在多段中分段填写。`lookahead_ms` 和 `sidechain` 为整个处理器的参数。
 
 ```json
 {
@@ -147,11 +177,13 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-关键帧严格递增。首点之前沿用静态值，末点之后保持末值。`shape` 作用于下一段，可以是 `linear`、`smooth` 或 `step`。频率和速度用对数插值。变速曲线按输出帧积分。实时参数有平滑，Pitch 的实际响应还受分析窗限制。Take FX 自动化从 Item 开头算，轨道和主输出从工程零点算。可自动化参数以 `describe` 中非结构性且无枚举选项的连续量为准。
+关键帧严格递增。首点之前沿用静态值，末点之后保持末值。`shape` 作用于下一段，可以是 `linear`、`smooth` 或 `step`。频率和速度用对数插值。变速曲线按输出帧积分。实时参数有平滑，Pitch 的实际响应还受分析窗限制。Take FX 自动化从 Item 开头算，轨道和主输出从工程零点算。参数策略以 `describe` 返回的 automation 为准。枚举用 step，结构参数用离线分状态渲染，导出为成品和静音分轨。详见[参数包络、XY、函数塑形与 GPT-6.3 Astra 工作流](../../.agents/skills/audiolib-explorer/references/envelopes.md)。
+
+设计依据为 [DAFx 2023 分段多项式波形塑形的抗混叠方法](https://www.dafx.de/paper-archive/2023/DAFx23_paper_61.pdf)及 [PCHIP 的加权调和平均斜率](https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.PchipInterpolator.html)。这里将端点斜率归零以衔接常量尾段，解析计算各段原函数。音频适配依据 [OpenAI 原生音频输入](https://developers.openai.com/api/docs/guides/audio-understanding)与[函数工具协议](https://developers.openai.com/api/docs/guides/function-calling)。
 
 ## Waveform 采样点与高精度 FFT
 
-下列请求传给 `agent dsp analyze --input -`。选择任意原始帧区间读取样本与时频矩阵。`samples` 最多 8192 帧，返回按帧排列的各声道。`spectrum` 查询单一声道，0 为左或单声道，1 为右。返回 `bin_hz`、`hop` 和 `data[时间行][频点][线性幅度,相位弧度]`。第 j 行窗从 `start_frame + j * hop` 开始，末端补零。`rows` 最大 512，行列乘积最多 65536。用 `start_bin` 和帧范围分块。
+下列请求传给 `agent dsp analyze --input -`。选择任意原始帧区间读取样本与时频矩阵。`samples` 最多 8192 帧，返回按帧排列的各声道。查询频谱时设 `options.spectrum=true`，才可传 `channel`、`fft_size`、`rows`、`start_bin` 或 `bins`。频谱查询单一声道，0 为左或单声道，1 为右。返回 `bin_hz`、`hop` 和 `data[时间行][频点][线性幅度,相位弧度]`。第 j 行窗从 `start_frame + j * hop` 开始，末端补零。`rows` 最大 512，行列乘积最多 65536。用 `start_bin` 和帧范围分块。
 
 ```json
 {"input":{"path":"source.wav","start_frame":0,"end_frame":8192},
@@ -180,7 +212,7 @@ if ($LASTEXITCODE -eq 0) {
 
 ## 多轨、对齐与总线
 
-`agent dsp align --input -` 接受 `{"input":{"path":"layer.wav"},"reference":{"path":"main.wav"},"options":{"search_frames":512}}`。以两个片段的瞬态粗定位，同采样率时再做归一化互相关。`offset_frames` 单位为参考采样率，正值表示将 input 向后移。`confidence` 为最佳正相关系数，异采样率只给瞬态建议，分数为 0。静音、周期信号和相反极性需人工复核。不会直接改工程。
+`agent dsp align --input -` 接受 `{"input":{"path":"layer.wav"},"reference":{"path":"main.wav"},"options":{"search_frames":512}}`。以两个片段的瞬态粗定位，同采样率时再做归一化互相关。`offset_frames` 单位为参考采样率，正值表示将 input 向后移。以两个选段的起点为基准（`offset_basis=selection_starts`），两个 anchor 则为各自原件的绝对帧。按相关绝对值选择最强候选，`correlation` 保留符号，`confidence` 取绝对值，`polarity` 为 normal、inverted 或 unknown。强反相可能有很高的分数。异采样率只给瞬态建议，分数为 0。静音和周期信号需要另行核对。工具不会移动或翻转音频。
 
 把以下 JSON 保存为 `session.json`。工程媒体路径相对于这个文件。使用 `--input -` 内嵌时用 `{"project":{...},"output":{...}}`，路径相对于 CLI 当前目录。
 

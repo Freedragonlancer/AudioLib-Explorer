@@ -563,3 +563,422 @@ fn multiband_clip_preserves_other_bands_and_legacy_chunks() {
     assert!(clip[0] > 0.5 && clip[1] > 0.03 && (clip[2] - 0.2).abs() < 1e-4);
     assert!(combo[0] < clip[0] && (combo[2] - 0.2).abs() < 1e-4);
 }
+
+#[test]
+fn xy_shape_preserves_extrema_and_integrates_across_knots() {
+    let knots = [
+        [-1., -0.92],
+        [-0.6, -0.8],
+        [-0.1, 0.1],
+        [0., 0.],
+        [0.25, 0.8],
+        [0.6, 0.5],
+        [1., 0.7],
+    ];
+    let curve = waveshaper::Shape::new(&knots).unwrap();
+    for seg in knots.windows(2) {
+        let [[x, y], [xx, yy]] = [seg[0], seg[1]];
+        assert!((curve.value(x) - y).abs() < 1e-12);
+        for i in 0..100 {
+            let v = curve.value(x + (xx - x) * i as f64 / 100.);
+            assert!(v >= y.min(yy) - 1e-12 && v <= y.max(yy) + 1e-12);
+        }
+    }
+    let numeric = (0..50000)
+        .map(|i| curve.value(-1.2 + 2.8 * (i as f64 + 0.5) / 50000.))
+        .sum::<f64>()
+        / 50000.;
+    assert!((curve.adaa(-1.2, 1.6) - numeric).abs() < 1e-8);
+    assert!((curve.adaa(0.6, 0.6 + 1e-13) - 0.5).abs() < 1e-9);
+    assert!(waveshaper::Shape::new(&[[-1., 0.], [0., 0.], [0., 1.], [1., 1.]]).is_err());
+}
+
+#[test]
+fn xy_antiderivative_reduces_folded_harmonic() {
+    // 17 * 11.2 kHz folds to 1.6 kHz in a 192 kHz waveshaper.
+    let curve = waveshaper::Shape::new(&[[-1., -1.], [-0.02, -1.], [0., 0.], [0.02, 1.], [1., 1.]])
+        .unwrap();
+    let measure = |adaa: bool, os: usize| {
+        let mut signal = tone(11200., 7200);
+        oversampled(&mut signal, os, |s| {
+            let mut old = 0.;
+            for f in s {
+                let x = f[0];
+                f[0] = if adaa {
+                    curve.adaa(x, old)
+                } else {
+                    curve.value(x)
+                };
+                old = x;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let bin = |hz: f64| {
+            let (mut re, mut im) = (0., 0.);
+            for (i, x) in signal[1200..6000].iter().enumerate() {
+                let angle = TAU * hz * i as f64 / 48000.;
+                re += x[0] * angle.cos();
+                im += x[0] * angle.sin();
+            }
+            re.hypot(im)
+        };
+        20. * (bin(1600.) / bin(11200.)).log10()
+    };
+    let a = measure(false, 4);
+    let b = measure(true, 4);
+    let c = measure(true, 8);
+    println!("Folded 1600 Hz dBc: direct4 {a:.2}, ADAA4 {b:.2}, ADAA8 {c:.2}");
+    assert!(b < a - 8. && c < a - 8.);
+}
+
+#[test]
+fn xy_modulation_recall_and_key_have_no_audio_bleed() {
+    let fx = json!({"type":"multiband_saturator","phase":"minimum","sidechain":"external","key_mode":"wide",
+      "bands":[{"mode":"custom","xy":[[-1,-1],[-0.3,-0.7],[0,0],[0.5,0.6],[1,0.8]],
+       "drive_db":1,"match":0,"sc_drive_db":12,"sc_attack_ms":0.5,"sc_release_ms":6},
+       {"bypass":true}]});
+    let s = Settings::parse(&fx, 48000, 4).unwrap();
+    let state = s.state();
+    let mut fresh = Settings::parse(&json!({"type":"multiband_saturator"}), 48000, 4).unwrap();
+    let legacy = fresh.state();
+    fresh.load_state(&state).unwrap();
+    assert_eq!(fresh.state(), state);
+    let mut key = vec![[0.; 2]; 7200];
+    key[2400..4800].fill([0.8, -0.8]);
+    let mut a = tone(48., 7200);
+    let mut b = a.clone();
+    let mut silence = vec![[0.; 2]; a.len()];
+    let run = |s, x: &mut [Frame], k: &[Frame]| {
+        Processor::new(s, 48000)
+            .unwrap()
+            .apply(x, Some(k), &|| Ok(()))
+            .unwrap()
+    };
+    run(s.clone(), &mut a, &key);
+    run(fresh.clone(), &mut b, &silence);
+    run(fresh.clone(), &mut silence, &key);
+    assert!(silence.iter().flatten().all(|x| *x == 0.));
+    assert_eq!(&a[..2000], &b[..2000]);
+    let rms = |s: &[Frame]| (s[3600..4600].iter().map(|x| x[0] * x[0]).sum::<f64>() / 1000.).sqrt();
+    assert!(rms(&a) > rms(&b) * 1.25);
+    assert!(fresh.load_state(&state[..state.len() - 1]).is_err());
+    fresh.load_state(&legacy).unwrap();
+    assert!(fresh.xy.iter().all(Option::is_none));
+}
+
+#[test]
+fn structural_lanes_validate_each_state_and_latency() {
+    let mut spec = json!({"type":"multiband_saturator","automation":{"crossover1":[{"frame":0,"value":180},{"frame":1000,"value":3500}],
+        "crossover2":[{"frame":1000,"value":4400}],"oversampling":[{"frame":1000,"value":8}]}});
+    let s = Settings::parse(&spec, 48000, 4).unwrap();
+    let changes = s.passes(48000).unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[1].1.get("oversampling"), 8.);
+    spec["automation"]["crossover2"][0]["value"] = json!(3200);
+    assert!(Settings::parse(&spec, 48000, 4).is_err());
+    spec["automation"]["crossover1"][1]["value"] = json!(150);
+    spec["automation"]["oversampling"][0]["value"] = json!(6);
+    assert!(Settings::parse(&spec, 48000, 4).is_err());
+}
+
+#[test]
+fn wave_formula_morph_harmonics_and_recall() {
+    let shape = json!({"expr":"x","to":"cheby(3,x)"});
+    let preview = |m| preview_wave(&json!({"function":shape,"amplitude":1,"curve_mix":m})).unwrap();
+    let a = preview(0.);
+    let b = preview(1.);
+    let mid = preview(0.5);
+    let db = |p: &Value, k: usize| p["harmonics_dbfs"][k].as_f64().unwrap();
+    assert!(db(&a, 0).abs() < 0.001 && db(&a, 2) < -100.);
+    println!("cheby3 H1 {:.4} dBFS, H3 {:.7} dBFS", db(&b, 0), db(&b, 2));
+    assert!(db(&b, 2).abs() < 0.001 && db(&b, 0) < -90.);
+    assert!((db(&mid, 0) + 6.0206).abs() < 0.001 && (db(&mid, 2) + 6.0206).abs() < 0.001);
+    let job = json!({"type":"multiband_saturator","phase":"minimum","bands":[
+        {"function":{"expr":"tanh(a*x)","to":"mix(fold(2.4*x),sin(pi*x),0.2)","vars":{"a":2.8}}},
+        {"bypass":true}]});
+    let s = Settings::parse(&job, 48000, 8).unwrap();
+    assert_eq!(s.get("band1.mode"), 5.);
+    let state = s.state();
+    let mut p = Settings::parse(&json!({"type":"multiband_saturator"}), 48000, 4).unwrap();
+    p.load_state(&state).unwrap();
+    assert_eq!(s.xy, p.xy);
+    let mut original = tone(85., 3200);
+    let mut copy = original.clone();
+    Processor::new(s, 48000)
+        .unwrap()
+        .apply(&mut original, None, &|| Ok(()))
+        .unwrap();
+    Processor::new(p, 48000)
+        .unwrap()
+        .apply(&mut copy, None, &|| Ok(()))
+        .unwrap();
+    assert_eq!(original, copy);
+}
+
+#[test]
+fn function_grammar_is_bounded_and_has_no_escape_or_invalid_math() {
+    for expr in [
+        "x/0",
+        "sqrt(-1)",
+        "x^-2",
+        "cheby(33,x)",
+        "sin(x,1)",
+        "a",
+        "x; exit",
+        "x.y",
+        "x()",
+        "(x",
+        "x+",
+        "sin(8192*pi*x)",
+        "x + NaN",
+        "x^999999^2",
+        "log(x)",
+    ] {
+        assert!(
+            preview_wave(&json!({"function":{"expr":expr}})).is_err(),
+            "{expr}"
+        );
+    }
+    for expr in [
+        "(".repeat(24) + "x" + &")".repeat(24),
+        "x+".repeat(100) + "x",
+        "x".repeat(513),
+    ] {
+        assert!(preview_wave(&json!({"function":{"expr":expr}})).is_err());
+    }
+    let v = preview_wave(&json!({"function":{"expr":"-x^2+0.25*spow(x,3)"},"samples":3})).unwrap();
+    assert_eq!(v["peak_divisors"][0], 1.25);
+    assert_eq!(v["transfer"][0][1], -1.);
+    assert!((v["transfer"][2][1].as_f64().unwrap() + 0.6).abs() < 1e-14);
+    assert!(Settings::parse(&json!({"type":"multiband_saturator","bands":[{"function":{"expr":"x"},"xy":[[-1,-1],[1,1]]},{}]}),48000,4).is_err());
+}
+
+#[test]
+fn envelope_gain_and_pan_follow_the_compensated_clock() {
+    let job = json!({"type":"envelope","automation":{"volume_db":[{"frame":0,"value":-24},{"frame":4800,"value":0}],"pan":[{"frame":0,"value":-1},{"frame":4800,"value":1}]}});
+    for os in [4, 8] {
+        let mut x = vec![[1., 1.]; 5600];
+        run(job.clone(), &mut x, os);
+        for i in [600, 1200, 2400, 3600, 4200] {
+            let p = i as f64 / 4800.;
+            let expected = gain(-24. + 24. * p);
+            assert!((x[i][0] - expected * (2. - 2. * p).min(1.)).abs() < 0.0004);
+            assert!((x[i][1] - expected * (2. * p).min(1.)).abs() < 0.0004);
+        }
+    }
+}
+
+#[test]
+fn parameter_catalog_accepts_a_lane_on_every_exposed_effect_control() {
+    let mut checked = 0;
+    for kind in TYPES {
+        let specs = params(kind);
+        for spec in &specs {
+            let mut fx = json!({"type":kind});
+            if let Some(bands) = specs.iter().find(|p| p.name == "bands") {
+                fx["bands"] = json!(bands.max);
+            }
+            if kind == "bass_drop_shaper"
+                && matches!(spec.name.as_str(), "frequency_hz" | "q" | "stages")
+            {
+                fx["mode"] = json!("cascade");
+            }
+            if kind == "multiband_saturator" && spec.name.ends_with("curve_mix") {
+                let band = spec.name.split('.').next().unwrap();
+                fx[format!("{band}.xy")] = json!([[-1, -1], [0, 0], [1, 1]]);
+            }
+            fx["automation"][&spec.name] = json!([{"frame":0,"value":spec.default}]);
+            let p = Settings::parse(&fx, 48000, 4)
+                .unwrap_or_else(|e| panic!("{kind}.{}: {e}", spec.name));
+            assert_eq!(p.automation.len(), 1);
+            assert_eq!(p.specs[p.automation[0].0].id, spec.id);
+            checked += 1;
+        }
+    }
+    println!("Validated {checked} catalog parameter lanes");
+}
+
+#[test]
+fn sample_gain_envelope_is_frame_exact_inside_a_selection() {
+    let mut a = vec![[0.25, -0.25]; 100];
+    edit::apply(&mut a,48000,8,&json!({"type":"sample_edit","mode":"gain","channel":0,
+        "start_frame":20,"end_frame":80,"automation":{"gain_db":[{"frame":20,"value":0},{"frame":60,"value":-12}]}}),&||Ok(())).unwrap();
+    assert_eq!(a[19], [0.25, -0.25]);
+    assert_eq!(a[40], [0.25 * gain(-6.), -0.25]);
+    assert_eq!(a[79], [0.25 * gain(-12.), -0.25]);
+    assert_eq!(a[80], [0.25, -0.25]);
+}
+
+#[test]
+fn minimum_phase_parallel_mix_preserves_crossover_level() {
+    let dry = tone(1200., 4800);
+    for kind in [
+        "multiband_compressor",
+        "multiband_saturator",
+        "multiband_expander",
+        "multiband_transient_shaper",
+        "ott",
+    ] {
+        let mut v = json!({"type":kind,"phase":"minimum","mix":0.5,"crossovers_hz":[1200],
+         "bands":[{"bypass":true},{"bypass":true}]});
+        if kind == "ott" {
+            v["crossovers_hz"] = json!([1200, 11000]);
+            v["bands"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"bypass":true}));
+        }
+        let mut x = dry.clone();
+        run(v.clone(), &mut x, 4);
+        let energy = |a: &[Frame]| a[1200..3600].iter().map(|s| s[0] * s[0]).sum::<f64>();
+        let relative = 10. * (energy(&x) / energy(&dry)).log10();
+        println!("{kind} crossover gain {relative:.6} dB");
+        assert!(
+            relative.abs() < 0.005,
+            "{kind} half mix gain {relative:.4} dB"
+        );
+        for (name, value) in [("mix", json!(0)), ("bypass", json!(true))] {
+            let mut fx = v.clone();
+            fx[name] = value;
+            let mut original = dry.clone();
+            run(fx, &mut original, 4);
+            assert_eq!(original, dry);
+        }
+    }
+}
+
+#[test]
+fn filter_response_and_channels_follow_the_requested_topology() {
+    for os in [4, 8] {
+        for mode in [
+            "lowpass",
+            "highpass",
+            "bandpass",
+            "notch",
+            "allpass",
+            "bell",
+            "low_shelf",
+            "high_shelf",
+            "tilt",
+            "bandstop",
+        ] {
+            let mut x = tone(1500., 4800);
+            let reference = x.clone();
+            run(
+                json!({"type":"filter","mode":mode,"frequency_hz":1500,"gain_db":6.,"channel":"left"}),
+                &mut x,
+                os,
+            );
+            let db = |c: usize| {
+                let power = |s: &[Frame]| s[1200..3600].iter().map(|f| f[c].powi(2)).sum::<f64>();
+                10. * (power(&x) / power(&reference)).log10()
+            };
+            let target = match mode {
+                "lowpass" | "highpass" => -3.0103,
+                "low_shelf" | "high_shelf" => 3.,
+                "bell" => 6.,
+                "notch" | "bandstop" => {
+                    assert!(db(0) < -90.);
+                    continue;
+                }
+                _ => 0.,
+            };
+            assert!((db(0) - target).abs() < 0.02, "{mode} {} dB", db(0));
+            assert!(db(1).abs() < 0.002, "untouched channel");
+        }
+        let mut a = tone(1500., 4800);
+        let input = a.clone();
+        run(
+            json!({"type":"eq","bands":[{"frequency_hz":1500,"gain_db":6,"channel":"mid"},{"frequency_hz":1500,"gain_db":-18,"channel":"side"}]}),
+            &mut a,
+            os,
+        );
+        assert!((a[2408][0] / input[2408][0] - gain(6.)).abs() < 0.002);
+    }
+}
+
+#[test]
+fn steady_state_compression_expansion_and_ott_follow_db_laws() {
+    // DC plates let us measure the settled gain computer without peak ripples.
+    let mut cases = vec![
+        (
+            json!({"type":"compressor","threshold_db":-24,"ratio":4,"knee_db":0,"attack_ms":1}),
+            -12.,
+            -9.,
+        ),
+        (
+            json!({"type":"expander","threshold_db":-24,"ratio":2,"knee_db":0,"release_ms":1}),
+            -36.,
+            -12.,
+        ),
+        (
+            json!({"type":"expander","mode":"upward","threshold_db":-24,"ratio":1.5,"knee_db":0,"attack_ms":1}),
+            -12.,
+            6.,
+        ),
+        (
+            json!({"type":"expander","mode":"gate","threshold_db":-24,"range_db":45,"release_ms":1}),
+            -36.,
+            -45.,
+        ),
+    ];
+    for kind in ["multiband_compressor", "multiband_expander", "ott"] {
+        let band = json!({"threshold_db":-24,"ratio":2,"attack_ms":1,"release_ms":1,"knee_db":0});
+        let v = json!({"type":kind,"bands":[band,band,band]});
+        if kind == "multiband_expander" {
+            cases.push((v, -36., -12.))
+        } else {
+            cases.push((v, -12., if kind == "ott" { -3. } else { -6. }))
+        }
+    }
+    cases.push((json!({"type":"ott","depth":1,"bands":[{"lower_db":-24,"up_ratio":2,"attack_ms":1,"release_ms":1,"knee_db":0},{},{}]}),-36.,6.));
+    for (v, db, expected) in cases {
+        let mut a = vec![[gain(db); 2]; 14400];
+        run(v.clone(), &mut a, 4);
+        let actual = 20. * a[9600][0].abs().log10() - db;
+        assert!(
+            (actual - expected).abs() < 0.03,
+            "{v} target {expected} actual {actual}"
+        );
+    }
+}
+
+#[test]
+fn constant_speed_automation_matches_static_rate_in_length_and_audio() {
+    let a = tone(200., 800);
+    for rate in [0.8, 1., 1.25] {
+        let points = [
+            Point {
+                frame: 0,
+                value: rate,
+                shape: Shape::Linear,
+            },
+            Point {
+                frame: 750,
+                value: rate,
+                shape: Shape::Linear,
+            },
+        ];
+        let direct = convert(&a, (48000, 48000), rate, &[], 4, 2000, &|| Ok(())).unwrap();
+        let automated = convert(&a, (48000, 48000), 1., &points, 4, 2000, &|| Ok(())).unwrap();
+        assert_eq!(direct.len(), automated.len(), "{rate}");
+        let peak = direct
+            .iter()
+            .zip(&automated)
+            .map(|(x, y)| (x[0] - y[0]).abs())
+            .fold(0., f64::max);
+        assert!(peak < 1e-12, "{rate}: {peak}");
+    }
+}
+
+#[test]
+fn feathered_short_spectral_region_still_has_an_interior_window() {
+    let original = tone(1500., 4800);
+    let mut x = original.clone();
+    let op = json!({"type":"spectral_edit","mode":"erase","fft_size":1024,"start_frame":2200,"end_frame":2264,
+        "channel":0,"low_hz":1300,"high_hz":1700,"feather_frames":6});
+    edit::apply(&mut x, 48000, 4, &op, &|| Ok(())).unwrap();
+    assert!(x.iter().zip(&original).all(|(x, y)| x[1] == y[1]));
+    assert!(x[2232][0].abs() < 0.8 * original[2232][0].abs());
+}
