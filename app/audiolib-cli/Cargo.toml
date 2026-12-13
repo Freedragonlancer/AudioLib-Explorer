@@ -10,6 +10,8 @@ name = "AudioLibCli"
 path = "src/main.rs"
 
 [dependencies]
+audiolib-render = { path = "../../crates/audiolib-render" }
+audiolib-dsp = { path = "../../crates/audiolib-dsp" }
 audiolib-ai = { path = "../../crates/audiolib-ai" }
 chrono.workspace = true
 serde.workspace = true

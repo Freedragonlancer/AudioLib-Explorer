@@ -53,6 +53,7 @@ AudioLibCli agent search --query "ice crack" --query "ice break" --limit 5
 | Windows x64 桌面客户端 | `AudioLibExplorer-<tag>-win-x64-portable.zip` | 程序内提示 |
 | macOS arm64 桌面客户端 | `AudioLibExplorer-<tag>-macos-arm64.zip` | 手动 |
 | Agent Skill | `AudioLibExplorer-<tag>-cli-skill.zip` | [与客户端版本匹配](doc/Rust_Agent_API.md#从-release-安装-skill) |
+| Windows x64 CLAP 插件 | `AudioLibDSP-<tag>-win-x64-clap.zip` | [手动安装并重新扫描](doc/dsp/CLAP.md) |
 | macOS arm64 服务端 | `AudioLibServer-<tag>-macos-arm64.tar.gz` | 服务端管理页 |
 | Windows x64 服务端 | `AudioLibServer-<tag>-win-x64.zip` | 服务端管理页，程序目录须可写 |
 | Linux x64 服务端 | `AudioLibServer-<tag>-linux-x64.tar.gz` | 服务端管理页 |
@@ -161,6 +162,16 @@ audiolib-migrate start --db /path/to/library.db
 在**设置 → AI 智能搜索**中可选择离线词表，无需账号、网络或 API Key。CLI 也能按描述检索，`AudioLibCli agent ai-search "冰面裂开" --layers` 默认离线运行，只有显式指定 `--engine configured` 才使用已配置的模型。
 
 云端关键词搜索可选，供应商可能收费。请求包含描述、提示词和有限的参考摘录。应用不会自动附带音频、文件路径或资料库 Metadata。服务端转发默认关闭。详见[模型配置与隐私说明](doc/Rust_AI_Search.md)。
+
+## Agent DSP 与 REAPER
+
+执行 `AudioLibCli agent dsp list` 查看可用工具及 CLAP 支持，再用 `AudioLibCli agent dsp describe --tool compressor` 查询参数。通过 CLI 可以对授权的库内原件或本地 WAV/BWF 做 4× 或 8× 渲染、精确采样点和频谱编辑、变调与变速、分层混音，并导出含 Track、Item、Take 的 REAPER 工程。
+
+使用[多段瞬态塑形](doc/dsp/README.md#多段瞬态塑形与-bass-drop)分别调节鼓头与尾音。[Bass Drop Shaper 指南](doc/dsp/Bass_Drop.md)介绍多次全通、线性群延迟、音效分层和可复现的参数设置。
+
+[预混示例](doc/dsp/README.md#预混响度与低频) 演示多段压缩的分段软削波、独立 Soft Clipper 和带低频保护的真峰值 Maximizer。
+
+参阅 [工具状态与调用 README](doc/dsp/README.md)、[Agent Skill](.agents/skills/audiolib-explorer/SKILL.md)、[Audio Process 子技能](.agents/skills/audiolib-explorer/audio-process/SKILL.md)、[DSP 调用参考](.agents/skills/audiolib-explorer/references/dsp.md) 和 [Windows x64 CLAP 说明](doc/dsp/CLAP.md)。使用前先检查当前 CLI 的 `agent capabilities`，已有发行版可能缺少这些工具。
 
 ## 文档
 

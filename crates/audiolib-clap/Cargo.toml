@@ -1,0 +1,18 @@
+[package]
+name = "audiolib-clap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "audiolib_dsp_clap"
+crate-type = ["cdylib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+audiolib-dsp = { path = "../audiolib-dsp" }
+clack-plugin = "=0.2.0"
+clack-extensions = { version = "=0.2.0", features = ["clack-plugin", "audio-ports", "params", "state", "latency", "tail"] }

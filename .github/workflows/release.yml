@@ -1,4 +1,5 @@
 # Release packages are built, validated and published on local machines:
+#   - Windows x64 CLAP      (AudioLibDSP-<tag>-win-x64-clap.zip; >= 1.4.0)
 #   - CLI Agent Skill       (AudioLibExplorer-<tag>-cli-skill.zip; >= 1.2.0)
 #   - Windows x64 ASIO client (AudioLibExplorer-<tag>-win-x64-portable.zip)
 #   - macOS arm64 client     (AudioLibExplorer-<tag>-macos-arm64.zip; >= 0.8.3)
@@ -14,7 +15,7 @@
 # only), builds nothing, and never creates, edits or uploads a release or asset
 # (permissions: contents: read). Run it manually after the local upload to check
 # that the release carries the exact expected assets with valid checksums:
-# sixteen from 1.2.0, fourteen from 0.8.5 through 1.1.x, twelve for 0.8.4,
+# eighteen from 1.4.0, sixteen for 1.2.x and 1.3.x, fourteen from 0.8.5 through 1.1.x, twelve for 0.8.4,
 # six for 0.8.3, four through 0.8.2.
 # See doc/Rust_Versioning.md.
 name: Release verify

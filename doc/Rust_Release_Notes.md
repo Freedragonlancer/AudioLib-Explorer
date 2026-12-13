@@ -1,3 +1,12 @@
+# 1.4.0 Agent DSP 离线处理与 Windows CLAP 插件
+
+程序 1.4.0 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
+
+- **音频编辑。** 用 `AudioLibCli agent dsp list` 查看可用工具。支持对授权音频进行采样点和频谱编辑、保时变调、变速及 4× 或 8× 过采样渲染。输出写入新文件，保留原件。
+- **分层与预混。** 多段瞬态塑形可以分别调整起音和尾音。Bass Drop Shaper 通过频率相关的延迟塑造低频下落。支持分轨、混音和可编辑的 REAPER 工程导出，轨道滑音按项目采样帧计算。
+- **独立插件。** Windows x64 用户可下载 `AudioLibDSP-v1.4.0-win-x64-clap.zip`，一个 CLAP 文件提供 14 个效果器。解压后将插件放入宿主的 CLAP 搜索目录并重新扫描。详见[插件安装和参数](dsp/CLAP.md)。
+- **Agent 技能。** 同版 Skill 包加入 Audio Process 指南和 [DSP 参考](dsp/README.md)。默认通过 CLI 离线处理，无需启动 REAPER。
+
 # 1.3.0 原生 ReaPeaks 彩色波形与服务端自动迁移
 
 程序 1.3.0 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9

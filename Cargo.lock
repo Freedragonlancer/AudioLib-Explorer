@@ -452,6 +452,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1254ebf6529f3763c491acfb5ab6e960809e3c75a38584cc664f8c5667fb7107"
 
 [[package]]
+name = "audio-stretch"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b9fab2b161fa3a85779c713d61c137f24e9af9d30e61e72dc110601ae423248"
+dependencies = [
+ "num-complex",
+ "num-traits",
+ "rustfft",
+]
+
+[[package]]
 name = "audioadapter"
 version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -480,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-ai"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "audiolib-core",
  "audiolib-windows",
@@ -494,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-audio"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "audioadapter-buffers",
  "audiolib-core",
@@ -515,16 +526,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "audiolib-clap"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "audiolib-dsp",
+ "clack-extensions",
+ "clack-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "audiolib-cli"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "audiolib-ai",
  "audiolib-audio",
  "audiolib-core",
  "audiolib-db",
+ "audiolib-dsp",
  "audiolib-ipc",
  "audiolib-remote",
+ "audiolib-render",
  "chrono",
  "clap",
  "ctrlc",
@@ -538,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-core"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "schemars",
  "semver",
@@ -552,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-db"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "audiolib-audio",
  "audiolib-core",
@@ -581,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-desktop"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "audiolib-ai",
@@ -609,8 +634,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "audiolib-dsp"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "audio-stretch",
+ "rustfft",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "audiolib-ipc"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "audiolib-core",
  "libc",
@@ -622,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-remote"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "audiolib-ai",
  "audiolib-audio",
@@ -645,8 +681,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "audiolib-render"
+version = "1.4.0"
+dependencies = [
+ "anyhow",
+ "audiolib-audio",
+ "audiolib-core",
+ "audiolib-dsp",
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "audiolib-server"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "audiolib-ai",
@@ -684,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-update"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -701,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-windows"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "audiolib-core",
  "audiolib-db",
@@ -1187,6 +1239,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "clack-common"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ca905d78f46117492bce49e64a765f8b3f5c71794486a1369242721860e2640"
+dependencies = [
+ "bitflags 2.13.2",
+ "clap-sys",
+]
+
+[[package]]
+name = "clack-extensions"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "733d43b7ebd76a65931e8de2aa077200add4902514f4bda941c99326c14937dd"
+dependencies = [
+ "bitflags 2.13.2",
+ "clack-common",
+ "clack-plugin",
+ "clap-sys",
+]
+
+[[package]]
+name = "clack-plugin"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d36954ed91d485b42f8329b12618e6ec398cc806a8e1f5ae8a50ccaba1d9b94f"
+dependencies = [
+ "clack-common",
+ "clap-sys",
+]
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1206,6 +1290,12 @@ dependencies = [
  "clap_builder",
  "clap_derive",
 ]
+
+[[package]]
+name = "clap-sys"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a76abbdb2907f6fd97fb6bc0b7be96b77d328f2dd9669d1075cc03369ed22154"
 
 [[package]]
 name = "clap_builder"

@@ -34,6 +34,7 @@ if ($includesLinuxDocker) {
 if ($includesWindowsServer) { $packages += "AudioLibServer-$Tag-win-x64.zip" }
 # CLI Skill distribution starts at 1.2.0, including its beta/rc tags.
 if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 2)) { $packages += "AudioLibExplorer-$Tag-cli-skill.zip" }
+if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 4)) { $packages += "AudioLibDSP-$Tag-win-x64-clap.zip" }
 $expectedAssets = @($packages | ForEach-Object { $_; "$_.sha256" })
 if ($PSCmdlet.ParameterSetName -eq 'List') {
     # Offline public contract: every archive and sidecar, one basename per line.

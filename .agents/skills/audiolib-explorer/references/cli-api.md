@@ -8,3 +8,5 @@
 - `info --ref <asset_ref>` 获取完整 Metadata。不要用服务器记录里的 file_path 当作本机路径。STALE_ASSET、SOURCE_CHANGED 或 STALE_SELECTION 需要重新查找或重新读取选区。
 - 仅按明确请求执行 `edit --input -`，例如 `{"refs":["<asset_ref>"],"favorite":true,"tags":"review","tag_mode":"append"}`。标签默认为追加，可显式 remove 或 replace。notes 与 color 会替换现值，先确认覆盖意图。
 - 仅按明确请求执行本地 `scan --path <dir>` 或服务器 `sync`，默认增量。不要擅自执行全量扫描、数据库维护、移除、迁移或应用设置修改。
+
+见 [DSP 工具与 REAPER 工程](dsp.md) 了解 agent dsp 的能力发现、渲染和交付。

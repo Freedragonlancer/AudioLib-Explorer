@@ -50,6 +50,7 @@ pub use engine::{
 pub type AudioOutputConfig = PlaybackConfig;
 pub use aiff_metadata::AIFF_METADATA_VERSION;
 pub use mp3_metadata::MP3_METADATA_VERSION;
+pub use slice::{PcmReader64, render_header};
 pub use vorbis_metadata::{VORBIS_METADATA_VERSION, is_supported_audio_extension};
 pub use wav::{probe, probe_file_with_artwork, probe_with_artwork};
 pub use wav_metadata::{Artwork, WAV_METADATA_VERSION};
