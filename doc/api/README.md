@@ -1671,9 +1671,9 @@ AudioLib 拒绝状态：401 为服务器令牌无效；403 `AI_DISABLED`／`AI_U
 
 - [v6 逐列审计](Schema_V6_Column_Audit.md)：57 项列用途与保留建议，不授权额外删除。
 
-## 设计主题（Design themes）
+## 收藏标签（Favorite labels）
 
-主题属于音效库，遵循 Metadata 读写权限。`GET /api/v1/design-themes` 返回主题数组，每项有 id、name、count 和 contains（未指定音效时为 false）。桌面和 CLI 从经验证的快照读取成员，SearchFilters.design_theme_id 在计数与分页前生效。
+收藏标签属于音效库，遵循 Metadata 读写权限。`GET /api/v1/design-themes` 返回收藏标签数组，每项有 id、name、count 和 contains（未指定音效时为 false）。桌面和 CLI 从经验证的快照读取成员，SearchFilters.design_theme_id 在计数与分页前生效。
 
 `POST /api/v1/design-themes` 须携带库 ID 和与当前库格式匹配的客户端兼容头。请求含客户端快照 revision 和 change，例如
 
@@ -1681,6 +1681,6 @@ AudioLib 拒绝状态：401 为服务器令牌无效；403 `AI_DISABLED`／`AI_U
 {"revision":42,"change":{"action":"add","target":{"id":"321bb890-07ce-4031-8af6-43a5381a656f","create_name":"雨夜"},"ids":[12,17]}}
 ```
 
-- create / rename 使用 id、name，delete 使用 id，remove 使用 id、ids，add 使用 target、ids。target 含 id，可选 create_name 表示同时创建新主题。单次显式选择至多 10000 条。
+- create / rename 使用 id、name，delete 使用 id，remove 使用 id、ids，add 使用 target、ids。target 含 id，可选 create_name 表示同时创建新收藏标签。单次显式选择至多 10000 条。
 - add_search 使用 target、request 和 expected。客户端以相同查询计算完整匹配的 total、existing 和 fingerprint。服务端在事务内复核稳定 ID 与成员状态，任何变化都拒绝。桌面在总数超过 200 时要求用户确认。
-- 成功返回 report（id、changed、skipped）、revision_before 与 revision。提交前，桌面和 CLI 会核对当前快照文件与选择音效时使用的文件。若同步已替换快照，需刷新并重新选择。客户端只在同一快照和匹配的版本上重放已确认的操作，结果不符时回滚并请求同步。冲突后重新同步，超时先核对结果。旧服务器需要升级并重新同步才能共享主题。
+- 成功返回 report（id、changed、skipped）、revision_before 与 revision。提交前，桌面和 CLI 会核对当前快照文件与选择音效时使用的文件。若同步已替换快照，需刷新并重新选择。客户端只在同一快照和匹配的版本上重放已确认的操作，结果不符时回滚并请求同步。冲突后重新同步，超时先核对结果。旧服务器需要升级并重新同步才能共享收藏标签。命令名 `agent theme`、接口路径和标签 ID 保持不变。

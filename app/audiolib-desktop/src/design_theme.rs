@@ -35,9 +35,9 @@ pub(super) fn publish_title(ui: &AppWindow) {
         .map(|item| item.name)
         .unwrap_or_else(|| {
             if ui.get_chinese() {
-                "设计主题"
+                "收藏标签"
             } else {
-                "Design theme"
+                "Favorite label"
             }
             .into()
         });
@@ -145,8 +145,8 @@ impl Controller {
                 .map(|_| cfg.data_root().to_string_lossy().to_string());
             ui.invoke_copy_text(command(&exe, &source, &id, root.as_deref()).into());
             ui.set_status(c.localized(
-                "已复制读取设计主题的 CLI 命令",
-                "Copied CLI command for this theme",
+                "已复制读取收藏标签的 CLI 命令",
+                "Copied CLI command for this label",
             ));
         });
         let c = self.clone();
@@ -216,11 +216,14 @@ impl Controller {
     pub(super) fn refresh_design_themes(self: &Arc<Self>, ui: &AppWindow, audio: Option<i64>) {
         let generation = self.themes.load.fetch_add(1, Ordering::AcqRel) + 1;
         let provider = self.provider();
+        // The picker only needs label memberships. Counting every starred file
+        // is a sidebar refresh and can be expensive on a large snapshot.
+        let refresh_total = audio.is_none() && ui.get_theme_stage() != 1;
         ui.set_themes_loading(true);
         let c = self.clone();
         std::thread::spawn(move || {
             let rows = provider.design_themes(audio);
-            let total = if audio.is_none() {
+            let total = if refresh_total {
                 provider
                     .search(&SearchRequest {
                         limit: 1,
@@ -249,6 +252,8 @@ impl Controller {
                 match rows {
                     Ok(rows) => {
                         ui.set_themes_supported(true);
+                        ui.set_legacy_favorites(false);
+                        ui.set_theme_load_error("".into());
                         let items = rows
                             .into_iter()
                             .map(|row| {
@@ -275,11 +280,23 @@ impl Controller {
                     Err(err) => {
                         ui.set_design_themes(ModelRc::default());
                         ui.set_themes_supported(false);
-                        if ui.get_theme_stage() == 1 {
-                            ui.set_theme_stage(0)
-                        }
+                        let legacy = matches!(&err, audiolib_core::Error::Validation(text)
+                            if text == "Design themes require an upgraded library or server");
+                        ui.set_legacy_favorites(legacy);
+                        let hint = if legacy {
+                            c.localized(
+                                "当前音效库仅支持星标。请升级服务器并同步音效库后重试。",
+                                "This library only supports stars. Update the server and sync the library, then retry.",
+                            )
+                        } else {
+                            c.localized(
+                                "收藏标签读取失败，请重试。",
+                                "Could not load favorite labels. Please retry.",
+                            )
+                        };
+                        ui.set_theme_load_error(hint.clone());
                         if ui.get_library_sidebar_page() == 1 || audio.is_some() {
-                            ui.set_status(err.to_string().into())
+                            ui.set_status(hint)
                         }
                     }
                 }
@@ -358,8 +375,8 @@ impl Controller {
                         &format!("Add {added} new sounds to “{name}”"),
                     ));
                     ui.set_theme_preview_detail(c.localized(
-                        &format!("匹配音效 {total} 条  ·  已在主题中 {old} 条"),
-                        &format!("{total} matches  ·  {old} already in this theme"),
+                        &format!("匹配音效 {total} 条  ·  已在标签中 {old} 条"),
+                        &format!("{total} matches  ·  {old} already in this label"),
                     ));
                     *c.themes.pending.lock().unwrap() = Some(pending);
                     ui.set_theme_stage(6);
@@ -402,12 +419,12 @@ impl Controller {
                     report.changed, report.skipped
                 ),
             ),
-            ThemeChange::Remove { .. } => self.localized("已从主题移出", "Removed from theme"),
+            ThemeChange::Remove { .. } => self.localized("已从收藏标签移出", "Removed from label"),
             ThemeChange::Delete { .. } => self.localized(
-                "已删除主题，原有收藏已保留",
-                "Theme deleted, favorites preserved",
+                "已删除收藏标签，原有收藏已保留",
+                "Label deleted, favorites preserved",
             ),
-            _ => self.localized("已保存设计主题", "Design theme saved"),
+            _ => self.localized("已保存收藏标签", "Favorite label saved"),
         })
     }
 }

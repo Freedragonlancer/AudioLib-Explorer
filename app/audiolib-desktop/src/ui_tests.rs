@@ -1117,9 +1117,9 @@ fn result_favorite_cell_never_selects_or_auditions_the_row() {
             ui.show().unwrap();
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
             let label = if chinese {
-                "设计主题：Favorite target.wav"
+                "收藏标签：Favorite target.wav"
             } else {
-                "Design theme: Favorite target.wav"
+                "Favorite label: Favorite target.wav"
             };
             click_label(&ui, label);
             assert_eq!(&*favorites.borrow(), &["42"]);
@@ -2433,7 +2433,7 @@ fn menu_bar_record_actions_use_displayed_id_and_current_folder_path() {
     let theme_id = Rc::new(RefCell::new(String::new()));
     let target = theme_id.clone();
     ui.on_theme_load(move |id| *target.borrow_mut() = id.to_string());
-    click_menu_item(&ui, "Edit", "Add to design theme…");
+    click_menu_item(&ui, "Edit", "Add to favorite label…");
     assert_eq!(*theme_id.borrow(), "42");
     ui.set_theme_stage(0);
     for (label, action) in [
@@ -3447,7 +3447,7 @@ fn context_menu_keeps_target_after_result_refresh_and_escape_preserves_filters()
         name: "Replacement.wav".into(),
         ..Default::default()
     }])));
-    let favorite = ElementHandle::find_by_accessible_label(&ui, "Add to design theme…")
+    let favorite = ElementHandle::find_by_accessible_label(&ui, "Add to favorite label…")
         .next()
         .expect("favorite menu entry");
     // Popup element coordinates are relative to the popup, not the owner window.
@@ -4261,7 +4261,7 @@ fn full_width_rows_forward_ctrl_shift_selection_without_accidental_audition() {
         button: slint::platform::PointerEventButton::Right,
     });
     assert!(
-        ElementHandle::find_by_accessible_label(&ui, "Add to design theme…")
+        ElementHandle::find_by_accessible_label(&ui, "Add to favorite label…")
             .next()
             .is_some()
     );
@@ -4625,7 +4625,7 @@ fn server_mode_edits_annotations_but_keeps_structural_writes_disabled() {
             .unwrap_or_else(|| panic!("missing {label}"))
             .accessible_enabled()
     };
-    let inspector = ["Add to design theme", "Tags, comma separated"];
+    let inspector = ["Add to favorite label", "Tags, comma separated"];
     // Annotations are saved to the server, so the inspector stays editable.
     for label in inspector {
         assert_eq!(enabled(label), Some(true), "{label}");
@@ -4651,7 +4651,7 @@ fn server_mode_edits_annotations_but_keeps_structural_writes_disabled() {
                 .is_some()
         );
     }
-    click_label(&ui, "Add to design theme");
+    click_label(&ui, "Add to favorite label");
     assert_eq!(ui.get_theme_stage(), 1);
     assert!(!ui.get_metadata_dirty());
     ui.set_theme_stage(0);
@@ -4692,13 +4692,13 @@ fn server_mode_edits_annotations_but_keeps_structural_writes_disabled() {
     assert!(
         ElementHandle::find_by_accessible_label(
             &ui,
-            "Add to design theme… (read-only in server mode)"
+            "Add to favorite label… (read-only in server mode)"
         )
         .next()
         .is_none()
     );
     for label in [
-        "Add to design theme…",
+        "Add to favorite label…",
         "Repair file reference… (read-only in server mode)",
         "Remove from library… (read-only in server mode)",
     ] {

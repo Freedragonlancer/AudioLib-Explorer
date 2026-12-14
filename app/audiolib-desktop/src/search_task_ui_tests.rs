@@ -3046,7 +3046,7 @@ fn favorites_categories_keep_audio_filtering_and_saved_search_opening_distinct()
     assert!(opened.borrow().is_empty());
     click(&ui, "Open saved search: Forest");
     assert_eq!(&*opened.borrow(), &["saved-9"]);
-    click(&ui, "Design themes");
+    click(&ui, "Favorite labels");
     assert_eq!(ui.get_favorites_category(), 0);
     assert_eq!(*searches.borrow(), 2);
     ui.hide().unwrap();
