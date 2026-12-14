@@ -117,7 +117,7 @@ export component SearchTaskTab inherits Rectangle {
             horizontal-alignment: left; vertical-alignment: center; overflow: elide;
         }
         directory-separator := Text {
-            visible: directory-label.visible && (root.keywords != "" || root.index-name != "");
+            visible: directory-label.visible && root.keywords != "";
             x: root.keywords != "" ? keyword-label.width + 6px * Theme.ui-scale : 0px;
             width: self.preferred-width; height: parent.height;
             text: ">"; color: Theme.text(1, 1, Theme.dim); font-size: Theme.font(11);
@@ -126,8 +126,7 @@ export component SearchTaskTab inherits Rectangle {
         directory-label := Text {
             visible: root.index-name != "" || root.keywords == "" || parent.text-space >= keyword-label.preferred-width + self.preferred-width;
             width: max(0px, parent.width - self.x);
-            x: root.keywords != "" ? keyword-label.width + parent.gap
-                : (root.index-name != "" ? directory-separator.preferred-width + 6px * Theme.ui-scale : 0px);
+            x: root.keywords != "" ? keyword-label.width + parent.gap : 0px;
             height: parent.height;
             text: root.index-name != "" ? root.index-name : (root.keywords != "" ? (root.chinese ? "全部声音" : "All sounds") : (root.chinese ? "筛选" : "Filters"));
             color: root.library-index ? Theme.text(1, 0, Theme.coral)

@@ -766,6 +766,18 @@ impl RemoteClient {
         )
     }
 
+    /// `POST /design-themes` against the client's selected snapshot revision.
+    pub fn change_theme(
+        &self,
+        request: &audiolib_core::design_theme::ThemeWrite,
+    ) -> Result<audiolib_core::design_theme::ThemeReply> {
+        request
+            .change
+            .validate()
+            .map_err(|e| RemoteError::Validation(e.to_string()))?;
+        self.write("POST", "/design-themes", Some(&serde_json::json!(request)))
+    }
+
     /// `POST /audio/metadata/batch` (one server transaction; any unknown id → `404`).
     pub fn batch_metadata(
         &self,

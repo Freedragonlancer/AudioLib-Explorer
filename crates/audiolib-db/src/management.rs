@@ -819,6 +819,7 @@ impl SqliteProvider {
                 crate::albums::high_water(&writer)?
             };
             crate::albums::retain_high_water(&target, album_high_water)?;
+            crate::design_theme::ensure(&target)?;
             let page_size = self
                 .writer_unlocked()?
                 .pragma_query_value(None, "page_size", |row| row.get(0))

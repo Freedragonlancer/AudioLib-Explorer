@@ -943,6 +943,7 @@ impl crate::SqliteProvider {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY;").map_err(db_error)?;
         let tokenizer = crate::load_tokenizer();
         crate::schema::register_tokenizer(&conn, tokenizer.clone())?;
+        crate::design_theme::ensure(&conn)?;
         Ok(Self {
             album_namespace: RwLock::new(crate::albums::namespace(&conn)?),
             legacy_album_scope: RwLock::new(crate::albums::legacy_scope(&conn)?),

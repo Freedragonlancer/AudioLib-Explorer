@@ -5233,3 +5233,27 @@ async fn search_scope_path_uses_directory_segments_and_keeps_main_order() {
     let page: serde_json::Value = json(response).await;
     assert_eq!(page["results"].as_array().unwrap().len(), 0, "{page}");
 }
+
+#[tokio::test]
+async fn design_theme_shared_membership_revision_and_stale_writer() {
+    use audiolib_core::DataProvider;
+    let f = fixture_with("auth = true\n");
+    let start = library_revision(&f.state).await;
+    let audio = audio_id(&f, "door.wav");
+    let id = "77aa5389-259b-4187-a904-dac39978e66d";
+    let body=serde_json::json!({"revision":start,"change":{"action":"add","target":{"id":id,"create_name":"Doors"},"ids":[audio]}}).to_string();
+    let path = "/api/v1/design-themes";
+    let denied = send_json(&f.state, Method::POST, path, Some(&body), None).await;
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let response = send_json(&f.state, Method::POST, path, Some(&body), Some(TOKEN)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let reply: serde_json::Value = json(response).await;
+    assert_eq!(reply["revision"], start + 1);
+    assert_eq!(reply["report"]["changed"], 1);
+    let rows: serde_json::Value = json(send(&f.state, path, Some(TOKEN)).await).await;
+    assert_eq!(rows[1]["count"], 1);
+    assert!(f.state.provider().get_audio(audio).unwrap().favorite);
+    let stale = send_json(&f.state, Method::POST, path, Some(&body), Some(TOKEN)).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(library_revision(&f.state).await, start + 1);
+}

@@ -16,6 +16,7 @@ mod audio_range;
 mod audio_source;
 pub mod compatibility;
 pub mod config;
+pub mod design_theme;
 pub mod dsp;
 pub mod library;
 pub mod list_waveform;
@@ -262,6 +263,9 @@ pub struct SearchFilters {
     pub duration_min: Option<f64>,
     pub duration_max: Option<f64>,
     pub favorites_only: bool,
+    /// Restrict all results and facets to one library-owned collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_theme_id: Option<String>,
     pub tagged_only: bool,
     /// Case-insensitive literal substring of library tags; percent/underscore are literal.
     pub tag_contains: Option<String>,
@@ -412,6 +416,9 @@ impl SearchRequest {
 
     /// Validate bounded search input before compiling a parameterized FTS5 query.
     pub fn validate(&self) -> Result<()> {
+        if let Some(id) = &self.filters.design_theme_id {
+            design_theme::validate_id(id)?;
+        }
         if self.filters.album.is_some() && self.filters.album_id.is_some() {
             return Err(Error::Validation(
                 "Album name and identity filters are mutually exclusive".into(),
@@ -689,6 +696,26 @@ pub struct LibraryStats {
 
 /// All business data operations pass through this interface and return owned DTOs.
 pub trait DataProvider: Send + Sync {
+    /// List themes, optionally reporting membership of one sound.
+    fn design_themes(&self, _audio: Option<i64>) -> Result<Vec<design_theme::DesignTheme>> {
+        Err(Error::Validation("Design themes unavailable".into()))
+    }
+    /// Count and bind the complete matching set, ignoring pagination.
+    fn preview_theme(
+        &self,
+        _target: &design_theme::ThemeTarget,
+        _request: &SearchRequest,
+        _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<design_theme::ThemePreview> {
+        Err(Error::Validation("Design themes unavailable".into()))
+    }
+    /// Apply a single library-scoped edit.
+    fn change_theme(
+        &self,
+        _change: &design_theme::ThemeChange,
+    ) -> Result<design_theme::ThemeReport> {
+        Err(Error::Validation("Design themes unavailable".into()))
+    }
     /// Read personal search tasks from client-local storage, including in server mode.
     /// This operation must never write a main library or downloaded snapshot.
     fn load_search_workspace(&self, _target: &SearchWorkspaceTarget) -> Result<SearchWorkspace> {

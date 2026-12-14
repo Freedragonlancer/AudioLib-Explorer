@@ -570,6 +570,86 @@ async fn old_client_is_refused_before_preparation_and_modern_client_syncs_actual
             sync_library(&client, &cache, &mut |_| {}, &AtomicBool::new(false), false).unwrap();
         assert!(!third.downloaded);
         assert_eq!(third.state.revision, changed.revision);
+
+        // Two independent clients sharing the same server. A stale client may
+        // not overwrite the first one's theme before refreshing its snapshot.
+        use audiolib_core::design_theme::{ThemeChange, ThemeTarget};
+        let peer = RemoteCache::new(&data.join("peer"));
+        let sync_peer =
+            || sync_library(&client, &peer, &mut |_| {}, &AtomicBool::new(false), false).unwrap();
+        let original = sync_peer();
+        let previous_reader =
+            SqliteProvider::open_read_only(&peer.database_path(&original.state)).unwrap();
+        let second_writer = RemoteWriter::new(client.clone(), peer.clone(), &remote.library_id);
+        let id = "182df565-2cf8-41ab-9196-df2dbd1277ab".to_owned();
+        let reply = writer
+            .change_theme(
+                &reader,
+                &ThemeChange::Add {
+                    target: ThemeTarget {
+                        id: id.clone(),
+                        create_name: Some("Shared".into()),
+                    },
+                    ids: vec![1],
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            reply.cache,
+            CacheUpdate::Applied {
+                revision: reply.revision
+            }
+        );
+        assert!(reader.get_audio(1).unwrap().favorite);
+        let rename = ThemeChange::Rename {
+            id: id.clone(),
+            name: "Renamed".into(),
+        };
+        assert!(
+            second_writer
+                .change_theme(&previous_reader, &rename)
+                .is_err()
+        );
+        assert_eq!(
+            peer.state(&remote.library_id).unwrap().revision,
+            original.state.revision
+        );
+        let synced = sync_peer();
+        let peer_reader =
+            SqliteProvider::open_read_only(&peer.database_path(&synced.state)).unwrap();
+        assert!(
+            peer_reader
+                .design_themes(Some(1))
+                .unwrap()
+                .iter()
+                .any(|row| row.id == id && row.contains)
+        );
+        // A sync advanced this cache. An open reader of its previous file must
+        // never borrow the new revision for a selection made before the sync.
+        assert_ne!(original.state.database_file, synced.state.database_file);
+        let stale = ThemeChange::Remove {
+            id: id.clone(),
+            ids: vec![1],
+        };
+        assert!(matches!(
+            second_writer.change_theme(&previous_reader, &stale),
+            Err(audiolib_remote::RemoteError::Validation(_))
+        ));
+        assert_eq!(client.library().unwrap().revision, synced.state.revision);
+        let renamed = second_writer.change_theme(&peer_reader, &rename).unwrap();
+        assert_eq!(
+            renamed.cache,
+            CacheUpdate::Applied {
+                revision: renamed.revision
+            }
+        );
+        assert!(
+            peer_reader
+                .design_themes(None)
+                .unwrap()
+                .iter()
+                .any(|row| row.id == id && row.name == "Renamed")
+        );
     })
     .await
     .unwrap();

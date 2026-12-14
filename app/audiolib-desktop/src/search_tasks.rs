@@ -1147,6 +1147,36 @@ impl Controller {
         ui.set_search_history_can_back(unrecorded || history.is_some_and(SearchHistory::can_back));
         ui.set_search_history_can_forward(history.is_some_and(SearchHistory::can_forward));
         let chinese = self.chinese.load(Ordering::Acquire);
+        // The tab renderer displays the search scope for non-empty conditions.
+        // Derive the visible label from the live theme, never from its mutable title.
+        let apply_theme = |display: &mut presentation::TaskPresentation,
+                           filters: &SearchFilters| {
+            let Some(id) = filters.design_theme_id.as_deref() else {
+                return;
+            };
+            let name = ui
+                .get_design_themes()
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| row.name.to_string())
+                .unwrap_or_else(|| {
+                    if chinese {
+                        "设计主题"
+                    } else {
+                        "Design theme"
+                    }
+                    .to_owned()
+                });
+            let label = if chinese {
+                "设计主题"
+            } else {
+                "Design theme"
+            };
+            display.summary.push_str(&format!("\n{label} · {name}"));
+            if display.index_name.is_empty() {
+                display.index_name = name;
+            }
+        };
         let rows = state
             .workspace
             .session
@@ -1160,7 +1190,8 @@ impl Controller {
                         .iter()
                         .find(|saved| &saved.id == id)
                 });
-                let display = presentation::task_presentation(task, chinese);
+                let mut display = presentation::task_presentation(task, chinese);
+                apply_theme(&mut display, &task.definition.filters);
                 crate::SearchTaskRow {
                     id: task.id.as_str().into(),
                     name: display.name.into(),
@@ -1186,7 +1217,8 @@ impl Controller {
                 .favorites
                 .iter()
                 .map(|saved| {
-                    let display = presentation::saved_presentation(saved, chinese);
+                    let mut display = presentation::saved_presentation(saved, chinese);
+                    apply_theme(&mut display, &saved.definition.filters);
                     crate::SavedSearchTaskRow {
                         id: saved.id.as_str().into(),
                         name: display.name.into(),
@@ -1226,6 +1258,10 @@ impl Controller {
     }
 
     pub(super) fn create_search_task(self: &Arc<Self>) {
+        self.create_scoped_task(None)
+    }
+
+    pub(super) fn create_scoped_task(self: &Arc<Self>, theme: Option<(String, String)>) {
         if !self.available() {
             return;
         }
@@ -1243,6 +1279,32 @@ impl Controller {
         self.capture_search_task(&ui);
         let scope = search_scope_from_pref(&self.config.lock().unwrap().search_scope);
         let mut state = self.task_workspace.lock().unwrap();
+        // Reopen the complete list before checking capacity. A narrower query in
+        // another tab must keep its own filters, selection and scroll position.
+        if let Some((id, _)) = &theme {
+            let filters = SearchFilters {
+                favorites_only: id.is_empty(),
+                design_theme_id: (!id.is_empty()).then(|| id.clone()),
+                ..Default::default()
+            };
+            if let Some(existing) = state.workspace.session.tasks.iter_mut().find(|task| {
+                task.definition.filters == filters
+                    && task.definition.query.is_empty()
+                    && task.definition.folder.is_none()
+                    && task_inputs_valid(task)
+            }) {
+                existing.view.sidebar_page = 1;
+                existing.view.favorites_category = 0;
+                let existing_id = existing.id.clone();
+                let active = state.workspace.session.active_task_id.as_ref() == Some(&existing_id);
+                drop(state);
+                ui.set_themes_collapsed(false);
+                if !active {
+                    self.switch_search_task(&existing_id);
+                }
+                return;
+            }
+        }
         if state.workspace.session.tasks.len()
             >= self.max_search_tasks.load(Ordering::Acquire) as usize
         {
@@ -1253,12 +1315,19 @@ impl Controller {
             return;
         }
         let prefs = self.audio_table.lock().unwrap();
-        let task = fresh_task(
+        let mut task = fresh_task(
             prefs.order_by,
             prefs.descending,
             scope,
             self.chinese.load(Ordering::Acquire),
         );
+        if let Some((id, name)) = theme {
+            task.view.sidebar_page = 1;
+            task.definition.filters.favorites_only = id.is_empty();
+            task.definition.filters.design_theme_id = (!id.is_empty()).then_some(id);
+            task.title = name;
+            task.title_is_custom = true;
+        }
         let id = task.id.clone();
         state.workspace.session.tasks.push(task);
         state.workspace.session.active_task_id = Some(id.clone());
@@ -2523,6 +2592,15 @@ fn apply_task_controls(ui: &AppWindow, task: &SearchTask) {
             FileVisibility::All => 2,
         }
     });
+    ui.set_design_theme_id(
+        definition
+            .filters
+            .design_theme_id
+            .clone()
+            .unwrap_or_default()
+            .into(),
+    );
+    super::design_theme::publish_title(ui);
     ui.set_favorites_only(
         raw.get("favorites_only")
             .map_or(definition.filters.favorites_only, |value| value == "true"),
@@ -2535,6 +2613,9 @@ fn apply_task_controls(ui: &AppWindow, task: &SearchTask) {
     ui.set_sort_descending(definition.descending);
     ui.set_library_sidebar_page(view.sidebar_page);
     ui.set_favorites_category(view.favorites_category);
+    if definition.filters.design_theme_id.is_some() {
+        ui.set_themes_collapsed(false);
+    }
     ui.set_filters_visible(view.filters_visible);
     crate::tag_chips::relayout(ui);
     crate::tag_chips::update_color_swatch(ui);

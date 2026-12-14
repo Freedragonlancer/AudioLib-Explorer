@@ -409,6 +409,17 @@ impl RevisionTracker {
         &self,
         write: impl FnOnce() -> Result<T>,
         changed: impl FnOnce(&T) -> bool,
+        foreign_version: impl FnMut() -> Result<i64>,
+    ) -> Result<WriteOutcome<T>> {
+        self.record_own_write_at(None, write, changed, foreign_version)
+    }
+
+    /// Check the client's baseline under the same lock that advances the revision.
+    pub(crate) fn record_own_write_at<T>(
+        &self,
+        expected: Option<u64>,
+        write: impl FnOnce() -> Result<T>,
+        changed: impl FnOnce(&T) -> bool,
         mut foreign_version: impl FnMut() -> Result<i64>,
     ) -> Result<WriteOutcome<T>> {
         let mut inner = self.lock()?;
@@ -422,6 +433,16 @@ impl RevisionTracker {
             data_version(&inner.conn)? != inner.data_version
                 || FileFingerprint::read(&self.database)? != inner.state.fingerprint
         };
+        if let Some(revision) = expected
+            && (revision != inner.state.revision
+                || deferred
+                || inner.holds > 0
+                || inner.uncertain_write)
+        {
+            return Err(audiolib_core::Error::Busy(
+                "Library changed or is scanning. Sync and retry.".into(),
+            ));
+        }
         // Once the operation is attempted, every error is potentially post-commit.
         // Keep that uncertainty across an otherwise unchanged scan's end_hold(false).
         let result = (|| {
