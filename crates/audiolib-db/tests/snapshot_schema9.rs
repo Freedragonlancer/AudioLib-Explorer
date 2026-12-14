@@ -218,3 +218,46 @@ fn owned_validation_is_cancellable_and_does_not_create_missing_files() {
     assert!(validate(&missing).is_err());
     assert!(!missing.exists());
 }
+
+#[test]
+fn design_theme_path_scope_replays_identically_on_native_snapshot() {
+    use audiolib_core::design_theme::{ThemeChange, ThemeTarget};
+    use std::sync::Arc;
+    let (dir, snapshot) = fixture();
+    let server = SqliteProvider::open_server_existing(
+        &dir.path().join("server.db"),
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    let reader = SqliteProvider::open_read_only(&snapshot).unwrap();
+    let target = ThemeTarget {
+        id: "228403d1-bf79-41ac-85dc-1d93eb90e025".to_owned(),
+        create_name: Some("Path selection".to_owned()),
+    };
+    let request = SearchRequest {
+        query: "SFX".into(),
+        scope: SearchScope::Path,
+        limit: 1,
+        offset: 1,
+        ..Default::default()
+    };
+    let expected = reader
+        .preview_theme(&target, &request, Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    assert_eq!(expected.total, 2);
+    let change = ThemeChange::AddSearch {
+        target,
+        request: Box::new(request),
+        expected,
+    };
+    let reply = server.change_theme(&change).unwrap();
+    SqliteProvider::apply_snapshot_theme(&snapshot, &change, &reply).unwrap();
+    let mut request = SearchRequest::default();
+    request.filters.design_theme_id = Some(reply.id);
+    for provider in [&server, &reader] {
+        let rows = provider.search(&request).unwrap().results;
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 3]);
+        assert!(rows.iter().all(|r| r.favorite));
+    }
+}

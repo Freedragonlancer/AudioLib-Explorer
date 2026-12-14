@@ -46,8 +46,14 @@ fn folder_favorite_filter_keeps_the_open_folder() {
 }
 
 #[test]
-fn row_star_requests_the_toggled_favorite_in_both_themes() {
-    i_slint_backend_testing::init_no_event_loop();
+fn row_star_opens_the_design_theme_picker_in_both_layouts() {
+    use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
     for modern in [false, true] {
         let ui = AppWindow::new().unwrap();
         ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
@@ -68,21 +74,123 @@ fn row_star_requests_the_toggled_favorite_in_both_themes() {
         ])));
         let events = Rc::new(std::cell::RefCell::new(Vec::new()));
         let observed = events.clone();
-        ui.on_favorite_set_requested(move |id, favorite| {
-            observed.borrow_mut().push((id.to_string(), favorite));
-        });
+        ui.on_theme_load(move |id| observed.borrow_mut().push(id.to_string()));
         ui.show().unwrap();
-        click_favorite(&ui, "Favorite: door.wav");
-        click_favorite(&ui, "Unfavorite: wind.wav");
-        let events = events.borrow().clone();
-        assert!(
-            events.contains(&("7".to_string(), true)),
-            "modern={modern} events={events:?}"
+        ui.set_library_sidebar_page(1);
+        ui.set_design_theme_id("default".into());
+        ui.set_theme_total("2".into());
+        ui.set_design_themes(ModelRc::new(VecModel::from(vec![
+            crate::DesignThemeRow {
+                id: "default".into(),
+                name: "Default".into(),
+                system: true,
+                member: true,
+                count: "2".into(),
+            },
+            crate::DesignThemeRow {
+                id: "door".into(),
+                name: "Door mechanisms".into(),
+                count: "1".into(),
+                ..Default::default()
+            },
+        ])));
+        ui.window().take_snapshot().unwrap();
+        let defaults = Rc::new(Cell::new(0));
+        let requested = defaults.clone();
+        ui.on_theme_default_requested(move || requested.set(requested.get() + 1));
+        click_favorite(&ui, "Collapse design themes");
+        assert!(ui.get_themes_collapsed());
+        assert!(events.borrow().is_empty());
+        click_favorite(&ui, "Design themes");
+        assert_eq!(defaults.get(), 1);
+        assert!(!ui.get_themes_collapsed());
+        assert_eq!(events.borrow_mut().pop().as_deref(), Some(""));
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let requested = opened.clone();
+        ui.on_theme_open(move |id, _| requested.borrow_mut().push(id.to_string()));
+        let tree = ui.window().take_snapshot().unwrap();
+        if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
+            image::save_buffer(
+                Path::new(&dir).join(format!("theme-tree-{modern}.png")),
+                tree.as_bytes(),
+                tree.width(),
+                tree.height(),
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        click_favorite(&ui, "Open design theme Default");
+        click_favorite(&ui, "Open design theme Door mechanisms");
+        assert_eq!(&*opened.borrow(), &["default", "door"]);
+        // A narrow pane must leave both copy targets independent from opening a list.
+        let copies = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let requested = copies.clone();
+        ui.on_theme_copy(move |id| requested.borrow_mut().push(id.to_string()));
+        let initial_width = ui.get_sidebar_preferred_width();
+        ui.set_sidebar_preferred_width(170.0);
+        ui.window().take_snapshot().unwrap();
+        click_favorite(&ui, "Copy CLI command Default");
+        click_favorite(&ui, "Copy CLI command Door mechanisms");
+        assert_eq!(&*copies.borrow(), &["default", "door"]);
+        assert_eq!(&*opened.borrow(), &["default", "door"]);
+        ui.set_sidebar_preferred_width(initial_width);
+        ui.window().take_snapshot().unwrap();
+        click_favorite(&ui, "Design theme: door.wav");
+        assert_eq!(ui.get_theme_stage(), 1);
+        let snap = ui.window().take_snapshot().unwrap();
+        if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
+            image::save_buffer(
+                Path::new(&dir).join(format!("theme-dropdown-{modern}.png")),
+                snap.as_bytes(),
+                snap.width(),
+                snap.height(),
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        let applied = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = applied.clone();
+        ui.on_theme_apply(move |_, _, audio, id, _, remove| {
+            observed
+                .borrow_mut()
+                .push((audio.to_string(), id.to_string(), remove))
+        });
+        click_favorite(&ui, "Add to Door mechanisms");
+        assert_eq!(
+            &*applied.borrow(),
+            &[("7".to_string(), "door".to_string(), false)]
         );
-        assert!(
-            events.contains(&("8".to_string(), false)),
-            "modern={modern} events={events:?}"
-        );
+        ui.set_theme_stage(0);
+        click_favorite(&ui, "Design theme: wind.wav");
+        assert_eq!(ui.get_theme_stage(), 1);
+        assert_eq!(&*events.borrow(), &["7", "8"]);
+        click_favorite(&ui, "Remove from Default");
+        assert_eq!(applied.borrow()[1], ("8".into(), "default".into(), true));
+        ui.set_theme_stage(0);
+        click_favorite(&ui, "Add all");
+        assert_eq!(ui.get_theme_stage(), 1);
+        click_favorite(&ui, "Add to Default");
+        assert_eq!(applied.borrow()[2], ("".into(), "default".into(), false));
+        ui.set_theme_stage(0);
+        ui.set_chinese(true);
+        ui.window().set_size(slint::LogicalSize::new(1080.0, 700.0));
+        ui.set_theme_preview("将 7,273 条音效加入「雨夜街道」".into());
+        ui.set_theme_preview_detail("匹配音效 7,359 条  ·  已在主题中 86 条".into());
+        ui.set_theme_stage(6);
+        let snap = ui.window().take_snapshot().unwrap();
+        if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
+            image::save_buffer(
+                Path::new(&dir).join(format!("theme-confirm-{modern}.png")),
+                snap.as_bytes(),
+                snap.width(),
+                snap.height(),
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        click_favorite(&ui, "取消主题操作");
+        assert_eq!(ui.get_theme_stage(), 0);
+        assert_eq!(applied.borrow().len(), 3);
         ui.hide().unwrap();
     }
 }

@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod album_tests;
 mod albums;
+mod design_theme;
 mod dir_search;
 #[cfg(test)]
 mod folder_rollup_tests;
@@ -520,8 +521,14 @@ fn import_legacy_with_history(
         provider.checkpoint_wal()?;
         return Ok(report);
     }
-    let provider = SqliteProvider::open(staging.path())?;
+    // The migration's business projection must be admitted before new extensions are installed.
+    migration::prepare_writable(staging.path(), &AtomicBool::new(false), &mut |_| {})?;
+    let provider = {
+        let _lease = management::AdministrationLease::shared(staging.path())?;
+        SqliteProvider::open_prepared_writable(staging.path())?
+    };
     provider.admit_import_identity(None)?;
+    design_theme::ensure(&*provider.writer()?)?;
     provider.check_integrity()?;
     let integrity = provider.check_library()?;
     if !integrity.is_ok() {
@@ -703,6 +710,7 @@ impl SqliteProvider {
                 lease.try_clear_completed_intent(intent)?;
             }
         }
+        design_theme::ensure(&*provider.writer()?)?;
         Ok(provider)
     }
 
@@ -2953,6 +2961,26 @@ impl SqliteProvider {
 }
 
 impl DataProvider for SqliteProvider {
+    fn design_themes(
+        &self,
+        audio: Option<i64>,
+    ) -> Result<Vec<audiolib_core::design_theme::DesignTheme>> {
+        design_theme::list(self, audio)
+    }
+    fn preview_theme(
+        &self,
+        target: &audiolib_core::design_theme::ThemeTarget,
+        request: &SearchRequest,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<audiolib_core::design_theme::ThemePreview> {
+        design_theme::preview(self, target, request, cancel)
+    }
+    fn change_theme(
+        &self,
+        change: &audiolib_core::design_theme::ThemeChange,
+    ) -> Result<audiolib_core::design_theme::ThemeReport> {
+        design_theme::apply(self, change)
+    }
     fn vendor_import_available(&self) -> Result<bool> {
         Ok(!self.read_only)
     }
@@ -3505,6 +3533,7 @@ pub fn path_scope_is_unfiltered(request: &SearchRequest) -> bool {
         && request.filters.channels.is_none()
         && request.filters.duration_min.is_none()
         && request.filters.duration_max.is_none()
+        && request.filters.design_theme_id.is_none()
         && !request.filters.favorites_only
         && !request.filters.tagged_only
         && request.filters.tag_contains.is_none()
@@ -3582,6 +3611,11 @@ fn search_sql(
     if let Some(value) = filters.duration_max {
         conditions.push("af.duration<=?".into());
         values.push(Value::Real(value));
+    }
+    if let Some(id) = &filters.design_theme_id {
+        conditions
+            .push("af.id IN (SELECT audio_id FROM design_theme_members WHERE theme_id=?)".into());
+        values.push(Value::Text(id.clone()));
     }
     if filters.favorites_only {
         conditions.push("af.favorite=1".into());

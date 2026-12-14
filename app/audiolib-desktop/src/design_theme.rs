@@ -1,0 +1,443 @@
+// app/audiolib-desktop/src/design_theme.rs
+//! Theme UI orchestration. Bind confirmation to the displayed source and query.
+use super::*;
+use audiolib_core::design_theme::*;
+
+#[derive(Default)]
+pub(super) struct Runtime {
+    load: AtomicU64,
+    cancel: Mutex<Option<Arc<AtomicBool>>>,
+    pending: Mutex<Option<Pending>>,
+}
+
+struct Pending {
+    library: u64,
+    search: u64,
+    change: ThemeChange,
+}
+
+fn grouped_count(count: u64) -> String {
+    let mut text = count.to_string();
+    let mut end = text.len();
+    while end > 3 {
+        end -= 3;
+        text.insert(end, ',');
+    }
+    text
+}
+
+pub(super) fn publish_title(ui: &AppWindow) {
+    let id = ui.get_design_theme_id();
+    let title = ui
+        .get_design_themes()
+        .iter()
+        .find(|item| item.id == id)
+        .map(|item| item.name)
+        .unwrap_or_else(|| {
+            if ui.get_chinese() {
+                "设计主题"
+            } else {
+                "Design theme"
+            }
+            .into()
+        });
+    ui.set_design_theme_title(title)
+}
+
+// Reconciliation already accounts for Windows extended paths and aliases.
+// Comparing the provider's canonical path with the raw preference loses that identity.
+fn source_id(cfg: &AppConfig) -> Option<String> {
+    if cfg.data_source.mode == audiolib_core::config::DataSourceMode::Server {
+        cfg.data_source
+            .active_profile()
+            .map(|profile| format!("server:{}", profile.id))
+    } else {
+        cfg.selected_local_library()
+            .map(|library| format!("local:{}", library.id))
+    }
+}
+
+fn command(exe: &Path, source: &str, id: &str, root: Option<&str>) -> String {
+    #[cfg(windows)]
+    fn quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', "''"))
+    }
+    #[cfg(not(windows))]
+    fn quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+    let command = format!(
+        "{} agent theme show --source {} --id {}",
+        quote(&exe.to_string_lossy()),
+        quote(source),
+        quote(id)
+    );
+    #[cfg(windows)]
+    return match root {
+        Some(root) => format!(
+            "& {{ $saved = $env:AUDIOLIB_DATA_DIR; try {{ $env:AUDIOLIB_DATA_DIR = {}; & {command} }} finally {{ $env:AUDIOLIB_DATA_DIR = $saved }} }}",
+            quote(root)
+        ),
+        None => format!("& {command}"),
+    };
+    #[cfg(not(windows))]
+    match root {
+        Some(root) => format!("AUDIOLIB_DATA_DIR={} {command}", quote(root)),
+        None => command,
+    }
+}
+
+impl Controller {
+    pub(super) fn bind_design_themes(self: &Arc<Self>, ui: &AppWindow) {
+        let c = self.clone();
+        ui.on_theme_load(move |id| {
+            if let Some(ui) = c.ui.upgrade() {
+                c.refresh_design_themes(&ui, id.parse().ok())
+            }
+        });
+        let c = self.clone();
+        ui.on_theme_default_requested(move || {
+            let Some(ui) = c.ui.upgrade() else { return };
+            if ui.get_themes_supported() {
+                c.create_scoped_task(Some((
+                    DEFAULT_THEME.to_owned(),
+                    DEFAULT_THEME_NAME.to_owned(),
+                )));
+            } else {
+                c.create_scoped_task(Some((
+                    String::new(),
+                    c.localized("全部已收藏", "All favorites").to_string(),
+                )));
+            }
+        });
+        let c = self.clone();
+        ui.on_theme_open(move |id, name| {
+            let name = if id.is_empty() {
+                c.localized("全部已收藏", "All favorites")
+            } else {
+                name
+            };
+            c.create_scoped_task(Some((id.to_string(), name.to_string())));
+        });
+        let c = self.clone();
+        ui.on_theme_copy(move |id| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            let cfg = c.config.lock().unwrap().clone();
+            let Some(source) = source_id(&cfg) else {
+                ui.set_status(c.localized(
+                    "当前库未注册，无法复制命令",
+                    "Current library is not registered",
+                ));
+                return;
+            };
+            let Some(exe) = std::env::current_exe()
+                .ok()
+                .map(|p| p.with_file_name(format!("AudioLibCli{}", std::env::consts::EXE_SUFFIX)))
+                .filter(|p| p.is_file())
+            else {
+                ui.set_status(c.localized(
+                    "未找到同目录的 AudioLibCli",
+                    "AudioLibCli is missing next to this application",
+                ));
+                return;
+            };
+            let root = std::env::var_os("AUDIOLIB_DATA_DIR")
+                .map(|_| cfg.data_root().to_string_lossy().to_string());
+            ui.invoke_copy_text(command(&exe, &source, &id, root.as_deref()).into());
+            ui.set_status(c.localized(
+                "已复制读取设计主题的 CLI 命令",
+                "Copied CLI command for this theme",
+            ));
+        });
+        let c = self.clone();
+        ui.on_theme_cancel(move || c.cancel_theme_preview());
+        let c = self.clone();
+        ui.on_theme_apply(move |stage, mode, audio, id, name, remove| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            if !c.available() {
+                return;
+            }
+            if stage == 6 {
+                let pending = c.themes.pending.lock().unwrap().take();
+                if let Some(pending) = pending {
+                    c.commit_preview(&ui, pending);
+                }
+                return;
+            }
+            let target = ThemeTarget {
+                id: if id.is_empty() {
+                    uuid::Uuid::new_v4().to_string()
+                } else {
+                    id.to_string()
+                },
+                create_name: (stage == 2).then(|| name.trim().to_owned()),
+            };
+            let change = match stage {
+                3 => ThemeChange::Rename {
+                    id: target.id,
+                    name: name.trim().to_owned(),
+                },
+                4 => ThemeChange::Delete { id: target.id },
+                _ if mode == "manage" => ThemeChange::Create {
+                    id: target.id,
+                    name: name.trim().to_owned(),
+                },
+                _ if mode == "results" => {
+                    c.start_theme_preview(&ui, target, name.to_string());
+                    return;
+                }
+                _ => {
+                    let ids = if mode == "selection" {
+                        c.multi_selection.lock().unwrap().iter().copied().collect()
+                    } else if let Ok(id) = audio.parse() {
+                        vec![id]
+                    } else {
+                        return;
+                    };
+                    if remove {
+                        ThemeChange::Remove { id: target.id, ids }
+                    } else {
+                        ThemeChange::Add { target, ids }
+                    }
+                }
+            };
+            c.apply_design_theme(&ui, change);
+        });
+        self.refresh_design_themes(ui, None);
+    }
+
+    fn cancel_theme_preview(&self) {
+        if let Some(cancel) = self.themes.cancel.lock().unwrap().take() {
+            cancel.store(true, Ordering::Release)
+        }
+        self.themes.pending.lock().unwrap().take();
+    }
+
+    pub(super) fn refresh_design_themes(self: &Arc<Self>, ui: &AppWindow, audio: Option<i64>) {
+        let generation = self.themes.load.fetch_add(1, Ordering::AcqRel) + 1;
+        let provider = self.provider();
+        ui.set_themes_loading(true);
+        let c = self.clone();
+        std::thread::spawn(move || {
+            let rows = provider.design_themes(audio);
+            let total = if audio.is_none() {
+                provider
+                    .search(&SearchRequest {
+                        limit: 1,
+                        filters: SearchFilters {
+                            favorites_only: true,
+                            visibility: FileVisibility::All,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .ok()
+                    .map(|page| page.total_count)
+            } else {
+                None
+            };
+            post(c.ui.clone(), move |ui| {
+                if c.themes.load.load(Ordering::Acquire) != generation
+                    || !Arc::ptr_eq(&provider, &c.provider())
+                {
+                    return;
+                }
+                ui.set_themes_loading(false);
+                if let Some(total) = total {
+                    ui.set_theme_total(total.to_string().into())
+                }
+                match rows {
+                    Ok(rows) => {
+                        ui.set_themes_supported(true);
+                        let items = rows
+                            .into_iter()
+                            .map(|row| {
+                                let system = row.id == DEFAULT_THEME;
+                                crate::DesignThemeRow {
+                                    id: row.id.into(),
+                                    name: if !system
+                                        && row.name.eq_ignore_ascii_case(DEFAULT_THEME_NAME)
+                                    {
+                                        c.localized("Default（自定义）", "Default (custom)")
+                                    } else {
+                                        row.name.into()
+                                    },
+                                    system,
+                                    count: row.count.to_string().into(),
+                                    member: row.contains,
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        ui.set_design_themes(ModelRc::new(VecModel::from(items)));
+                        publish_title(&ui);
+                        c.publish_search_tasks(&ui);
+                    }
+                    Err(err) => {
+                        ui.set_design_themes(ModelRc::default());
+                        ui.set_themes_supported(false);
+                        if ui.get_theme_stage() == 1 {
+                            ui.set_theme_stage(0)
+                        }
+                        if ui.get_library_sidebar_page() == 1 || audio.is_some() {
+                            ui.set_status(err.to_string().into())
+                        }
+                    }
+                }
+            })
+        });
+    }
+
+    fn apply_design_theme(self: &Arc<Self>, ui: &AppWindow, change: ThemeChange) {
+        ui.set_theme_stage(0);
+        if let Err(err) = change.validate() {
+            ui.set_status(err.to_string().into());
+            return;
+        }
+        self.run_library_operation(LibraryOperation::Theme(change));
+    }
+
+    fn start_theme_preview(self: &Arc<Self>, ui: &AppWindow, target: ThemeTarget, name: String) {
+        self.cancel_theme_preview();
+        let provider = self.provider();
+        let mut request = self.request.lock().unwrap().clone();
+        if ui.get_searching()
+            || !self
+                .result_pages
+                .lock()
+                .unwrap()
+                .matches_current_request(&request)
+        {
+            ui.set_theme_stage(0);
+            ui.set_status(self.localized("请等待搜索完成", "Wait for search to finish"));
+            return;
+        }
+        request.page = None;
+        request.offset = 0;
+        request.cursor = None;
+        request.limit = PAGE_SIZE;
+        let library = self.library_generation.load(Ordering::Acquire);
+        let search = self.search_generation.load(Ordering::Acquire);
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.themes.cancel.lock().unwrap() = Some(cancel.clone());
+        ui.set_theme_stage(5);
+        let c = self.clone();
+        std::thread::spawn(move || {
+            let result = provider.preview_theme(&target, &request, cancel.clone());
+            post(c.ui.clone(), move |ui| {
+                if cancel.load(Ordering::Acquire) || ui.get_theme_stage() != 5 {
+                    return;
+                }
+                let preview = match result {
+                    Ok(preview) => preview,
+                    Err(error) => {
+                        ui.set_theme_stage(0);
+                        ui.set_status(error.to_string().into());
+                        return;
+                    }
+                };
+                let total = preview.total;
+                let old = preview.existing;
+                let added = total - old;
+                let pending = Pending {
+                    library,
+                    search,
+                    change: ThemeChange::AddSearch {
+                        target,
+                        request: Box::new(request),
+                        expected: preview,
+                    },
+                };
+                if total > 200 {
+                    let (added, total, old) = (
+                        grouped_count(added),
+                        grouped_count(total),
+                        grouped_count(old),
+                    );
+                    ui.set_theme_preview(c.localized(
+                        &format!("将 {added} 条音效加入「{name}」"),
+                        &format!("Add {added} new sounds to “{name}”"),
+                    ));
+                    ui.set_theme_preview_detail(c.localized(
+                        &format!("匹配音效 {total} 条  ·  已在主题中 {old} 条"),
+                        &format!("{total} matches  ·  {old} already in this theme"),
+                    ));
+                    *c.themes.pending.lock().unwrap() = Some(pending);
+                    ui.set_theme_stage(6);
+                } else if total > 0 {
+                    c.commit_preview(&ui, pending)
+                } else {
+                    ui.set_theme_stage(0);
+                    ui.set_status(c.localized("没有匹配的音效", "No matching sounds"))
+                }
+            })
+        });
+    }
+
+    fn commit_preview(self: &Arc<Self>, ui: &AppWindow, pending: Pending) {
+        if pending.library != self.library_generation.load(Ordering::Acquire)
+            || pending.search != self.search_generation.load(Ordering::Acquire)
+        {
+            ui.set_theme_stage(0);
+            ui.set_status(self.localized(
+                "搜索结果已变化，请重新确认",
+                "Results changed. Confirm again.",
+            ));
+            return;
+        }
+        self.apply_design_theme(ui, pending.change)
+    }
+
+    pub(super) fn theme_feedback(&self, ui: &AppWindow, change: &ThemeChange, report: &str) {
+        let Ok(report) = serde_json::from_str::<ThemeReport>(report) else {
+            return;
+        };
+        ui.set_status(match change {
+            ThemeChange::Add { .. } | ThemeChange::AddSearch { .. } => self.localized(
+                &format!(
+                    "已加入 {} 条，跳过重复 {} 条",
+                    report.changed, report.skipped
+                ),
+                &format!(
+                    "Added {} sounds, skipped {} duplicates",
+                    report.changed, report.skipped
+                ),
+            ),
+            ThemeChange::Remove { .. } => self.localized("已从主题移出", "Removed from theme"),
+            ThemeChange::Delete { .. } => self.localized(
+                "已删除主题，原有收藏已保留",
+                "Theme deleted, favorites preserved",
+            ),
+            _ => self.localized("已保存设计主题", "Design theme saved"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_groups_large_counts_without_changing_small_counts() {
+        assert_eq!(grouped_count(0), "0");
+        assert_eq!(grouped_count(200), "200");
+        assert_eq!(grouped_count(7359), "7,359");
+        assert_eq!(grouped_count(1_000_000), "1,000,000");
+    }
+
+    #[test]
+    fn theme_command_uses_reconciled_source_and_quotes_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = AppConfig::load_in(tmp.path().to_owned()).unwrap();
+        let id = cfg.selected_local_library().unwrap().id.clone();
+        let name = cfg.paths.database.file_name().unwrap().to_owned();
+        cfg.paths.database = tmp.path().join("unused").join("..").join(name);
+        let source = source_id(&cfg).unwrap();
+        assert_eq!(source, format!("local:{id}"));
+        let text = command(Path::new("My studio's CLI"), &source, DEFAULT_THEME, None);
+        assert!(text.contains(&format!(
+            "agent theme show --source '{source}' --id '{DEFAULT_THEME}'"
+        )));
+        #[cfg(windows)]
+        assert!(text.starts_with("& 'My studio''s CLI'"));
+    }
+}

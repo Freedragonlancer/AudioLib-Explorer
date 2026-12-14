@@ -91,6 +91,182 @@ fn child_actions() {
     );
     assert_eq!(state["data"]["status"], "done", "{state}");
     assert!(f.provider.get_audio(id).unwrap().favorite);
+    let theme = "5dfe0745-42cc-4afa-a76d-390df0830da7";
+    for (change, refs) in [
+        (
+            json!({"action":"create","id":theme,"name":"Wind study"}),
+            json!([]),
+        ),
+        (
+            json!({"action":"add","target":{"id":theme},"ids":[id]}),
+            json!([reference]),
+        ),
+    ] {
+        let response = request(
+            &f,
+            json!({"command":"agent","action":"theme","source_key":key,"refs":refs,"request":change}),
+        );
+        assert_eq!(response["success"], true, "{response}");
+        let c = f.controller.clone();
+        wait_for(&f.ui, move |_| !c.library_busy.load(Ordering::Acquire));
+        let state = request(
+            &f,
+            json!({"command":"agent","action":"job","job_id":response["data"]["job_id"]}),
+        );
+        assert_eq!(state["data"]["status"], "done", "{state}");
+    }
+    wait_for(&f.ui, move |ui| {
+        ui.get_design_themes()
+            .iter()
+            .any(|row| row.id == theme && row.count == "1")
+    });
+    f.ui.invoke_theme_open(theme.into(), "Wind study".into());
+    wait_for(&f.ui, move |ui| {
+        ui.get_design_theme_id() == theme && !ui.get_searching() && ui.get_rows().row_count() == 1
+    });
+    assert_eq!(f.ui.get_query(), "");
+    assert!(
+        f.ui.get_search_tasks()
+            .iter()
+            .any(|row| row.active && row.index_name == "Wind study")
+    );
+    assert_eq!(f.ui.get_rows().row_data(0).unwrap().id, id.to_string());
     drop(guard);
+    finish(&f);
+}
+
+#[test]
+fn design_theme_bulk_confirmation_and_selection() {
+    isolated("agent_control::child_bulk");
+}
+
+#[test]
+#[ignore = "isolated desktop and library"]
+fn child_bulk() {
+    let f = fixture();
+    let conn = rusqlite::Connection::open(f.provider.database_path()).unwrap();
+    audiolib_db::register_library_functions(&conn).unwrap();
+    conn.execute_batch("WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<201)
+        INSERT INTO audio_files(id,file_path,path_key,filename,duration) SELECT 1000+i,'rain'||i||'.wav','rain'||i||'.wav','rain'||i||'.wav',i FROM rows;").unwrap();
+    drop(conn);
+    let theme = "b95450df-6077-482a-9402-9584979640df";
+    f.provider
+        .change_theme(&audiolib_core::design_theme::ThemeChange::Create {
+            id: theme.into(),
+            name: "Rain".into(),
+        })
+        .unwrap();
+    f.ui.set_duration_min("1".into());
+    f.controller.request_navigation_search(&f.ui, true, true);
+    let c = f.controller.clone();
+    wait_for(&f.ui, move |ui| {
+        !ui.get_searching() && ui.get_rows().row_count() > 0 && fully_published(&c)
+    });
+    *f.controller.multi_selection.lock().unwrap() = [1001, 1201].into_iter().collect();
+    f.ui.invoke_theme_apply(
+        1,
+        "selection".into(),
+        "".into(),
+        theme.into(),
+        "Rain".into(),
+        false,
+    );
+    let c = f.controller.clone();
+    wait_for(&f.ui, move |ui| {
+        !c.library_busy.load(Ordering::Acquire) && !ui.get_searching() && fully_published(&c)
+    });
+    assert_eq!(f.provider.design_themes(None).unwrap()[1].count, 2);
+    let preview = || {
+        f.ui.invoke_theme_apply(
+            1,
+            "results".into(),
+            "".into(),
+            theme.into(),
+            "Rain".into(),
+            false,
+        );
+        wait_for(&f.ui, |ui| ui.get_theme_stage() == 6);
+        assert!(f.ui.get_theme_preview_detail().contains("201"));
+        assert!(f.ui.get_theme_preview().contains("199"));
+    };
+    preview();
+    f.ui.invoke_theme_cancel();
+    f.ui.set_theme_stage(0);
+    assert_eq!(f.provider.design_themes(None).unwrap()[1].count, 2);
+    preview();
+    f.ui.invoke_theme_apply(6, "results".into(), "".into(), "".into(), "".into(), false);
+    let c = f.controller.clone();
+    wait_for(&f.ui, move |ui| {
+        !c.library_busy.load(Ordering::Acquire) && !ui.get_searching() && fully_published(&c)
+    });
+    assert_eq!(f.provider.design_themes(None).unwrap()[1].count, 201);
+    finish(&f);
+}
+
+#[test]
+fn design_theme_default_reuses_its_tab() {
+    isolated("agent_control::child_default_theme");
+}
+
+#[test]
+#[ignore = "isolated desktop and library"]
+fn child_default_theme() {
+    use audiolib_core::design_theme::{DEFAULT_THEME, ThemeChange, ThemeTarget};
+    let f = fixture();
+    let original = active_id(&f.ui);
+    let first = f
+        .provider
+        .search(&SearchRequest::default())
+        .unwrap()
+        .results[0]
+        .id;
+    f.provider
+        .update_metadata(
+            first,
+            &MetadataPatch {
+                favorite: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let custom = "fd3137bc-ae62-44d1-b8d1-577fe9cc9220";
+    f.provider
+        .change_theme(&ThemeChange::Add {
+            target: ThemeTarget {
+                id: custom.into(),
+                create_name: Some("Room".into()),
+            },
+            ids: vec![first],
+        })
+        .unwrap();
+    f.ui.set_library_sidebar_page(1);
+    f.ui.set_favorites_category(1);
+    f.ui.invoke_open_design_themes();
+    wait_for(&f.ui, |ui| {
+        ui.get_design_theme_id() == DEFAULT_THEME
+            && ui.get_design_theme_title() == "Default"
+            && !ui.get_searching()
+            && !ui.get_task_restoring()
+            && ui.get_rows().row_count() == 1
+    });
+    let default_tab = active_id(&f.ui);
+    assert_ne!(default_tab, original);
+    assert_eq!(f.ui.get_favorites_category(), 0);
+    assert_eq!(
+        f.ui.get_design_themes().row_data(0).unwrap().id,
+        DEFAULT_THEME
+    );
+    f.ui.invoke_theme_open(custom.into(), "Room".into());
+    wait_for(&f.ui, move |ui| {
+        ui.get_design_theme_id() == custom && !ui.get_searching() && !ui.get_task_restoring()
+    });
+    f.ui.invoke_open_design_themes();
+    wait_for(&f.ui, |ui| {
+        ui.get_design_theme_id() == DEFAULT_THEME && !ui.get_searching() && !ui.get_task_restoring()
+    });
+    assert_eq!(active_id(&f.ui), default_tab);
+    f.ui.invoke_open_design_themes();
+    assert_eq!(f.ui.get_search_tasks().row_count(), 3);
+    assert_eq!(f.ui.get_rows().row_data(0).unwrap().id, first.to_string());
     finish(&f);
 }

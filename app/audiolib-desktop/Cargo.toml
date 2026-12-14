@@ -15,6 +15,7 @@ default = []
 asio = ["audiolib-audio/asio"]
 
 [dependencies]
+uuid.workspace = true
 anyhow.workspace = true
 audiolib-core = { path = "../../crates/audiolib-core" }
 audiolib-ai = { path = "../../crates/audiolib-ai" }

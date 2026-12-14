@@ -1427,6 +1427,25 @@ impl AppState {
         )
     }
 
+    /// Change a design theme against the exact snapshot selected by this client.
+    pub(crate) fn change_theme(
+        &self,
+        request: audiolib_core::design_theme::ThemeWrite,
+    ) -> Result<audiolib_core::design_theme::ThemeReply> {
+        let out = self.inner.tracker.record_own_write_at(
+            Some(request.revision),
+            || self.inner.provider.change_theme(&request.change),
+            |r| r.changed > 0,
+            || self.inner.provider.foreign_data_version(),
+        )?;
+        self.carry_stats_forward(&out);
+        Ok(audiolib_core::design_theme::ThemeReply {
+            revision_before: out.revision_before,
+            revision: out.revision,
+            report: out.value,
+        })
+    }
+
     /// Blocking. Run a provider write that changes no snapshot content clients must
     /// re-download for (play bookkeeping); isolated writes retain the revision (see
     /// [`RevisionTracker::record_own_write_quiet`]).

@@ -1702,3 +1702,57 @@ fn dsp_align_reports_polarity_without_moving_audio() {
     assert_eq!(data["data"]["applied"], false);
     assert_eq!(data["data"]["correlation"], -1.);
 }
+
+#[test]
+fn design_theme_cli_round_trip_and_guarded_deletion() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fixture(root);
+    let search = call(root, &["agent", "search", "door"], None, 0);
+    let refs = search["data"]["groups"][0]["asset_refs"].clone();
+    let create = call(
+        root,
+        &["agent", "theme", "create", "--name", "开门设计"],
+        None,
+        0,
+    );
+    let id = create["data"]["id"].as_str().unwrap();
+    let add = call(
+        root,
+        &["agent", "theme", "add", "--id", id],
+        Some(json!({"refs":refs})),
+        0,
+    );
+    assert_eq!(add["data"]["changed"], 2);
+    call(
+        root,
+        &["agent", "theme", "rename", "--id", id, "--name", "door"],
+        None,
+        0,
+    );
+    let page = call(
+        root,
+        &["agent", "theme", "show", "--id", id, "--limit", "1"],
+        None,
+        0,
+    );
+    assert_eq!(page["data"]["theme"]["name"], "door");
+    assert_eq!(page["data"]["next_offset"], 1);
+    assert!(page["data"]["items"][0]["asset_ref"].is_string());
+    call(
+        root,
+        &["agent", "theme", "remove", "--id", id],
+        Some(json!({"refs":refs})),
+        0,
+    );
+    call(root, &["agent", "theme", "delete", "--id", id], None, 2);
+    call(
+        root,
+        &["agent", "theme", "delete", "--id", id, "--confirm"],
+        None,
+        0,
+    );
+    let list = call(root, &["agent", "theme", "list"], None, 0);
+    assert_eq!(list["data"]["themes"].as_array().unwrap().len(), 1);
+    assert_eq!(list["data"]["themes"][0]["name"], "Default");
+}
