@@ -98,10 +98,10 @@ fn row_star_opens_the_design_theme_picker_in_both_layouts() {
         let defaults = Rc::new(Cell::new(0));
         let requested = defaults.clone();
         ui.on_theme_default_requested(move || requested.set(requested.get() + 1));
-        click_favorite(&ui, "Collapse design themes");
+        click_favorite(&ui, "Collapse favorite labels");
         assert!(ui.get_themes_collapsed());
         assert!(events.borrow().is_empty());
-        click_favorite(&ui, "Design themes");
+        click_favorite(&ui, "Favorite labels");
         assert_eq!(defaults.get(), 1);
         assert!(!ui.get_themes_collapsed());
         assert_eq!(events.borrow_mut().pop().as_deref(), Some(""));
@@ -119,8 +119,8 @@ fn row_star_opens_the_design_theme_picker_in_both_layouts() {
             )
             .unwrap();
         }
-        click_favorite(&ui, "Open design theme Default");
-        click_favorite(&ui, "Open design theme Door mechanisms");
+        click_favorite(&ui, "Open favorite label Default");
+        click_favorite(&ui, "Open favorite label Door mechanisms");
         assert_eq!(&*opened.borrow(), &["default", "door"]);
         // A narrow pane must leave both copy targets independent from opening a list.
         let copies = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -135,7 +135,7 @@ fn row_star_opens_the_design_theme_picker_in_both_layouts() {
         assert_eq!(&*opened.borrow(), &["default", "door"]);
         ui.set_sidebar_preferred_width(initial_width);
         ui.window().take_snapshot().unwrap();
-        click_favorite(&ui, "Design theme: door.wav");
+        click_favorite(&ui, "Favorite label: door.wav");
         assert_eq!(ui.get_theme_stage(), 1);
         let snap = ui.window().take_snapshot().unwrap();
         if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
@@ -161,7 +161,7 @@ fn row_star_opens_the_design_theme_picker_in_both_layouts() {
             &[("7".to_string(), "door".to_string(), false)]
         );
         ui.set_theme_stage(0);
-        click_favorite(&ui, "Design theme: wind.wav");
+        click_favorite(&ui, "Favorite label: wind.wav");
         assert_eq!(ui.get_theme_stage(), 1);
         assert_eq!(&*events.borrow(), &["7", "8"]);
         click_favorite(&ui, "Remove from Default");
@@ -172,10 +172,50 @@ fn row_star_opens_the_design_theme_picker_in_both_layouts() {
         click_favorite(&ui, "Add to Default");
         assert_eq!(applied.borrow()[2], ("".into(), "default".into(), false));
         ui.set_theme_stage(0);
+        // A right-click on the star must bypass the row's ordinary file menu.
+        let star = i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+            &ui,
+            "Favorite label: door.wav",
+        )
+        .next()
+        .unwrap();
+        star.mock_single_click(slint::platform::PointerEventButton::Right);
+        assert_eq!(ui.get_theme_stage(), 1);
+        assert_eq!(events.borrow().last().unwrap(), "7");
+        click_favorite(&ui, "Create label and add");
+        assert_eq!(ui.get_theme_stage(), 2);
+        click_favorite(&ui, "Cancel label action");
+        assert_eq!(ui.get_theme_stage(), 0);
+        // A server snapshot without the extension used to disable Add all
+        // and silently toggle a star. Opening either picker must never write.
+        ui.set_remote_mode(true);
+        ui.set_themes_supported(false);
+        ui.set_legacy_favorites(true);
+        ui.set_theme_load_error("Sync required".into());
+        let edits = Rc::new(Cell::new(0));
+        let changes = edits.clone();
+        ui.on_file_action_requested(move |_, _| changes.set(changes.get() + 1));
+        let changes = edits.clone();
+        ui.on_favorite_set_requested(move |_, _| changes.set(changes.get() + 1));
+        click_favorite(&ui, "Favorite label: door.wav");
+        assert_eq!(ui.get_theme_stage(), 1);
+        assert_eq!(edits.get(), 0);
+        ui.set_theme_stage(0);
+        click_favorite(&ui, "Add all");
+        assert_eq!(ui.get_theme_stage(), 1);
+        let reads = events.borrow().len();
+        click_favorite(&ui, "Retry");
+        assert_eq!(events.borrow().len(), reads + 1);
+        assert_eq!(edits.get(), 0);
+        ui.set_themes_supported(true);
+        ui.window().take_snapshot().unwrap();
+        click_favorite(&ui, "Create label and add");
+        assert_eq!(ui.get_theme_stage(), 2);
+        click_favorite(&ui, "Cancel label action");
         ui.set_chinese(true);
         ui.window().set_size(slint::LogicalSize::new(1080.0, 700.0));
         ui.set_theme_preview("将 7,273 条音效加入「雨夜街道」".into());
-        ui.set_theme_preview_detail("匹配音效 7,359 条  ·  已在主题中 86 条".into());
+        ui.set_theme_preview_detail("匹配音效 7,359 条  ·  已在标签中 86 条".into());
         ui.set_theme_stage(6);
         let snap = ui.window().take_snapshot().unwrap();
         if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
@@ -188,7 +228,7 @@ fn row_star_opens_the_design_theme_picker_in_both_layouts() {
             )
             .unwrap();
         }
-        click_favorite(&ui, "取消主题操作");
+        click_favorite(&ui, "取消收藏标签操作");
         assert_eq!(ui.get_theme_stage(), 0);
         assert_eq!(applied.borrow().len(), 3);
         ui.hide().unwrap();

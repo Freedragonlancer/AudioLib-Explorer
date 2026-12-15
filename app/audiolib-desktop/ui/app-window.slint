@@ -399,6 +399,7 @@ component CountBadge inherits Rectangle {
 // One icon of the list header's 筛选 | 详情 switch (sits on a Theme.trough track). Lit
 // (raised segment, accent icon) while its sidebar page shows, otherwise a grey icon.
 component IconSegment inherits Rectangle {
+    in property <bool> right-click-opens: false;
     in property <image> icon;
     in property <string> label;
     in property <string> caption;
@@ -441,7 +442,14 @@ component IconSegment inherits Rectangle {
             reject
         }
     }
-    segment-hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    segment-hit := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if root.right-click-opens && event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                root.clicked();
+            }
+        }
+    }
 }
 
 // One page of the sidebar's page switch (sits on a Theme.trough track): a raised capsule
@@ -1125,6 +1133,7 @@ component StudioAction inherits Rectangle {
 }
 
 component StudioIconSegment inherits Rectangle {
+    in property <bool> right-click-opens: false;
     in property <image> icon;
     in property <string> label;
     in property <string> caption: root.label;
@@ -1168,7 +1177,15 @@ component StudioIconSegment inherits Rectangle {
             reject
         }
     }
-    segment-hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } scroll-event(event) => { reject } }
+    segment-hit := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if root.right-click-opens && event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                root.clicked();
+            }
+        }
+        scroll-event(event) => { reject }
+    }
 }
 
 component StudioSourceTags inherits Rectangle {
@@ -1423,20 +1440,20 @@ component DesignThemePanel inherits VerticalLayout {
         Action {
             width: 24px * Theme.ui-scale; subtle: true; enabled: root.available;
             icon: root.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg");
-            action-label: root.expanded ? (root.chinese ? "收起设计主题" : "Collapse design themes")
-                                        : (root.chinese ? "展开设计主题" : "Expand design themes");
+            action-label: root.expanded ? (root.chinese ? "收起收藏标签" : "Collapse favorite labels")
+                                        : (root.chinese ? "展开收藏标签" : "Expand favorite labels");
             clicked => { if root.expanded { root.collapse(); } else { root.open-default(); } }
         }
         Action {
             horizontal-stretch: 1; min-width: 0px; enabled: root.available; subtle: true;
-            action-label: root.chinese ? "设计主题" : "Design themes";
+            action-label: root.chinese ? "收藏标签" : "Favorite labels";
             Text { x: root.heading-inset - 24px * Theme.ui-scale; width: max(0px, parent.width - self.x); height: parent.height;
                 text: parent.action-label; font-size: Theme.font(12); font-weight: 600; color: Theme.ink; vertical-alignment: center; overflow: elide; }
             clicked => { root.open-default(); }
         }
         Action {
             width: root.tool-width; subtle: true; enabled: root.writable; icon: @image-url("icons/plus.svg");
-            action-label: root.chinese ? "新建设计主题" : "New design theme";
+            action-label: root.chinese ? "新建收藏标签" : "New favorite label";
             Tooltip { text: @markdown("\{parent.action-label}"); }
             clicked => { root.create-theme(); }
         }
@@ -1465,7 +1482,7 @@ component DesignThemePanel inherits VerticalLayout {
                         x: 0px; y: 5px * Theme.ui-scale; width: 3px * Theme.ui-scale;
                         height: parent.height - 2 * self.y; border-radius: self.width / 2; background: Theme.accent;
                     }
-                    action-label: (root.chinese ? "打开设计主题 " : "Open design theme ") + item.name;
+                    action-label: (root.chinese ? "打开收藏标签 " : "Open favorite label ") + item.name;
                     accessible-description: item.count;
                     Text {
                         x: entry.inset;
@@ -1504,9 +1521,9 @@ component DesignThemePanel inherits VerticalLayout {
                 if !item.system: Action {
                     x: entry.tools-left + root.tool-width; y: entry.tools-top; width: root.tool-width; height: root.tool-width;
                     subtle: true; icon: @image-url("icons/more-horizontal.svg");
-                    action-label: (root.chinese ? "管理设计主题 " : "Manage design theme ") + item.name;
+                    action-label: (root.chinese ? "管理收藏标签 " : "Manage favorite label ") + item.name;
                     enabled: root.writable;
-                    Tooltip { text: root.chinese ? @markdown("管理设计主题") : @markdown("Manage design theme"); }
+                    Tooltip { text: root.chinese ? @markdown("管理收藏标签") : @markdown("Manage favorite label"); }
                     clicked => { root.manage(item, {x: self.absolute-position.x, y: self.absolute-position.y + self.height}); }
                 }
             }
@@ -3097,6 +3114,7 @@ export component AppWindow inherits Window {
     out property <bool> background-blocked: root.ai-batch-blocked || root.search-workspace-loading;
     in property <string> selected-id: "";
     property <AudioRow> context-file;
+    private property <Point> context-anchor;
     property <FolderRow> context-folder;
     property <int> filter-count: (root.sample-filter > 0 ? 1 : 0) + (root.bit-filter > 0 ? 1 : 0) + (root.channel-filter > 0 ? 1 : 0) + (root.favorites-only ? 1 : 0) + (root.tagged-only ? 1 : 0) + (root.tag-filter != "" ? max(1, root.tag-term-count) : 0) + (root.color-filter != "" ? 1 : 0) + (root.album-filter != "" ? 1 : 0) + (root.duration-min != "" || root.duration-max != "" ? 1 : 0);
     callback file-action-requested(string, int);
@@ -3107,6 +3125,8 @@ export component AppWindow inherits Window {
     in property <string> theme-total;
     in property <[DesignThemeRow]> design-themes;
     in property <bool> themes-supported: true;
+    in property <string> theme-load-error;
+    in property <bool> legacy-favorites;
     in property <bool> themes-loading;
     in property <string> theme-preview;
     in property <string> theme-preview-detail;
@@ -3133,11 +3153,6 @@ export component AppWindow inherits Window {
     callback theme-cancel();
     function theme-picker(mode:string, audio:string, px:length, py:length) {
         if !root.theme-writable { return; }
-        if !root.themes-supported && mode=="single" {
-            if root.selected-id==audio { root.favorite-set-requested(audio,!root.edit-favorite); }
-            else { root.file-action-requested(audio,5); }
-            return;
-        }
         root.theme-x=px; root.theme-y=py;
         root.theme-mode=mode; root.theme-audio=audio; root.theme-target=""; root.theme-name="";
         root.theme-stage=1;
@@ -3284,6 +3299,7 @@ export component AppWindow inherits Window {
     }
     public function show-file-menu(row: AudioRow, position: Point) {
         root.context-file = row;
+        root.context-anchor = position;
         file-menu.show({x: position.x - file-menu.absolute-position.x, y: position.y - file-menu.absolute-position.y});
     }
     // A header cycles ascending → descending → the default order (relevance with a
@@ -3587,12 +3603,12 @@ export component AppWindow inherits Window {
         Menu { title: root.chinese ? "编辑" : "Edit"; enabled: root.menu-ready;
             MenuItem { title: root.chinese ? "查看 / 编辑 Metadata" : "View / edit Metadata"; enabled: root.menu-ready && root.has-selection; activated => { root.edit-sound-annotations(); } }
             MenuItem { title: root.chinese ? "保存 Metadata" : "Save Metadata"; enabled: root.menu-ready && root.has-selection && root.metadata-dirty; shortcut: @keys(Control + S); activated => { root.save-metadata-requested(); } }
-            MenuItem { title: root.chinese ? "将已选项加入设计主题…" : "Add selection to design theme…"; enabled: root.checked-count>0 && root.theme-writable && root.themes-supported; activated => { root.theme-picker("selection","",root.width/2,root.height/3); } }
+            MenuItem { title: root.chinese ? "将已选项加入收藏标签…" : "Add selection to favorite label…"; enabled: root.checked-count>0 && root.theme-writable; activated => { root.theme-picker("selection","",root.width/2,root.height/3); } }
             MenuItem { title: root.checked-count > 0 ? (root.chinese ? "批量标注已勾选项 (" + root.checked-count + ")…" : "Batch edit checked (" + root.checked-count + ")…") : (root.chinese ? "批量标注已勾选项…" : "Batch edit checked…"); enabled: root.menu-ready && root.checked-count > 0 && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.open-batch(); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "全选" : "Select all"; enabled: root.menu-ready; activated => { root.check-current-page(); } }
             MenuItem { title: root.chinese ? "取消全部勾选" : "Clear checked"; enabled: root.menu-ready && root.checked-count > 0; activated => { root.check-page-requested(false); } }
-            MenuItem { title: root.chinese ? "加入设计主题…" : "Add to design theme…"; enabled: root.has-selection && root.theme-writable; activated => { root.theme-picker("single",root.selected-id,root.width/2,root.height/3); } }
+            MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.has-selection && root.theme-writable; activated => { root.theme-picker("single",root.selected-id,root.width/2,root.height/3); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "复制所选文件路径" : "Copy selected file path"; enabled: root.menu-ready && root.has-selection; activated => { root.copy-text(root.selected-path); } }
             MenuItem { title: (root.native-macos ? (root.chinese ? "在访达中显示" : "Reveal in Finder") : (root.chinese ? "在资源管理器中定位" : "Reveal in Explorer")) + root.ro-suffix; enabled: root.menu-ready && root.has-selection && !root.remote-mode; activated => { root.file-action-requested(root.selected-id, 2); } }
@@ -4074,7 +4090,7 @@ main-scroll := ScrollView {
                     if root.checked-count > 1: selection-actions := Action { text-module: 2;
                         width: 108px * Theme.ui-scale; active: true; dropdown: true;
                         label: root.checked-count + (root.chinese ? " 条已选" : " selected");
-                        clicked => { selection-menu.show({x: self.absolute-position.x, y: self.absolute-position.y + self.height}); }
+                        clicked => { root.context-anchor = {x: self.absolute-position.x, y: self.absolute-position.y + self.height}; selection-menu.show(root.context-anchor); }
                     }
                     if root.checked-count > 1 && root.wide-layout: Action { text-module: 2; width: 86px * Theme.ui-scale; enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked; label: root.chinese ? "批量标注" : "Batch edit"; clicked => { root.open-batch(); } }
                     if root.checked-count > 1 && root.wide-layout: Action { text-module: 2; width: 64px * Theme.ui-scale; subtle: true; enabled: !root.background-blocked && root.removal-allowed; label: root.chinese ? "移除" : "Remove"; clicked => { root.library-action(11); } }
@@ -4085,7 +4101,7 @@ main-scroll := ScrollView {
                         accessible-role: none;
                         HorizontalLayout { padding: 2px * Theme.ui-scale; spacing: 2px * Theme.ui-scale;
                             FavoriteAllAction { action-label: root.chinese ? "全部收藏" : "Add all";
-                                enabled: root.theme-writable && root.themes-supported && !root.searching && root.rows.length>0;
+                                enabled: root.theme-writable && !root.searching && root.rows.length>0;
                                 clicked => { root.theme-picker("results","",self.absolute-position.x,self.absolute-position.y+self.height); }
                             }
 
@@ -4314,7 +4330,8 @@ main-scroll := ScrollView {
                                     }
                                     IconSegment { x: 2px * Theme.ui-scale; y: (parent.height - self.height) / 2;
                                         icon: row.favorite ? @image-url("icons/task-star-filled.svg") : @image-url("icons/star.svg"); active: row.favorite; active-ink: Theme.text(2, 13, Theme.apricot);
-                                        label: (root.chinese ? "设计主题：" : "Design theme: ") + row.name;
+                                        label: (root.chinese ? "收藏标签：" : "Favorite label: ") + row.name;
+                                        right-click-opens: true;
                                         enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked;
                                         clicked => { root.theme-picker("single",row.id,self.absolute-position.x,self.absolute-position.y+self.height); }
                                     }
@@ -4501,7 +4518,7 @@ main-scroll := ScrollView {
                                             width: 24px * Theme.ui-scale; height: 22px * Theme.ui-scale; border-radius: 11px * Theme.ui-scale;
                                             enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked;
                                             glyph: root.edit-favorite ? "★" : "☆"; glyph-color: root.edit-favorite ? Theme.accent : Theme.dim;
-                                            label: root.chinese ? "加入设计主题" : "Add to design theme";
+                                            label: root.chinese ? "加入收藏标签" : "Add to favorite label";
                                             clicked => { root.theme-picker("single",root.selected-id,self.absolute-position.x,self.absolute-position.y+self.height); }
                                         }
                                     }
@@ -4968,7 +4985,7 @@ main-scroll := ScrollView {
                         if root.checked-count > 1: studio-selection-actions := StudioAction { text-module: 2;
                             width: 108px * Theme.ui-scale; active: true; dropdown: true;
                             label: root.checked-count + (root.chinese ? " 条已选" : " selected");
-                            clicked => { selection-menu.show({x: self.absolute-position.x, y: self.absolute-position.y + self.height}); }
+                            clicked => { root.context-anchor = {x: self.absolute-position.x, y: self.absolute-position.y + self.height}; selection-menu.show(root.context-anchor); }
                         }
                         if root.checked-count > 1 && root.wide-layout: StudioAction { text-module: 2; width: 86px * Theme.ui-scale; enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked; label: root.chinese ? "批量标注" : "Batch edit"; clicked => { root.open-batch(); } }
                         if root.checked-count > 1 && root.wide-layout: StudioAction { text-module: 2; width: 64px * Theme.ui-scale; subtle: true; enabled: !root.background-blocked && root.removal-allowed; label: root.chinese ? "移除" : "Remove"; clicked => { root.library-action(11); } }
@@ -4980,7 +4997,7 @@ main-scroll := ScrollView {
                             accessible-role: none;
                             HorizontalLayout { padding: 2px * Theme.ui-scale; spacing: 2px * Theme.ui-scale;
                                 FavoriteAllAction { action-label: root.chinese ? "全部收藏" : "Add all";
-                                    enabled: root.theme-writable && root.themes-supported && !root.searching && root.rows.length>0;
+                                    enabled: root.theme-writable && !root.searching && root.rows.length>0;
                                 clicked => { root.theme-picker("results","",self.absolute-position.x,self.absolute-position.y+self.height); }
                                 }
 
@@ -5191,7 +5208,8 @@ main-scroll := ScrollView {
                                     }
                                     StudioIconSegment { x: 2px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 30px * Theme.ui-scale; height: 28px * Theme.ui-scale;
                                         icon: row.favorite ? @image-url("icons/task-star-filled.svg") : @image-url("icons/star.svg"); active: row.favorite; highlighted: root.selected-row == index; indicator-only: true;
-                                        label: (root.chinese ? "设计主题：" : "Design theme: ") + row.name;
+                                        label: (root.chinese ? "收藏标签：" : "Favorite label: ") + row.name;
+                                        right-click-opens: true;
                                         enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked;
                                         clicked => { root.theme-picker("single",row.id,self.absolute-position.x,self.absolute-position.y+self.height); }
                                     }
@@ -5380,7 +5398,7 @@ main-scroll := ScrollView {
                                 ChipButton { width: 22px * Theme.ui-scale; height: 22px * Theme.ui-scale;
                                     enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked;
                                     glyph: root.edit-favorite ? "★" : "☆"; glyph-color: root.edit-favorite ? Theme.accent : Theme.dim;
-                                    label: root.chinese ? "加入设计主题" : "Add to design theme";
+                                    label: root.chinese ? "加入收藏标签" : "Add to favorite label";
                                     clicked => { root.theme-picker("single",root.selected-id,self.absolute-position.x,self.absolute-position.y+self.height); }
                                 }
                             }
@@ -5605,7 +5623,7 @@ main-scroll := ScrollView {
     }
     selection-menu := ContextMenuArea { x: 0px; y: 0px; width: 0px; height: 0px;
         Menu {
-            MenuItem { title: root.chinese ? "加入设计主题…" : "Add to design theme…"; enabled: root.theme-writable && root.themes-supported; activated => { root.theme-picker("selection","",root.width/2,root.height/3); } }
+            MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.theme-writable; activated => { root.theme-picker("selection","",root.context-anchor.x,root.context-anchor.y); } }
             MenuItem { title: root.chinese ? "批量标注" : "Batch edit"; enabled: root.checked-count > 1 && !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.open-batch(); } }
             MenuItem { title: root.chinese ? "清除选择" : "Clear selection"; enabled: !root.background-blocked; activated => { root.check-page-requested(false); } }
             MenuItem { title: (root.chinese ? "移除已勾选的 " + root.checked-count + " 项（保留源音频文件）…" : "Remove " + root.checked-count + " checked records (keep source files)…") + root.removal-suffix; enabled: !root.background-blocked && root.removal-allowed; activated => { root.library-action(11); } }
@@ -5618,7 +5636,7 @@ main-scroll := ScrollView {
             MenuItem { title: root.chinese ? "试听" : "Audition"; enabled: !root.context-file.missing; activated => { root.file-action(0); } }
             MenuItem { title: root.chinese ? "查看 / 编辑 Metadata" : "View / edit Metadata"; activated => { root.show-details-page(); root.file-action(1); } }
             MenuSeparator { }
-            MenuItem { title: root.chinese ? "加入设计主题…" : "Add to design theme…"; enabled: root.theme-writable; activated => { root.theme-picker("single",root.context-file.id,root.width/2,root.height/3); } }
+            MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.theme-writable; activated => { root.theme-picker("single",root.context-file.id,root.context-anchor.x,root.context-anchor.y); } }
             MenuSeparator { }
             MenuItem { title: (root.native-macos ? (root.chinese ? "在访达中显示" : "Reveal in Finder") : (root.chinese ? "在资源管理器中定位" : "Reveal in Explorer")) + root.ro-suffix; enabled: !root.remote-mode; activated => { root.file-action(2); } }
             MenuItem { title: root.chinese ? "复制完整路径" : "Copy full path"; activated => { root.copy-text(root.context-file.file-path); } }
@@ -5703,8 +5721,8 @@ main-scroll := ScrollView {
     }
     theme-manage-menu := ContextMenuArea { x: 0px; y: 0px; width: 0px; height: 0px;
         Menu {
-            MenuItem { title: root.chinese ? "重命名主题…" : "Rename theme…"; activated => { root.theme-stage=3; } }
-            MenuItem { title: root.chinese ? "删除主题…" : "Delete theme…"; activated => { root.theme-stage=4; } }
+            MenuItem { title: root.chinese ? "重命名收藏标签…" : "Rename favorite label…"; activated => { root.theme-stage=3; } }
+            MenuItem { title: root.chinese ? "删除收藏标签…" : "Delete favorite label…"; activated => { root.theme-stage=4; } }
         }
     }
     theme-dialog := FocusScope {
@@ -5720,9 +5738,12 @@ main-scroll := ScrollView {
             TouchArea { clicked => { if root.theme-stage==1 { root.dismiss-theme(); } } }
             Rectangle {
                 width: min((root.theme-stage==1 ? 248px : 410px) * Theme.ui-scale, parent.width - 24px);
-                height: min(parent.height - 24px, (root.theme-stage==1 ? min(370px, 88px + max(1,root.design-themes.length) * 31px) : root.theme-stage==6 ? 178px : 190px) * Theme.ui-scale);
+                height: min(parent.height - 24px, (root.theme-stage==1
+                    ? (!root.themes-supported ? 176px : min(370px, 88px + max(1,root.design-themes.length) * 31px))
+                    : root.theme-stage==6 ? 178px : 190px) * Theme.ui-scale);
                 x: root.theme-stage==1 ? max(8px,min(root.theme-x,parent.width - self.width - 8px)) : (parent.width - self.width)/2;
-                y: root.theme-stage==1 ? max(8px,min(root.theme-y,parent.height - self.height - 8px)) : (parent.height - self.height)/2;
+                y: root.theme-stage==1 ? max(8px, root.theme-y + self.height + 8px <= parent.height
+                    ? root.theme-y : root.theme-y - self.height - 32px * Theme.ui-scale) : (parent.height - self.height)/2;
                 background: Theme.panel; border-radius: 8px * Theme.ui-scale; border-width: 1px; border-color: Theme.strong-border;
                 TouchArea { }
                 VerticalLayout {
@@ -5733,16 +5754,41 @@ main-scroll := ScrollView {
                         padding-left: root.theme-stage==1 ? 8px * Theme.ui-scale : 0px;
                         Text { horizontal-stretch: 1; color: root.theme-stage==1 ? Theme.dim : Theme.ink;
                             font-size: Theme.font(root.theme-stage==1 ? 11 : 14); font-weight: 600; vertical-alignment: center; overflow: elide;
-                            text: root.theme-stage==2 ? (root.chinese ? "新建设计主题" : "New design theme")
-                                : root.theme-stage==3 ? (root.chinese ? "重命名主题" : "Rename theme")
-                                : root.theme-stage==4 ? (root.chinese ? "删除主题" : "Delete theme")
+                            text: root.theme-stage==2 ? (root.chinese ? "新建收藏标签" : "New favorite label")
+                                : root.theme-stage==3 ? (root.chinese ? "重命名收藏标签" : "Rename favorite label")
+                                : root.theme-stage==4 ? (root.chinese ? "删除收藏标签" : "Delete favorite label")
                                 : root.theme-stage==6 ? (root.chinese ? "确认全部收藏" : "Confirm adding all results")
-                                : root.theme-mode=="results" ? (root.chinese ? "全部收藏到设计主题" : "Add all results to theme")
-                                : root.theme-mode=="selection" ? (root.chinese ? "加入设计主题 · " : "Add selection · ") + root.checked-count
-                                : (root.chinese ? "加入设计主题" : "Add to design theme"); }
+                                : root.theme-mode=="results" ? (root.chinese ? "全部收藏到收藏标签" : "Add all results to label")
+                                : root.theme-mode=="selection" ? (root.chinese ? "加入收藏标签 · " : "Add selection · ") + root.checked-count
+                                : (root.chinese ? "加入收藏标签" : "Add to favorite label"); }
                     }
                     if root.theme-stage==1: Rectangle { height: 1px; background: Theme.border; }
-                    if root.theme-stage==1: ScrollView {
+                    if root.theme-stage==1 && !root.themes-supported: VerticalLayout {
+                        vertical-stretch: 1; padding: 6px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
+                        Text {
+                            vertical-stretch: 1; vertical-alignment: center; wrap: word-wrap;
+                            font-size: Theme.font(12); color: Theme.dim;
+                            text: root.themes-loading ? (root.chinese ? "正在读取收藏标签…" : "Loading favorite labels…") : root.theme-load-error;
+                        }
+                        if root.legacy-favorites && root.theme-mode=="single": Action {
+                            label: root.chinese ? "切换旧版星标" : "Toggle legacy star";
+                            enabled: !root.themes-loading;
+                            clicked => {
+                                root.dismiss-theme();
+                                if root.selected-id==root.theme-audio { root.favorite-set-requested(root.theme-audio,!root.edit-favorite); }
+                                else { root.file-action-requested(root.theme-audio,5); }
+                            }
+                        }
+                        Action {
+                            label: root.chinese ? "重试" : "Retry"; enabled: !root.themes-loading;
+                            clicked => { root.theme-load(root.theme-audio); }
+                        }
+                    }
+                    if root.theme-stage==1 && root.themes-supported && root.design-themes.length==0: Text {
+                        text: root.chinese ? "正在读取收藏标签…" : "Loading favorite labels…";
+                        color: Theme.dim; font-size: Theme.font(12); horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    if root.theme-stage==1 && root.themes-supported && root.design-themes.length>0: ScrollView {
                         vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
                         VerticalLayout {
                             alignment: start; spacing: 1px * Theme.ui-scale;
@@ -5765,10 +5811,11 @@ main-scroll := ScrollView {
                             }
                         }
                     }
-                    if root.theme-stage==1: Rectangle { height: 1px; background: Theme.border; }
-                    if root.theme-stage==1: Action {
+                    if root.theme-stage==1 && root.themes-supported: Rectangle { height: 1px; background: Theme.border; }
+                    if root.theme-stage==1 && root.themes-supported: Action {
                         height: 30px * Theme.ui-scale; subtle: true;
-                        action-label: root.chinese ? "新建主题并加入" : "Create theme and add";
+                        enabled: !root.themes-loading;
+                        action-label: root.chinese ? "新建收藏标签并加入" : "Create label and add";
                         Image { x: 7px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 14px * Theme.ui-scale; height: self.width;
                             source: @image-url("icons/plus.svg"); colorize: Theme.dim; }
                         Text { x: 29px * Theme.ui-scale; text: parent.action-label; color: Theme.ink; height: parent.height;
@@ -5776,11 +5823,11 @@ main-scroll := ScrollView {
                         clicked => { root.create-theme(root.theme-mode); }
                     }
                     Rectangle { visible: root.theme-stage==2 || root.theme-stage==3; height: self.visible ? 40px * Theme.ui-scale : 0px;
-                        theme-input := LineEdit { text-module: 1; text <=> root.theme-name; input-label: root.chinese ? "主题名称" : "Theme name"; accepted => { root.apply-theme(); } }
+                        theme-input := LineEdit { text-module: 1; text <=> root.theme-name; input-label: root.chinese ? "收藏标签名称" : "Favorite label name"; accepted => { root.apply-theme(); } }
                     }
                     if root.theme-stage==4 || root.theme-stage==5: Text {
                         vertical-stretch: 1; wrap: word-wrap; color: Theme.ink; font-size: Theme.font(13); vertical-alignment: center;
-                        text: root.theme-stage==4 ? (root.chinese ? "删除「"+root.theme-name+"」？仅属于该主题的音效会转入 Default。" : "Delete “"+root.theme-name+"”? Sounds only in this theme move to Default.")
+                        text: root.theme-stage==4 ? (root.chinese ? "删除「"+root.theme-name+"」？仅属于该收藏标签的音效会转入 Default。" : "Delete “"+root.theme-name+"”? Sounds only in this label move to Default.")
                           : (root.chinese ? "正在统计全部匹配音效…" : "Counting all matching sounds…");
                     }
                     if root.theme-stage==6: VerticalLayout {
@@ -5793,7 +5840,7 @@ main-scroll := ScrollView {
                     }
                     if root.theme-stage>1: HorizontalLayout { height: 32px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
                         Rectangle { horizontal-stretch: 1; }
-                        Action { width: 84px * Theme.ui-scale; label: root.chinese ? "取消" : "Cancel"; action-label: root.chinese ? "取消主题操作" : "Cancel theme action"; clicked => { root.dismiss-theme(); } }
+                        Action { width: 84px * Theme.ui-scale; label: root.chinese ? "取消" : "Cancel"; action-label: root.chinese ? "取消收藏标签操作" : "Cancel label action"; clicked => { root.dismiss-theme(); } }
                         if root.theme-stage!=5: Action { width: 112px * Theme.ui-scale; primary: true;
                             label: root.theme-stage==4 ? (root.chinese ? "删除" : "Delete") : root.theme-stage==6 ? (root.chinese ? "确认加入" : "Add all") : (root.chinese ? "保存" : "Save");
                             enabled: root.theme-stage>=4 || root.theme-name!="";

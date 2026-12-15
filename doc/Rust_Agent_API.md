@@ -153,9 +153,9 @@ AudioLibCli agent build-peaks --ref <asset_ref> --mode private --loudness
 
 每批最多 100 项。copy 原样复制，slice 输出 WAV。区间左闭右开，秒数换算到源帧，保留原采样率和声道。服务器短 PCM 片段可按原件版本分段读取，无法使用时走完整原件。桌面试听的变速、变调和混单声道不应用到交付文件。发布时同名自动编号，保持既有文件与源素材不变。逐项检查 `success`、`path`、`range`、`frames` 和错误码。默认附带 JSON 清单，`manifest=false` 可关闭。遇到部分失败只重试失败项。
 
-## 设计主题
+## 收藏标签
 
-在「收藏 → 设计主题」点击名称右侧的复制图标，即可取得当前安装的只读命令。主题固定在所属库，改名后原命令仍有效。服务器模式读取本机已同步快照，跨设备更新按现有同步策略生效。
+在「收藏 → 收藏标签」点击名称右侧的复制图标，即可取得当前安装的只读命令。收藏标签固定在所属库，改名后原命令仍有效。服务器模式读取本机已同步快照，跨设备更新按现有同步策略生效。
 
 ```text
 AudioLibCli agent describe theme
@@ -170,7 +170,7 @@ AudioLibCli agent theme delete --source <source> --id <uuid> --confirm
 
 - `list` 返回 themes。`show` 返回 theme、items、total_count、offset 和下一页 next_offset，末页为 null。清单包含所有音频格式和缺失记录。请先检查 missing 再试听。
 - `add` 和 `remove` 的标准输入为 `{"refs":["<asset_ref>"]}`，每次 1 至 100 条，同批原子提交。使用同一来源，跨库、失效引用会被拒绝。写入结果包含 id、changed 和 skipped。
-- 已有星标进入 `Default`。一条音效可以属于多个主题，移出最后一个主题后取消星标。删除自定义主题时仅属于该主题的音效转入 `Default`。旧版 favorite=false 无法移除自定义主题中的成员。
+- 已有星标进入 `Default`。一条音效可以属于多个收藏标签，移出最后一个收藏标签后取消星标。删除自定义收藏标签时仅属于该收藏标签的音效转入 `Default`。旧版 favorite=false 无法移除自定义收藏标签中的成员。
 - 桌面运行时写入走同一实例的 IPC，关闭后 CLI 直接走本地库或服务器 API。切库、版本冲突或写入结果不确定时，先核对来源和同步状态再重读清单。
 
 ## 桌面与写操作

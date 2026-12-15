@@ -1161,16 +1161,16 @@ impl Controller {
                 .map(|row| row.name.to_string())
                 .unwrap_or_else(|| {
                     if chinese {
-                        "设计主题"
+                        "收藏标签"
                     } else {
-                        "Design theme"
+                        "Favorite label"
                     }
                     .to_owned()
                 });
             let label = if chinese {
-                "设计主题"
+                "收藏标签"
             } else {
-                "Design theme"
+                "Favorite label"
             };
             display.summary.push_str(&format!("\n{label} · {name}"));
             if display.index_name.is_empty() {

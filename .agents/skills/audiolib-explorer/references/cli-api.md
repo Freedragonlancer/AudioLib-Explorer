@@ -6,8 +6,8 @@
 - 远程库启动升级期间可能暂时返回 `503 UNAVAILABLE`。保留原来源，稍后有限次重试，持续失败就报告。若诊断能看到 `library_schema=9` 和快照 `schema_version=8`，可能正在使用仅含 WAV 的兼容快照。找不到非 WAV 素材时先确认客户端能力和快照范围。不要代替管理员迁移、回滚或删除缓存。
 - `waveform --ref <asset_ref>` 和 `reapeaks --path <file.reapeaks>` 的分桶、区间、摘要与版本兼容见 [Waveform 分析](waveform.md)。`build-peaks` 可以显式创建本机缓存，默认工作流只查已有缓存。`INVALID_PEAKS` 表示缓存损坏或不受支持，`INVALID_WAVEFORM` 表示波形结构或覆盖异常，不能当成静音。
 - `info --ref <asset_ref>` 获取完整 Metadata。不要用服务器记录里的 file_path 当作本机路径。STALE_ASSET、SOURCE_CHANGED 或 STALE_SELECTION 需要重新查找或重新读取选区。
-- 用户提供设计主题时，先核对 CLI、来源与数据目录。用 `agent theme list` 查找主题，`agent theme show --source <source> --id <uuid>` 读取成员，按 next_offset 续页。名称可能改变，用 id 定位。通过 items 中的 asset_ref 继续操作。
-- 仅按明确请求维护主题。`agent theme create --name <name>` 新建，`rename --id <uuid> --name <name>` 改名。用 `agent theme add --id <uuid> --input -` 或 `remove` 传入 `{"refs":["<asset_ref>"]}`，每次最多 100 条。始终沿用同一 --source。移出最后一个主题会取消星标。`agent theme delete --id <uuid> --confirm` 删除自定义主题，孤立成员转入 `Default`。
+- 用户提供收藏标签时，先核对 CLI、来源与数据目录。用 `agent theme list` 查找收藏标签，`agent theme show --source <source> --id <uuid>` 读取成员，按 next_offset 续页。名称可能改变，用 id 定位。通过 items 中的 asset_ref 继续操作。
+- 仅按明确请求维护收藏标签。`agent theme create --name <name>` 新建，`rename --id <uuid> --name <name>` 改名。用 `agent theme add --id <uuid> --input -` 或 `remove` 传入 `{"refs":["<asset_ref>"]}`，每次最多 100 条。始终沿用同一 --source。移出最后一个收藏标签会取消星标。`agent theme delete --id <uuid> --confirm` 删除自定义收藏标签，孤立成员转入 `Default`。
 - 仅按明确请求执行 `edit --input -`，例如 `{"refs":["<asset_ref>"],"favorite":true,"tags":"review","tag_mode":"append"}`。标签默认为追加，可显式 remove 或 replace。notes 与 color 会替换现值，先确认覆盖意图。
 - 仅按明确请求执行本地 `scan --path <dir>` 或服务器 `sync`，默认增量。不要擅自执行全量扫描、数据库维护、移除、迁移或应用设置修改。
 
