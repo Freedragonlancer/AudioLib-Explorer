@@ -5491,6 +5491,8 @@ mod tests {
         let provider = Arc::new(SqliteProvider::open_read_only(&snapshot).unwrap());
         let file = provider.search(&SearchRequest::default()).unwrap().results[0].clone();
         let mut config = AppConfig::load_in(preferences.clone()).unwrap();
+        // Check the English offline notice independently of the Windows locale.
+        config.language = "en".into();
         config.data_source.mode = DataSourceMode::Server;
         config.data_source.server_url = "http://127.0.0.1:9".into();
         let local_database = config.paths.database.clone();

@@ -571,7 +571,12 @@ impl Controller {
         let local_count = settings.local_libraries.len();
         drop(config);
         ui.set_sm_local_count(local_count as i32);
-        ui.set_sm_sources(ModelRc::new(VecModel::from(rows)));
+        crate::controller::publish_stable_rows(
+            ui.get_sm_sources(),
+            rows,
+            |a, b| a.kind == b.kind && a.id == b.id,
+            |model| ui.set_sm_sources(model),
+        );
         ui.set_sm_selected(selected);
         ui.set_sm_local_path(
             if chinese {
@@ -2407,7 +2412,12 @@ impl Controller {
                 .iter()
                 .map(|root| SharedString::from(root.name.clone()))
                 .collect();
-            ui.set_sm_roots(ModelRc::new(VecModel::from(rows)));
+            crate::controller::publish_stable_rows(
+                ui.get_sm_roots(),
+                rows,
+                |a, b| a.name == b.name && a.path == b.path,
+                |model| ui.set_sm_roots(model),
+            );
             c.remote.lock().unwrap().manager.roots = page.roots.clone();
             if ui.get_sm_root_selected() < 0
                 || ui.get_sm_root_selected() as usize >= page.roots.len()
@@ -2415,7 +2425,9 @@ impl Controller {
                 ui.set_sm_root_selected(if page.roots.is_empty() { -1 } else { 0 });
             }
             let previous = ui.get_sm_scan_root();
-            ui.set_sm_root_names(ModelRc::new(VecModel::from(names)));
+            if !ui.get_sm_root_names().iter().eq(names.iter().cloned()) {
+                ui.set_sm_root_names(ModelRc::new(VecModel::from(names)));
+            }
             if previous >= 0 && (previous as usize) < page.roots.len() {
                 ui.set_sm_scan_root(previous);
             } else {

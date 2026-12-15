@@ -1033,7 +1033,7 @@ impl Controller {
             scope: search_scope_from_index(ui.get_search_scope_index()),
             folder: tree
                 .selected
-                .and_then(|id| tree.known.get(&id).map(folder_ref))
+                .and_then(|id| tree.known.get(&id).map(|folder| folder_ref(folder)))
                 .or_else(|| {
                     previous
                         .as_ref()
@@ -1209,27 +1209,37 @@ impl Controller {
                 }
             })
             .collect::<Vec<_>>();
+        let favorites = state
+            .workspace
+            .favorites
+            .iter()
+            .map(|saved| {
+                let mut display = presentation::saved_presentation(saved, chinese);
+                apply_theme(&mut display, &saved.definition.filters);
+                crate::SavedSearchTaskRow {
+                    id: saved.id.as_str().into(),
+                    name: display.name.into(),
+                    query: saved.definition.query.as_str().into(),
+                    index_name: display.index_name.into(),
+                    library_index: display.library_index,
+                    summary: display.summary.into(),
+                }
+            })
+            .collect::<Vec<_>>();
+        drop(state);
         ui.set_active_search_task_index(rows.iter().position(|row| row.active).unwrap_or(0) as i32);
-        ui.set_search_tasks(ModelRc::new(VecModel::from(rows)));
-        ui.set_saved_search_tasks(ModelRc::new(VecModel::from(
-            state
-                .workspace
-                .favorites
-                .iter()
-                .map(|saved| {
-                    let mut display = presentation::saved_presentation(saved, chinese);
-                    apply_theme(&mut display, &saved.definition.filters);
-                    crate::SavedSearchTaskRow {
-                        id: saved.id.as_str().into(),
-                        name: display.name.into(),
-                        query: saved.definition.query.as_str().into(),
-                        index_name: display.index_name.into(),
-                        library_index: display.library_index,
-                        summary: display.summary.into(),
-                    }
-                })
-                .collect::<Vec<_>>(),
-        )));
+        publish_stable_rows(
+            ui.get_search_tasks(),
+            rows,
+            |a, b| a.id == b.id,
+            |model| ui.set_search_tasks(model),
+        );
+        publish_stable_rows(
+            ui.get_saved_search_tasks(),
+            favorites,
+            |a, b| a.id == b.id,
+            |model| ui.set_saved_search_tasks(model),
+        );
     }
 
     pub(super) fn set_search_task_limit(&self, limit: i32) {
@@ -2090,7 +2100,7 @@ impl Controller {
                 tree.known = Arc::new(
                     folders
                         .iter()
-                        .map(|folder| (folder.id, folder.clone()))
+                        .map(|folder| (folder.id, Arc::new(folder.clone())))
                         .collect(),
                 );
                 tree.matches = Arc::new(folders);

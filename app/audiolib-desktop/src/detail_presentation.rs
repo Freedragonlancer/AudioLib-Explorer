@@ -6,8 +6,9 @@ use crate::{AppWindow, DisplayTagRow};
 use audiolib_core::AudioFile;
 use slint::{Model, ModelRc, SharedString, VecModel};
 
-/// Ordered display tags, preserving the core's user/source merge and multiword labels.
-pub(crate) fn labels(file: &AudioFile) -> Vec<SharedString> {
+/// Ordered user and source labels. The boundary lets the table keep the
+/// original spelling and spacing of user tags without parsing Metadata twice.
+pub(crate) fn labels(file: &AudioFile) -> (Vec<SharedString>, usize) {
     let mut output = file
         .tags
         .split(',')
@@ -15,6 +16,7 @@ pub(crate) fn labels(file: &AudioFile) -> Vec<SharedString> {
         .filter(|tag| !tag.is_empty())
         .map(SharedString::from)
         .collect::<Vec<_>>();
+    let user_count = output.len();
     let mut seen = output
         .iter()
         .map(|tag| tag.to_lowercase())
@@ -24,7 +26,7 @@ pub(crate) fn labels(file: &AudioFile) -> Vec<SharedString> {
             output.push(tag.into());
         }
     }
-    output
+    (output, user_count)
 }
 
 /// Publish parameters from the same validated DTO that supplies the selected file name.
@@ -68,8 +70,11 @@ pub(crate) fn present(ui: &AppWindow, file: &AudioFile) {
         }
         .into(),
     );
-    ui.set_selected_tag_labels(ModelRc::new(VecModel::from(labels(file))));
-    relayout(ui);
+    let (tags, _) = labels(file);
+    if !ui.get_selected_tag_labels().iter().eq(tags.iter().cloned()) {
+        ui.set_selected_tag_labels(ModelRc::new(VecModel::from(tags)));
+        relayout(ui);
+    }
 }
 
 /// Greedily wrap a single selected record's tags using the actual Slint text metrics.
@@ -94,6 +99,15 @@ pub(crate) fn relayout(ui: &AppWindow) {
         }
     }
     ui.set_detail_tag_probe_text("".into());
+    let current = ui.get_selected_tag_rows();
+    if current.row_count() == rows.len()
+        && current
+            .iter()
+            .zip(&rows)
+            .all(|(row, tags)| row.tags.iter().eq(tags.iter().cloned()))
+    {
+        return;
+    }
     ui.set_selected_tag_rows(ModelRc::new(VecModel::from(
         rows.into_iter()
             .map(|tags| DisplayTagRow {

@@ -7,7 +7,7 @@ use audiolib_core::{
     MAX_TAG_TERMS, SearchFilters,
     tag_filter::{self, TagTerm},
 };
-use slint::{Color, ModelRc, VecModel};
+use slint::{Color, Model, ModelRc, VecModel};
 
 /// The terms currently held by the filter page.
 pub(crate) fn terms(ui: &AppWindow) -> Vec<TagTerm> {
@@ -97,6 +97,15 @@ pub(crate) fn relayout(ui: &AppWindow) {
         }
     }
     ui.set_tag_probe_text("".into());
+    let current = ui.get_tag_chip_rows();
+    if current.row_count() == rows.len()
+        && current
+            .iter()
+            .zip(&rows)
+            .all(|(row, chips)| row.chips.iter().eq(chips.iter().cloned()))
+    {
+        return;
+    }
     let rows: Vec<TagChipRow> = rows
         .into_iter()
         .map(|chips| TagChipRow {

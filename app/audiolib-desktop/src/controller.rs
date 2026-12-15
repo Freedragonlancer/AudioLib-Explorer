@@ -658,11 +658,23 @@ struct WaveQueue {
     zoom_motion: f32,
 }
 
+type VisibleFolder = (Arc<Folder>, usize, bool);
+type FolderChildren = HashMap<Option<i64>, Vec<Arc<Folder>>>;
+
+/// Expansion changes visibility, not parentage. Tie the index to the exact
+/// facet allocation so new counts or a different library cannot reuse it.
+#[derive(Default)]
+struct FolderIndex {
+    matches: Weak<Vec<Folder>>,
+    children: FolderChildren,
+}
+
 #[derive(Clone, Default)]
 struct TreeState {
     matches: Arc<Vec<Folder>>,
-    visible: Arc<Vec<(Folder, usize, bool)>>,
-    known: Arc<HashMap<i64, Folder>>,
+    index: Arc<FolderIndex>,
+    visible: Arc<Vec<VisibleFolder>>,
+    known: Arc<HashMap<i64, Arc<Folder>>>,
     stats: Option<audiolib_core::LibraryStats>,
     expanded: HashSet<i64>,
     selected: Option<i64>,
@@ -672,7 +684,7 @@ struct TreeState {
 /// Immutable rows are converted only when Slint's virtualized viewport requests them.
 /// Publishing a large tree therefore does not allocate one UI string set per directory.
 struct FolderTreeModel {
-    visible: Arc<Vec<(Folder, usize, bool)>>,
+    visible: Arc<Vec<VisibleFolder>>,
     expanded: HashSet<i64>,
     /// Facets from which these rows were built. A restored task awaits revalidation.
     matches: Weak<Vec<Folder>>,
@@ -708,11 +720,38 @@ impl Model for FolderTreeModel {
     }
 }
 
+/// Keep existing delegates (including hover, keyboard focus and pending clicks)
+/// only when the same items are still in the same slots.
+fn publish_stable_rows<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    rows: Vec<T>,
+    same_item: impl Fn(&T, &T) -> bool,
+    replace: impl FnOnce(ModelRc<T>),
+) {
+    if current.row_count() != rows.len() || !current.as_any().is::<VecModel<T>>() {
+        replace(ModelRc::new(VecModel::from(rows)));
+        return;
+    }
+    let mut changed = Vec::new();
+    for (index, (before, after)) in current.iter().zip(&rows).enumerate() {
+        if !same_item(&before, after) {
+            replace(ModelRc::new(VecModel::from(rows)));
+            return;
+        }
+        if before != *after {
+            changed.push(index);
+        }
+    }
+    for index in changed {
+        current.set_row_data(index, rows[index].clone());
+    }
+}
+
 /// The breadcrumb remains valid when a selected descendant is hidden by a collapsed parent.
 fn folder_selection(
     selected: Option<i64>,
-    known: &HashMap<i64, Folder>,
-    visible: &[(Folder, usize, bool)],
+    known: &HashMap<i64, Arc<Folder>>,
+    visible: &[VisibleFolder],
 ) -> (i32, Vec<Folder>) {
     let mut crumbs = Vec::new();
     let mut next = selected;
@@ -721,7 +760,7 @@ fn folder_selection(
         if !seen.insert(folder.id) {
             break;
         }
-        crumbs.push(folder.clone());
+        crumbs.push(folder.as_ref().clone());
         next = folder.parent_id;
     }
     crumbs.reverse();
@@ -3485,6 +3524,7 @@ impl Controller {
             // retaining the folder, expansion and page the user was browsing.
             let mut tree = self.tree.lock().unwrap();
             tree.matches = Arc::default();
+            tree.index = Arc::default();
             tree.visible = Arc::default();
             tree.stats = None;
         } else {
@@ -5218,7 +5258,12 @@ impl Controller {
                     }
                 })
                 .collect();
-            ui.set_albums(ModelRc::new(VecModel::from(rows)));
+            publish_stable_rows(
+                previous,
+                rows,
+                |a, b| a.id == b.id,
+                |model| ui.set_albums(model),
+            );
             confirmed
                 .displayed_album_revision
                 .store(facet_revision, Ordering::Release);
@@ -5812,7 +5857,12 @@ impl Controller {
             .as_deref()
             .and_then(|id| rows.iter().position(|row| row.id.as_str() == id))
             .map_or(-1, |index| index as i32);
-        ui.set_local_scan_roots(ModelRc::new(VecModel::from(rows)));
+        publish_stable_rows(
+            ui.get_local_scan_roots(),
+            rows,
+            |a, b| a.id == b.id && a.path == b.path,
+            |model| ui.set_local_scan_roots(model),
+        );
         ui.set_local_scan_root_selected(next_selected);
     }
 
@@ -5821,13 +5871,14 @@ impl Controller {
             return;
         }
         let generation = self.tree_generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let (expanded, selected, matches, known) = {
+        let (expanded, selected, matches, mut known, index) = {
             let tree = self.tree.lock().unwrap();
             (
                 tree.expanded.clone(),
                 tree.selected,
                 tree.matches.clone(),
                 tree.known.clone(),
+                tree.index.clone(),
             )
         };
         let ready_generation = self
@@ -5849,27 +5900,40 @@ impl Controller {
             if c.tree_generation.load(Ordering::Acquire) != generation {
                 return;
             }
-            // Clone owned folder strings on the worker, never under the UI's tree lock.
-            let mut known = known.as_ref().clone();
-            let mut displayed_folders = matches.as_ref().clone();
-            c.hide_removed_folders(&mut displayed_folders);
-            let model_matches = if displayed_folders.len() == matches.len() {
-                Arc::downgrade(&matches)
+            let hidden = c.has_hidden_folders();
+            let index = if !hidden && index.matches.ptr_eq(&Arc::downgrade(&matches)) {
+                index
             } else {
-                Weak::new()
+                let mut displayed = matches.clone();
+                if hidden {
+                    c.hide_removed_folders(Arc::make_mut(&mut displayed));
+                }
+                let known = Arc::make_mut(&mut known);
+                let mut children = FolderChildren::new();
+                for (i, folder) in displayed.iter().enumerate() {
+                    if i % 512 == 0 && c.tree_generation.load(Ordering::Acquire) != generation {
+                        return;
+                    }
+                    let folder = Arc::new(folder.clone());
+                    known.insert(folder.id, folder.clone());
+                    children.entry(folder.parent_id).or_default().push(folder);
+                }
+                Arc::new(FolderIndex {
+                    matches: if hidden {
+                        Weak::new()
+                    } else {
+                        Arc::downgrade(&matches)
+                    },
+                    children,
+                })
             };
-            let mut children = HashMap::<Option<i64>, Vec<Folder>>::new();
-            for folder in displayed_folders {
-                known.insert(folder.id, folder.clone());
-                children.entry(folder.parent_id).or_default().push(folder);
-            }
             let mut visible = Vec::new();
             fn visit(
-                children: &HashMap<Option<i64>, Vec<Folder>>,
+                children: &FolderChildren,
                 parent: Option<i64>,
                 depth: usize,
                 expanded: &HashSet<i64>,
-                visible: &mut Vec<(Folder, usize, bool)>,
+                visible: &mut Vec<VisibleFolder>,
                 seen: &mut HashSet<i64>,
             ) {
                 if depth > 64 {
@@ -5894,7 +5958,7 @@ impl Controller {
                 }
             }
             visit(
-                &children,
+                &index.children,
                 None,
                 0,
                 &expanded,
@@ -5915,11 +5979,12 @@ impl Controller {
                 ui.set_folders(ModelRc::new(FolderTreeModel {
                     visible: visible.clone(),
                     expanded,
-                    matches: model_matches,
+                    matches: index.matches.clone(),
                 }));
                 let mut tree = c2.tree.lock().unwrap();
                 tree.visible = visible;
-                tree.known = Arc::new(known);
+                tree.index = index;
+                tree.known = known;
                 tree.crumbs = crumbs;
                 let stats = tree.stats.clone();
                 drop(tree);
@@ -9623,11 +9688,19 @@ fn publish_list_waveforms(
 ) {
     let rows = ui.get_rows();
     let scale = ui.window().scale_factor();
+    let model = rows.as_any().downcast_ref::<result_rows::ResultModel>();
+    if let Some(model) = model {
+        model.update_scale(scale);
+    }
     for (id, cell) in cells {
         if let Some(&index) = indices.get(&id) {
-            update_result_row(&rows, index, id, |row| {
-                apply_list_waveform(row, &cell, scale);
-            });
+            if let Some(model) = model {
+                model.set_waveform(index, id, cell);
+            } else {
+                update_result_row(&rows, index, id, |row| {
+                    apply_list_waveform(row, &cell, scale);
+                });
+            }
         }
     }
 }
@@ -9858,7 +9931,12 @@ pub(crate) fn publish_wave_target(ui: &AppWindow, view: WaveView, duration: f64)
             tick
         })
         .collect::<Vec<_>>();
-    ui.set_ruler_ticks(ModelRc::new(VecModel::from(ticks)));
+    publish_stable_rows(
+        ui.get_ruler_ticks(),
+        ticks,
+        |_, _| true,
+        |model| ui.set_ruler_ticks(model),
+    );
 }
 
 /// Typed transform fields the engine would reject: bit 1 Pitch, bit 2 Rate.
@@ -10631,14 +10709,30 @@ mod tests {
         assert_eq!(volume_label(gain_from_db(-6.0)).as_str(), "-6.0 dB");
         assert_eq!(volume_label(0.0).as_str(), "−∞ dB");
 
-        let favorite = ElementHandle::find_by_accessible_label(&ui, "Add to favorites")
+        // The inspector now opens a label picker. Neither entry point may
+        // change the file's favorite state before a label is chosen.
+        ui.set_selected_id("42".into());
+        let loads = Rc::new(Cell::new(0));
+        let observed = loads.clone();
+        ui.on_theme_load(move |id| {
+            assert_eq!(id, "42");
+            observed.set(observed.get() + 1);
+        });
+        let favorite = ElementHandle::find_by_accessible_label(&ui, "Add to favorite label")
             .next()
             .unwrap();
         favorite.mock_single_click(PointerEventButton::Left);
-        assert!(ui.get_edit_favorite());
-        assert!(!ui.get_metadata_dirty());
-        favorite.invoke_accessible_default_action();
+        assert_eq!((ui.get_theme_stage(), loads.get()), (1, 1));
         assert!(!ui.get_edit_favorite());
+        assert!(!ui.get_metadata_dirty());
+        ui.set_theme_stage(0);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+        favorite.invoke_accessible_default_action();
+        assert_eq!((ui.get_theme_stage(), loads.get()), (1, 2));
+        assert!(!ui.get_edit_favorite());
+        assert!(!ui.get_metadata_dirty());
+        ui.set_theme_stage(0);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
 
         let transformed = Rc::new(Cell::new(false));
         ui.on_transform_requested({

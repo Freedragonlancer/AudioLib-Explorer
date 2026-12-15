@@ -463,8 +463,12 @@ impl Controller {
                 ui.set_history_next(rows.len() == HISTORY_SIZE);
                 ui.set_history_previous(offset > 0);
                 ui.set_history_page((offset / HISTORY_SIZE + 1).to_string().into());
-                ui.set_history_missing(ModelRc::new(VecModel::from(missing)));
-                ui.set_history_rows(ModelRc::new(VecModel::from(rows)));
+                if !ui.get_history_missing().iter().eq(missing.iter().copied()) {
+                    ui.set_history_missing(ModelRc::new(VecModel::from(missing)));
+                }
+                if !ui.get_history_rows().iter().eq(rows.iter().cloned()) {
+                    ui.set_history_rows(ModelRc::new(VecModel::from(rows)));
+                }
             });
         });
     }

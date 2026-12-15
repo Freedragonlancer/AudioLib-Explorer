@@ -2128,7 +2128,18 @@ export component AppWindow inherits Window {
     in property <[CrumbRow]> crumbs;
     in property <string> library-summary: "";
     in property <string> result-summary: "";
-    private property <string> result-heading: root.searching ? (root.chinese ? "正在检索…" : "Searching…") : root.result-summary;
+    // Fast queries finish before an intermediate heading would be useful.
+    // The actual search state (commands and cancellation) stays immediate.
+    private property <bool> show-search-progress: false;
+    search-progress-delay := Timer {
+        running: false; interval: 100ms;
+        triggered => { self.running = false; root.show-search-progress = root.searching; }
+    }
+    changed searching => {
+        root.show-search-progress = false;
+        search-progress-delay.running = root.searching;
+    }
+    private property <string> result-heading: root.show-search-progress || (root.searching && root.result-summary == "") ? (root.chinese ? "正在检索…" : "Searching…") : root.result-summary;
     in property <string> status: "";
     // Selection-owned remote waits survive unrelated search/sync status updates.
     in property <string> remote-audition-status: "";
@@ -4138,6 +4149,12 @@ main-scroll := ScrollView {
                     }
                     if root.library-sidebar-page != 1: HorizontalLayout { spacing: 4px * Theme.ui-scale; height: 32px * Theme.ui-scale;
                         Action { text-module: 1; horizontal-stretch: 1; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
+                        // Share the toolbar row so progress never moves the folder viewport.
+                        if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
+                            text-module: 1; text: root.folder-progress; font-size: Theme.font(9);
+                            max-width: parent.width * 0.35; overflow: elide; color: Theme.text(1, 6, Theme.accent);
+                            accessible-role: text; accessible-label: self.text;
+                        }
                         if root.library-sidebar-page == 0: FolderDisplayButton { chinese: root.chinese; enabled: !root.background-blocked; show-rating <=> root.folder-show-rating; }
                     }
                     if root.library-sidebar-page == 1: DesignThemePanel {
@@ -4181,11 +4198,6 @@ main-scroll := ScrollView {
                                 }
                             }
                         }
-                    }
-                    if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
-                        text-module: 1; text: root.folder-progress; font-size: Theme.font(9);
-                        color: Theme.text(1, 6, Theme.accent); wrap: word-wrap;
-                        accessible-role: text; accessible-label: self.text;
                     }
                     directory-sections := Rectangle {
                         visible: root.library-sidebar-page != 1;
@@ -4977,7 +4989,9 @@ main-scroll := ScrollView {
             }
         }
         studio-audition-workspace := AuditionWorkspace {
-        min-width: studio-workspace.min-width;
+        // The absolute-positioned dock is outside the pane layout. Include
+        // its measured width so zoomed controls remain reachable by scrolling.
+        min-width: max(studio-workspace.min-width, studio-audition.min-width);
         dragging: studio-audition-height-divider.dragging;
         render-size(w,h) => { root.waveform-resize-requested(w,h); }
         base-height: root.audition-base-height; height-factor: root.audition-height-factor;
@@ -4996,6 +5010,12 @@ main-scroll := ScrollView {
                     StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.library-sidebar-page == 1; enabled: !root.background-blocked; label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "我的收藏" : "My favorites"; clicked => { root.library-sidebar-page = 1; root.favorites-category = 0; root.theme-load(""); } }
                     if root.library-sidebar-page != 1: HorizontalLayout { spacing: 4px * Theme.ui-scale; height: 34px * Theme.ui-scale;
                         StudioAction { text-module: 1; horizontal-stretch: 1; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
+                        // Share the toolbar row so progress never moves the folder viewport.
+                        if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
+                            text-module: 1; text: root.folder-progress; font-size: Theme.font(9);
+                            max-width: parent.width * 0.35; overflow: elide; color: Theme.text(1, 6, Theme.accent);
+                            accessible-role: text; accessible-label: self.text;
+                        }
                         if root.library-sidebar-page == 0: FolderDisplayButton { chinese: root.chinese; enabled: !root.background-blocked; show-rating <=> root.folder-show-rating; }
                     }
                     StudioAction {
@@ -5045,11 +5065,6 @@ main-scroll := ScrollView {
                                 }
                             }
                         }
-                    }
-                    if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
-                        text-module: 1; text: root.folder-progress; font-size: Theme.font(9);
-                        color: Theme.text(1, 6, Theme.accent); wrap: word-wrap;
-                        accessible-role: text; accessible-label: self.text;
                     }
                     studio-directory-sections := Rectangle {
                         visible: root.library-sidebar-page != 1;
