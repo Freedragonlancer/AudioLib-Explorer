@@ -13,6 +13,14 @@ fn enabled() -> bool {
     true
 }
 
+/// Why a local library name cannot be saved, for localized form feedback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalLibraryNameError {
+    Required,
+    TooLong,
+    ControlCharacter,
+}
+
 /// One local sound library, independently named and configured without moving its data.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocalLibrary {
@@ -31,6 +39,19 @@ pub struct LocalLibrary {
 }
 
 impl LocalLibrary {
+    /// Check the same name rules for form drafts and stored registrations.
+    pub fn name_error(name: &str) -> Option<LocalLibraryNameError> {
+        if name.trim().is_empty() {
+            Some(LocalLibraryNameError::Required)
+        } else if name.chars().count() > 64 {
+            Some(LocalLibraryNameError::TooLong)
+        } else if name.chars().any(char::is_control) {
+            Some(LocalLibraryNameError::ControlCharacter)
+        } else {
+            None
+        }
+    }
+
     /// Validate the stored registration without opening or changing the database.
     pub fn validate(&self) -> Result<()> {
         if self.id.is_empty()
@@ -57,7 +78,7 @@ impl LocalLibrary {
 }
 
 fn validate_details(name: &str, description: &str) -> Result<()> {
-    if name.trim().is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+    if LocalLibrary::name_error(name).is_some() {
         return Err(Error::Validation(
             "Local library name requires 1..=64 characters without control characters".into(),
         ));
@@ -602,6 +623,20 @@ mod tests {
         assert_eq!(loaded.data_source.active_source(), server);
         assert!(loaded.local_library(&id).is_none());
         assert_eq!(std::fs::read(&database).unwrap(), b"library annotations");
+    }
+
+    #[test]
+    fn local_library_name_feedback_counts_characters_and_rejects_whitespace() {
+        use LocalLibraryNameError::*;
+        for input in ["", "   ", "\t\u{3000}"] {
+            assert_eq!(LocalLibrary::name_error(input), Some(Required));
+        }
+        assert_eq!(LocalLibrary::name_error(&"声".repeat(64)), None);
+        assert_eq!(LocalLibrary::name_error(&"声".repeat(65)), Some(TooLong));
+        assert_eq!(
+            LocalLibrary::name_error("Field\nFX"),
+            Some(ControlCharacter)
+        );
     }
 
     #[test]

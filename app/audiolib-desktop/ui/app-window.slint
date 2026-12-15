@@ -2871,6 +2871,10 @@ export component AppWindow inherits Window {
     in-out property <bool> sm-local-form: false;
     in-out property <bool> sm-local-editing: false;
     in-out property <string> sm-local-name: "";
+    in property <int> sm-local-name-attempt;
+    pure callback sm-check-local-name(string, bool) -> string;
+    out property <string> sm-local-name-error: root.sm-local-form && root.sm-local-name-attempt > 0
+        ? root.sm-check-local-name(root.sm-local-name, root.chinese) : "";
     in-out property <string> sm-local-description-draft: "";
     in-out property <string> sm-local-path-draft: "";
     in-out property <bool> sm-local-existing: false;
@@ -7688,7 +7692,7 @@ main-scroll := ScrollView {
                                 }
                             }
                             if root.library-visible && root.sm-local-form: VerticalLayout { width: parent.width; height: parent.height; spacing: 8px * Theme.ui-scale;
-                                ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
+                                local-form-scroll := ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
                                     VerticalLayout { padding-right: root.vertical-scrollbar-inset; spacing: 10px * Theme.ui-scale; alignment: start;
                                         SettingsCard {
                                             SettingsSectionHeader {
@@ -7696,8 +7700,42 @@ main-scroll := ScrollView {
                                                 title: root.sm-local-editing ? (root.chinese ? "音效库属性" : "Library details") : (root.chinese ? "新建或添加本地音效库" : "Add a local library");
                                                 description: root.chinese ? "每个本地音效库独立保存音效索引和标注，可在左侧切换。" : "Each local library keeps its own audio index and annotations. Switch libraries in the source list.";
                                             }
-                                            SettingsFieldRow { text-module: 7; label: root.chinese ? "名称" : "Name";
-                                                LineEdit { text-module: 7; horizontal-stretch: 1; enabled: !root.library-busy && !root.ds-applying; text <=> root.sm-local-name; input-label: root.chinese ? "本地音效库名称" : "Local library name"; placeholder-text: root.chinese ? "例如 Foley、环境声" : "For example Foley or Ambience"; }
+                                            VerticalLayout { spacing: 3px * Theme.ui-scale;
+                                                SettingsFieldRow { text-module: 7; label: root.chinese ? "名称（必填）" : "Name (required)";
+                                                    local-name-field := LineEdit {
+                                                        text-module: 7; horizontal-stretch: 1;
+                                                        enabled: !root.library-busy && !root.ds-applying;
+                                                        text <=> root.sm-local-name;
+                                                        input-label: root.chinese ? "本地音效库名称（必填）" : "Local library name (required)";
+                                                        placeholder-text: root.chinese ? "例如 Foley、环境声" : "For example Foley or Ambience";
+                                                        property <int> attempt: root.sm-local-name-attempt;
+                                                        property <int> flashes: 0;
+                                                        changed attempt => {
+                                                            if self.attempt > 0 && root.sm-local-name-error != "" {
+                                                                local-form-scroll.viewport-y = 0px;
+                                                                self.focus();
+                                                                self.flashes = Theme.motion > 0 ? 4 : 0;
+                                                                if self.flashes > 0 { name-flash.restart(); }
+                                                            }
+                                                        }
+                                                        name-flash := Timer {
+                                                            interval: 180ms;
+                                                            running: local-name-field.flashes > 0 && root.sm-local-name-error != "";
+                                                            triggered => { local-name-field.flashes -= 1; }
+                                                        }
+                                                        if root.sm-local-name-error != "": Rectangle {
+                                                            width: parent.width; height: parent.height;
+                                                            border-width: 2px * Theme.ui-scale; border-radius: 4px * Theme.ui-scale;
+                                                            border-color: Theme.danger;
+                                                            opacity: Math.mod(local-name-field.flashes, 2) == 0 ? 1 : 0.3;
+                                                            animate opacity { duration: Theme.motion-fast; }
+                                                        }
+                                                    }
+                                                }
+                                                if root.sm-local-name-error != "": SettingsFieldHintRow {
+                                                    Text { text: root.sm-local-name-error; color: Theme.danger; font-size: Theme.font(11);
+                                                        wrap: word-wrap; horizontal-stretch: 1; }
+                                                }
                                             }
                                             SettingsFieldRow { text-module: 7; label: root.chinese ? "简介" : "Description";
                                                 LineEdit { text-module: 7; horizontal-stretch: 1; enabled: !root.library-busy && !root.ds-applying; text <=> root.sm-local-description-draft; input-label: root.chinese ? "本地音效库简介" : "Local library description"; placeholder-text: root.chinese ? "可选，简要描述音效库内容" : "Optional description of this library"; }
