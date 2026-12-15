@@ -195,6 +195,10 @@ pub fn router_with_request_timeout(service: impl Into<Service>, timeout: Duratio
     );
     let protected = timed_protected
         .route(
+            "/ratings",
+            post(rate).layer(DefaultBodyLimit::max(MAX_JSON_BODY_BYTES)),
+        )
+        .route(
             "/design-themes",
             get(design_themes)
                 .post(change_theme)
@@ -539,6 +543,7 @@ fn library_mutation(request: &Request) -> bool {
             "/roots",
             "/audio/metadata/batch",
             "/design-themes",
+            "/ratings",
             "/audio/{id}/plays",
             "/audio/remove",
             "/scans",
@@ -1352,6 +1357,15 @@ fn is_legacy_rating_only(value: &serde_json::Value) -> bool {
         && ["tags", "color", "notes", "favorite"]
             .iter()
             .all(|key| object.get(*key).is_none_or(serde_json::Value::is_null))
+}
+
+async fn rate(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<audiolib_core::ratings::Reply>, ApiError> {
+    let request = json_body(&headers, body)?;
+    Ok(Json(blocking(move || state.rate(request)).await?))
 }
 
 async fn design_themes(

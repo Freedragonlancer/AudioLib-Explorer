@@ -216,6 +216,29 @@ fn retain_tag_preview(current: &AudioRow, next: &mut AudioRow) {
     }
 }
 
+fn list_duration(seconds: f64) -> String {
+    if seconds < 60.0 {
+        return format!("{seconds:.2}s");
+    }
+    let whole = seconds.round() as u64;
+    format!("{}m{:02}s", whole / 60, whole % 60)
+}
+
+#[test]
+fn list_duration_keeps_short_precision_and_carries_rounded_seconds() {
+    for (seconds, expected) in [
+        (0.08, "0.08s"),
+        (59.99, "59.99s"),
+        (60.0, "1m00s"),
+        (65.1, "1m05s"),
+        (119.8, "2m00s"),
+        (205.0, "3m25s"),
+        (3600.0, "60m00s"),
+    ] {
+        assert_eq!(list_duration(seconds), expected);
+    }
+}
+
 fn audio_row(file: &AudioFile) -> AudioRow {
     let tag_labels = crate::detail_presentation::labels(file);
     let tag_extra = tag_labels.len().saturating_sub(3).min(i32::MAX as usize) as i32;
@@ -232,8 +255,7 @@ fn audio_row(file: &AudioFile) -> AudioRow {
             .parent()
             .map_or(String::new(), |path| path.to_string_lossy().into_owned())
             .into(),
-        duration: format!("{:.2}s", file.duration).into(),
-        duration_clock: format_time(file.duration).into(),
+        duration: list_duration(file.duration).into(),
         format: if file.bit_depth == 0 {
             format!("{:.1}k / —", file.sample_rate as f64 / 1000.0)
         } else {

@@ -4,7 +4,9 @@
 use super::{Controller, LibraryOperation, Selection, cn_or, local_selection, post};
 use crate::AppWindow;
 use crate::controller::library_progress::LibraryProgress;
-use audiolib_core::config::{ActiveSource, DEFAULT_LOCAL_LIBRARY_ID, LocalLibrary};
+use audiolib_core::config::{
+    ActiveSource, DEFAULT_LOCAL_LIBRARY_ID, LocalLibrary, LocalLibraryNameError,
+};
 use slint::ComponentHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -34,6 +36,23 @@ pub(in crate::controller) enum LocalSourceRequest {
 
 impl Controller {
     pub(super) fn bind_local_sources(self: &Arc<Self>, ui: &AppWindow) {
+        ui.on_sm_check_local_name(|text, chinese| {
+            let (cn, en) = match LocalLibrary::name_error(text.trim()) {
+                None => return "".into(),
+                Some(LocalLibraryNameError::Required) => {
+                    ("请填写音效库名称。", "Please enter a library name.")
+                }
+                Some(LocalLibraryNameError::TooLong) => (
+                    "音效库名称最多可输入 64 个字符。",
+                    "Use no more than 64 characters for the library name.",
+                ),
+                Some(LocalLibraryNameError::ControlCharacter) => (
+                    "音效库名称不能包含换行、制表符等控制字符。",
+                    "Remove line breaks, tabs or other control characters from the library name.",
+                ),
+            };
+            if chinese { cn.into() } else { en.into() }
+        });
         let c = self.clone();
         ui.on_sm_local_add_requested(move || c.open_local_form(false));
         let c = self.clone();
@@ -123,6 +142,7 @@ impl Controller {
         }));
         ui.set_sm_local_existing(false);
         ui.set_sm_local_editing(editing);
+        ui.set_sm_local_name_attempt(0);
         ui.set_sm_local_message("".into());
         ui.set_sm_local_form(true);
     }
@@ -182,6 +202,12 @@ impl Controller {
             return;
         }
         let name = ui.get_sm_local_name().trim().to_owned();
+        if LocalLibrary::name_error(&name).is_some() {
+            // Reject before starting a source handoff, file access or settings write.
+            ui.set_sm_local_message("".into());
+            ui.set_sm_local_name_attempt(ui.get_sm_local_name_attempt().saturating_add(1));
+            return;
+        }
         let description = ui.get_sm_local_description_draft().trim().to_owned();
         let pregenerate = ui.get_sm_local_pregenerate();
         if ui.get_sm_local_editing() {
@@ -580,6 +606,71 @@ mod tests {
         let controller = Controller::new(&ui, provider, engine.handle(), config, playback);
         ui.set_library_visible(true);
         (ui, controller, engine)
+    }
+
+    #[test]
+    fn local_name_feedback_blocks_empty_drafts_and_focuses_the_field() {
+        use crate::ui_scale_tests::{init_software_backend, save_snapshot};
+        use i_slint_backend_testing::mock_elapsed_time;
+        use slint::platform::WindowEvent;
+        use std::time::Duration;
+
+        init_software_backend();
+        let root = tempfile::tempdir().unwrap();
+        let (ui, controller, _engine) = local_controller(root.path());
+        ui.window().set_size(slint::LogicalSize::new(1080.0, 700.0));
+        ui.set_chinese(true);
+        ui.set_search_workspace_loading(false);
+        ui.show().unwrap();
+        ui.invoke_sm_local_add_requested();
+        let draft_path = root.path().join("sounds").display().to_string();
+        ui.set_sm_local_path_draft(draft_path.as_str().into());
+        ui.set_sm_local_description_draft("Foley".into());
+        mock_elapsed_time(Duration::from_millis(300));
+        assert!(ui.get_sm_local_name_error().is_empty());
+        ui.window().take_snapshot().unwrap();
+        crate::ui_tests::click_label(&ui, "添加并切换");
+        mock_elapsed_time(Duration::from_millis(20));
+        assert!(!ui.get_library_busy() && !ui.get_ds_applying() && ui.get_sm_local_form());
+        assert!(ui.get_sm_local_message().is_empty());
+        let required = ui.get_sm_local_name_error();
+        assert!(!required.is_empty());
+        save_snapshot(&ui, "name-required-cn.png");
+        mock_elapsed_time(Duration::from_millis(180));
+        mock_elapsed_time(Duration::from_millis(100));
+        save_snapshot(&ui, "name-pulse-cn.png");
+        ui.set_chinese(false);
+        assert_ne!(ui.get_sm_local_name_error(), required);
+        ui.set_sm_local_existing(true);
+        ui.set_sm_local_name(" \u{3000} ".into());
+        ui.invoke_sm_local_save_requested();
+        mock_elapsed_time(Duration::from_millis(120));
+        assert!(!ui.get_library_busy() && !ui.get_sm_local_name_error().is_empty());
+        save_snapshot(&ui, "name-required-en.png");
+        // Typing immediately after rejection must edit the name, not a path.
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: "A".into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: "A".into() });
+        assert_eq!(ui.get_sm_local_name().trim(), "A");
+        assert!(ui.get_sm_local_name_error().is_empty());
+        assert_eq!(ui.get_sm_local_path_draft(), draft_path.as_str());
+        assert_eq!(ui.get_sm_local_description_draft(), "Foley");
+        ui.set_chinese(true);
+        ui.invoke_sm_local_edit_requested();
+        assert!(ui.get_sm_local_editing());
+        ui.set_sm_local_name("".into());
+        assert!(ui.get_sm_local_name_error().is_empty());
+        ui.invoke_sm_local_save_requested();
+        assert_eq!(ui.get_sm_local_name_error(), required);
+        ui.set_sm_local_name("声".repeat(65).into());
+        assert_ne!(ui.get_sm_local_name_error(), required);
+        assert!(!ui.get_sm_local_name_error().is_empty());
+        ui.set_sm_local_name("声".repeat(64).into());
+        assert!(ui.get_sm_local_name_error().is_empty());
+        assert!(!ui.get_library_busy() && !ui.get_ds_applying());
+        ui.hide().unwrap();
+        controller.shutdown();
     }
 
     #[test]

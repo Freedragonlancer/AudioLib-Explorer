@@ -166,6 +166,7 @@ fn p0_is_readable_but_owned_upgrade_removes_last_timestamp_and_rollback_restores
          DROP TRIGGER audiolib_album_id_high_water;
          DROP INDEX idx_audio_visible_album;
          DROP INDEX idx_audio_album_members;
+         DROP INDEX IF EXISTS idx_audiolib_catalog_wav;
          ALTER TABLE audio_files DROP COLUMN album_id;
          DROP TABLE albums;
          DROP TABLE audiolib_album_id_sequence;

@@ -46,6 +46,261 @@ fn folder_favorite_filter_keeps_the_open_folder() {
 }
 
 #[test]
+fn rating_preview_in_both_layouts() {
+    use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    for modern in [false, true] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+        crate::theme::apply_theme(
+            &ui,
+            if modern {
+                audiolib_core::config::STUDIO_THEME
+            } else {
+                audiolib_core::config::DEFAULT_THEME
+            },
+        );
+        ui.set_chinese(true);
+        ui.set_ratings_epoch(1);
+        ui.on_rating_text(|_, _, _| "8.7".into());
+        ui.on_valid_rating(|value| audiolib_core::ratings::Rating::parse(&value).is_some());
+        let name = "Foley · 木门细节";
+        ui.set_albums(ModelRc::new(VecModel::from(vec![crate::AlbumRow {
+            id: "12".into(),
+            name: name.into(),
+            count: "206".into(),
+            ..Default::default()
+        }])));
+        ui.set_library_sidebar_page(2);
+        ui.show().unwrap();
+        ui.window().take_snapshot().unwrap();
+        let row = i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+            &ui,
+            &format!("{name} (206)"),
+        )
+        .next()
+        .unwrap();
+        assert!(row.accessible_description().unwrap().contains("8.7"));
+        ui.on_rating_text(|album, id, _| {
+            if album && id == "12" {
+                "8.7"
+            } else if !album && id == "2" {
+                "9.2"
+            } else if !album && id == "3" {
+                "7.6"
+            } else if !album && id == "4" {
+                "0.0"
+            } else {
+                ""
+            }
+            .into()
+        });
+        ui.set_ratings_epoch(2);
+        ui.set_library_sidebar_page(0);
+        ui.set_folders(ModelRc::new(VecModel::from(
+            [
+                "Studio Foley",
+                "木门细节",
+                "夜间街道 · 雨声与远处车流的长环境录音",
+                "测试录音",
+                "尚未整理",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| crate::FolderRow {
+                id: (i + 1).to_string().into(),
+                name: title.into(),
+                path: format!("Foley/{title}").into(),
+                count: ["1,280", "206", "1,023", "24", "27"][i].into(),
+                depth: if i == 0 { 0 } else { 1 },
+                expanded: i == 0,
+                has_children: i == 0,
+            })
+            .collect::<Vec<_>>(),
+        )));
+        ui.set_has_selection(true);
+        ui.set_selected_folder(1);
+        ui.set_selected_folder_id("1".into());
+        ui.set_file_folder_id("2".into());
+        ui.set_selected_album(name.into());
+        ui.set_selected_album_id("12".into());
+        ui.set_selected_id("42".into());
+        ui.set_selected_name("Door close wood 01.wav".into());
+        ui.set_selected_format("48 kHz / 24 bit / 2 ch / 00:02.40".into());
+        ui.set_rows(ModelRc::new(VecModel::from(vec![AudioRow {
+            id: "42".into(),
+            name: "Door close wood 01.wav".into(),
+            duration: "2.40s".into(),
+            format: "48k / 24b".into(),
+            channels: "2".into(),
+            ..Default::default()
+        }])));
+        ui.set_selected_row(0);
+        ui.window().take_snapshot().unwrap();
+        let label = i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+            &ui,
+            "文件夹：木门细节",
+        )
+        .next()
+        .unwrap();
+        let tip = label.accessible_description().unwrap();
+        assert!(
+            tip.contains("9.2") && tip.matches("/ 10").count() == 1,
+            "{tip}"
+        );
+        for visible in [true, false] {
+            ui.set_folder_show_rating(visible);
+            let snap = ui.window().take_snapshot().unwrap();
+            assert_eq!(label.accessible_description().unwrap(), tip);
+            if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
+                image::save_buffer(
+                    Path::new(&dir).join(format!("scores-{modern}-{visible}.png")),
+                    snap.as_bytes(),
+                    snap.width(),
+                    snap.height(),
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+            }
+        }
+        ui.set_folder_show_rating(true);
+        ui.invoke_edit_rating(true, "12".into(), name.into(), name.into());
+        assert_eq!(ui.get_rating_input(), "8.7");
+        let snap = ui.window().take_snapshot().unwrap();
+        if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
+            image::save_buffer(
+                Path::new(&dir).join(format!("rating-{modern}.png")),
+                snap.as_bytes(),
+                snap.width(),
+                snap.height(),
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn favorite_star_hover_tracks_only_the_current_sound() {
+    use i_slint_backend_testing::{
+        ElementHandle, TestingBackend, TestingBackendOptions, mock_elapsed_time,
+    };
+    use std::time::Duration;
+
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    for modern in [false, true] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+        let theme = if modern {
+            audiolib_core::config::STUDIO_THEME
+        } else {
+            audiolib_core::config::DEFAULT_THEME
+        };
+        crate::theme::apply_theme(&ui, theme);
+        ui.set_chinese(!modern);
+        let prefix = if modern {
+            "Favorite label: "
+        } else {
+            "收藏标签："
+        };
+        let names = ["door.wav", "wind.wav", "rain.wav", "street.wav", "city.wav"];
+        let rows = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| AudioRow {
+                id: (i + 1).to_string().into(),
+                name: (*name).into(),
+                favorite: i != 0,
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        ui.set_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_selected_row(4);
+        let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = requests.clone();
+        ui.on_favorite_labels_requested(move |id| observed.borrow_mut().push(id.to_string()));
+        ui.show().unwrap();
+        ui.window().take_snapshot().unwrap();
+        let list_id = if modern {
+            "AppWindow::studio-result-list"
+        } else {
+            "AppWindow::result-list"
+        };
+        let list = ElementHandle::find_by_element_id(&ui, list_id)
+            .next()
+            .unwrap();
+        let hover = |name: &str, ms| {
+            let label = format!("{prefix}{name}");
+            let star = list
+                .query_descendants()
+                .match_predicate(move |e| e.accessible_label().is_some_and(|s| s == label))
+                .find_first()
+                .unwrap();
+            let mut position = star.absolute_position();
+            position.x += star.size().width / 2.0;
+            position.y += star.size().height / 2.0;
+            ui.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+            // Let the pointer change and the delayed lookup run on separate frames.
+            for _ in 0..ms / 10 {
+                mock_elapsed_time(Duration::from_millis(10));
+            }
+            star
+        };
+        hover("door.wav", 250);
+        hover("street.wav", 20);
+        let wind = hover("wind.wav", 250);
+        assert_eq!(&*requests.borrow(), &["2"]);
+        ui.set_hovered_label_text("Winter".into());
+        ui.set_hovered_label_id("2".into());
+        assert!(wind.accessible_description().unwrap().contains("Winter"));
+        let rain = hover("rain.wav", 250);
+        assert_eq!(&*requests.borrow(), &["2", "3"]);
+        assert!(!rain.accessible_description().unwrap().contains("Winter"));
+        let street = if modern {
+            "Night street"
+        } else {
+            "雨夜街道"
+        };
+        let labels = if modern {
+            "Default, Night street"
+        } else {
+            "Default、雨夜街道"
+        };
+        ui.set_hovered_label_text(labels.into());
+        ui.set_hovered_label_id("3".into());
+        mock_elapsed_time(Duration::from_millis(650));
+        let tip = rain.accessible_description().unwrap();
+        assert!(tip.contains("Default") && tip.contains(street));
+        assert_eq!(ui.get_selected_row(), 4);
+        assert_eq!(ui.get_theme_stage(), 0);
+        if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
+            let snap = ui.window().take_snapshot().unwrap();
+            image::save_buffer(
+                Path::new(&dir).join(format!("favorite-star-{modern}.png")),
+                snap.as_bytes(),
+                snap.width(),
+                snap.height(),
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn row_star_opens_the_design_theme_picker_in_both_layouts() {
     use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
     slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {

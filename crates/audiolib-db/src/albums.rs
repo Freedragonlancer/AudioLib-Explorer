@@ -130,6 +130,9 @@ pub(crate) fn dependency_safe(conn: &Connection) -> Result<bool> {
         .map_err(db_error)?;
     for row in rows {
         let (name, kind, table, sql) = row.map_err(db_error)?;
+        if kind == "trigger" && crate::design_theme::owns_trigger(&name, &table, &sql) {
+            continue;
+        }
         let sql = sql.to_ascii_lowercase();
         let owned = [
             "audio_files_ai",
@@ -404,7 +407,18 @@ pub(crate) fn ready(conn: &Connection) -> Result<bool> {
             return Ok(false);
         }
     }
-    let invalid:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM audio_files af LEFT JOIN albums al ON al.id=af.album_id WHERE al.id IS NULL) OR NOT EXISTS(SELECT 1 FROM audiolib_album_id_sequence WHERE singleton=1 AND high_water>=COALESCE((SELECT MAX(id) FROM albums),0))",[],|r|r.get(0)).map_err(db_error)?;
+    // Every distinct membership must resolve, including NULL. The validated
+    // covering index lets SQLite skip repeated IDs in large sound libraries.
+    let invalid: bool = conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM (SELECT DISTINCT album_id FROM audio_files INDEXED BY idx_audio_album_members) af
+            LEFT JOIN albums al ON al.id=af.album_id WHERE al.id IS NULL
+         ) OR NOT EXISTS(
+            SELECT 1 FROM audiolib_album_id_sequence
+            WHERE singleton=1 AND high_water>=COALESCE((SELECT MAX(id) FROM albums),0)
+         )",
+        [], |row| row.get(0),
+    ).map_err(db_error)?;
     if invalid {
         return Ok(false);
     }
@@ -500,6 +514,11 @@ impl SqliteProvider {
             return Err(Error::Validation(
                 "Album identity adaptation requires a separate owned snapshot".into(),
             ));
+        }
+        // Even opening and closing a writer can checkpoint a newly built index.
+        // A pre-cancelled adaptation must leave the unpublished file byte-identical.
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
         }
         let old = Connection::open_with_flags(previous, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(db_error)?;

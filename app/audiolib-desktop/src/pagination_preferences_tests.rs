@@ -291,6 +291,53 @@ fn child_real_provider_paging() {
 }
 
 #[test]
+fn locate_playing_reopens_the_loaded_sounds_page_without_reloading_audio() {
+    isolated("pagination_preferences::child_return_to_loaded_sound");
+}
+
+#[test]
+#[ignore = "isolated transport source and result navigation"]
+fn child_return_to_loaded_sound() {
+    let fixture = fixture();
+    let controller = &fixture.controller;
+    let ui = &fixture.ui;
+    let wait_for_page = |offset| {
+        let ready = controller.clone();
+        wait_for(ui, move |ui| {
+            !ui.get_searching()
+                && !ui.get_task_restoring()
+                && ui.get_rows().row_count() == 1
+                && fully_published(&ready)
+                && ready.request.lock().unwrap().offset == offset
+        });
+    };
+    ui.invoke_paging_policy_requested(true, 1);
+    wait_for_page(0);
+    let file = controller.records.lock().unwrap()[0].clone();
+    let loaded = controller
+        .audio
+        .send_and_wait(
+            AudioCommand::Load(PathBuf::from(&file.file_path)),
+            Duration::from_secs(4),
+        )
+        .unwrap();
+    let path = file.file_path.clone();
+    wait_for(ui, move |ui| ui.get_playback_path().as_str() == path);
+    for offset in 1..=3 {
+        ui.invoke_page_requested(1);
+        wait_for_page(offset);
+    }
+    ui.invoke_locate_playing_requested();
+    wait_for_page(0);
+    assert_eq!(controller.records.lock().unwrap()[0].id, file.id);
+    assert_eq!(controller.audio.status().generation, loaded.generation);
+    assert_eq!(controller.audio.status().file_path, loaded.file_path);
+    ui.invoke_page_requested(1);
+    wait_for_page(1);
+    finish(&fixture);
+}
+
+#[test]
 fn settings_paging_resets_ranges_before_failed_search_and_retains_metadata_and_audio() {
     isolated("pagination_preferences::child_settings_policy_transition");
 }

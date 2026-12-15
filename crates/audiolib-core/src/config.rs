@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 #[path = "local_libraries.rs"]
 mod local_libraries;
-pub use local_libraries::{DEFAULT_LOCAL_LIBRARY_ID, LocalLibrary};
+pub use local_libraries::{DEFAULT_LOCAL_LIBRARY_ID, LocalLibrary, LocalLibraryNameError};
 
 pub use crate::profiles::{
     ACTIVE_LOCAL, ActiveSource, DEFAULT_PROFILE_ID, ProfileKind, ProfileMigration, ServerProfile,
@@ -1793,6 +1793,7 @@ mod tests {
             inspector_visible: Some(false),
             filters_visible: Some(true),
             folders_section_expanded: Some(false),
+            folder_show_rating: Some(false),
             libraries_section_expanded: Some(true),
             album_show_cover: Some(true),
             album_large_cover: Some(true),

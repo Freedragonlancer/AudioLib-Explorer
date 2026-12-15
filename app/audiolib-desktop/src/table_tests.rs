@@ -69,6 +69,134 @@ fn measure_result_waveform_publication() {
 }
 
 #[test]
+fn locate_playing_centers_the_source_without_changing_selection_or_transport() {
+    use i_slint_backend_testing::{TestingBackend, TestingBackendOptions, mock_elapsed_time};
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    for (theme, label) in [("default", "定位"), ("studio", "Locate")] {
+        let root = tempfile::tempdir().unwrap();
+        let preferences = root.path().join("preferences");
+        std::fs::create_dir_all(&preferences).unwrap();
+        std::fs::write(
+            preferences.join("settings.json"),
+            serde_json::json!({
+                "active_database": root.path().join("library.db"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = AppConfig::load_in(preferences).unwrap();
+        let provider = Arc::new(SqliteProvider::open(&config.paths.database).unwrap());
+        let playback = PlaybackConfig::default();
+        let engine = audiolib_audio::AudioEngine::new(playback.clone()).unwrap();
+        let ui = AppWindow::new().unwrap();
+        let controller = Controller::new(&ui, provider, engine.handle(), config, playback);
+        crate::theme::apply_theme(&ui, theme);
+        ui.set_chinese(theme == "default");
+        ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+        // This renderer has no worker event loop. Publish the fixture synchronously.
+        ui.set_search_workspace_loading(false);
+        ui.set_searching(false);
+        ui.set_list_waveforms_enabled(false);
+        ui.set_selected_id("2".into());
+        controller.multi_selection.lock().unwrap().extend([2, 3]);
+        let files = (1..=100)
+            .map(|id| {
+                AudioFile::from(audiolib_core::AudioFileData {
+                    id,
+                    filename: format!("Rain on leaves {id:02}.wav"),
+                    file_path: format!("/rain/{id}.wav"),
+                    duration: if id % 2 == 0 { 205.0 } else { 18.32 },
+                    sample_rate: 48000,
+                    bit_depth: 24,
+                    channels: 2,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        controller.publish_result_records(&ui, files, false);
+        ui.set_playback_path("/rain/68.wav".into());
+        ui.set_playback_name("Rain on leaves 68.wav".into());
+        ui.set_playback_state(3);
+        ui.set_play_duration(205.0);
+        ui.set_play_position(32.5);
+        ui.set_play_time("00:32.500".into());
+        ui.set_play_end("03:25.000".into());
+        ui.set_view_end(205.0);
+        ui.set_wave_target_end(205.0);
+        ui.set_output_backend("WASAPI".into());
+        ui.set_output_rate("48 kHz".into());
+        ui.set_status("".into());
+        let (waveform, mask) = crate::waveform_selection_ui_tests::synthetic_waveform_images();
+        ui.set_waveform_image(waveform);
+        ui.set_waveform_mask(mask);
+        ui.set_waveform_ready(true);
+        ui.set_waveform_progress(1.0);
+        ui.set_playing(true);
+        ui.set_audio_ready(true);
+        ui.show().unwrap();
+        let render = || {
+            for _ in 0..3 {
+                mock_elapsed_time(Duration::from_millis(32));
+                ui.window().take_snapshot().unwrap();
+            }
+        };
+        render();
+        let locate = || {
+            let button = ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|e| e.size().width > 0.0 && e.size().height > 0.0)
+                .unwrap();
+            assert_eq!(button.accessible_enabled(), Some(true));
+            button.mock_single_click(PointerEventButton::Left);
+            render();
+        };
+        let centered = || {
+            let center = -ui.get_task_result_scroll_y() + ui.get_task_result_visible_height() / 2.0;
+            near(center, 67.5 * ui.get_task_result_row_height());
+        };
+        locate();
+        centered();
+        if let Some(dir) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
+            let snap = ui.window().take_snapshot().unwrap();
+            image::save_buffer(
+                Path::new(&dir).join(format!("locate-{theme}.png")),
+                snap.as_bytes(),
+                snap.width(),
+                snap.height(),
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        wheel_results(&ui, 520.0);
+        mock_elapsed_time(Duration::from_millis(600));
+        assert!(
+            -ui.get_task_result_scroll_y()
+                < 60.0 * ui.get_task_result_row_height()
+                    - ui.get_task_result_visible_height() / 2.0
+        );
+        locate();
+        centered();
+        assert_eq!(ui.get_selected_row(), 1);
+        assert_eq!(ui.get_checked_count(), 2);
+        assert!(ui.get_playing());
+        near(ui.get_play_position(), 32.5);
+        assert_eq!(ui.get_playback_path(), "/rain/68.wav");
+        ui.set_playback_path("/other/68.wav".into());
+        locate();
+        centered();
+        ui.set_playback_path("/rain/1.wav".into());
+        locate();
+        near(ui.get_task_result_scroll_y(), 0.0);
+        ui.hide().unwrap();
+        controller.shutdown();
+    }
+}
+
+#[test]
 fn compact_results_keep_filename_and_duration_inside_both_workbenches() {
     i_slint_backend_testing::init_no_event_loop();
     for (theme, prefix) in [("default", ""), ("studio", "studio-")] {
@@ -78,7 +206,6 @@ fn compact_results_keep_filename_and_duration_inside_both_workbenches() {
         ui.set_rows(ModelRc::new(VecModel::from(vec![AudioRow {
             name: "Distant pass.wav".into(),
             duration: "12.34s".into(),
-            duration_clock: "00:12.340".into(),
             ..Default::default()
         }])));
         ui.show().unwrap();
@@ -867,7 +994,12 @@ fn prepare_result_window_edge(ui: &AppWindow, down: bool) {
 }
 
 fn wheel_results(ui: &AppWindow, delta_y: f32) {
-    let origin = element(ui, "result-list").absolute_position();
+    let list = if ui.global::<crate::Theme>().get_modern_style() {
+        "studio-result-list"
+    } else {
+        "result-list"
+    };
+    let origin = element(ui, list).absolute_position();
     let position = slint::LogicalPosition::new(origin.x + 40.0, origin.y + 40.0);
     ui.window()
         .dispatch_event(WindowEvent::PointerMoved { position });

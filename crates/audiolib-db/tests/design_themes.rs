@@ -33,6 +33,10 @@ fn built_in_list_keeps_its_identity_across_display_name_changes() {
         assert_eq!(rows[0].name, "Default");
         assert!(rows[0].contains);
         assert_eq!(rows[1].id, ID);
+        assert_eq!(
+            db.favorite_labels(1).unwrap(),
+            [(DEFAULT_THEME.into(), "Default".into())]
+        );
     };
     check();
     assert!(
@@ -63,6 +67,17 @@ fn union_legacy_protection_rollback_and_orphan_transfer() {
     assert!(!db.get_audio(2).unwrap().favorite);
     let report = add(vec![1, 2, 2, 3]).unwrap();
     assert_eq!((report.changed, report.skipped), (3, 1));
+    assert_eq!(
+        db.favorite_labels(1).unwrap(),
+        [
+            (DEFAULT_THEME.into(), "Default".into()),
+            (ID.into(), "场景一".into())
+        ]
+    );
+    assert_eq!(
+        db.favorite_labels(2).unwrap(),
+        [(ID.into(), "场景一".into())]
+    );
     assert!(db.get_audio(2).unwrap().favorite);
     assert!(
         db.update_metadata(
@@ -81,6 +96,7 @@ fn union_legacy_protection_rollback_and_orphan_transfer() {
     .unwrap();
     assert!(db.get_audio(1).unwrap().favorite);
     assert!(!db.get_audio(2).unwrap().favorite);
+    assert!(db.favorite_labels(2).unwrap().is_empty());
     let req = SearchRequest {
         filters: SearchFilters {
             design_theme_id: Some(ID.into()),

@@ -119,6 +119,7 @@ fn startup_fixture(format: &str) -> (tempfile::TempDir, ServerConfig) {
              DROP TRIGGER IF EXISTS audiolib_album_id_high_water;
              DROP INDEX idx_audio_visible_album;
              DROP INDEX IF EXISTS idx_audio_album_members;
+             DROP INDEX IF EXISTS idx_audiolib_catalog_wav;
              ALTER TABLE audio_files DROP COLUMN album_id;
              DROP TABLE albums;
              DROP TABLE audiolib_album_id_sequence;

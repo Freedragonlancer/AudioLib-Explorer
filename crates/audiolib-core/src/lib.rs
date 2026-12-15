@@ -14,6 +14,7 @@ pub mod appearance;
 mod audio_file;
 mod audio_range;
 mod audio_source;
+pub mod catalog;
 pub mod compatibility;
 pub mod config;
 pub mod design_theme;
@@ -25,6 +26,7 @@ pub mod local_upgrade;
 mod metadata;
 pub mod path_repair;
 pub mod profiles;
+pub mod ratings;
 pub mod search_workspace;
 pub mod server_upgrade;
 pub mod server_url;
@@ -696,9 +698,34 @@ pub struct LibraryStats {
 
 /// All business data operations pass through this interface and return owned DTOs.
 pub trait DataProvider: Send + Sync {
+    /// Shared ratings attached to folders and albums.
+    fn ratings(&self) -> Result<ratings::Ratings> {
+        Ok(ratings::Ratings::default())
+    }
+    /// Set or clear one shared rating. Return whether the stored value changed.
+    fn rate(&self, _change: &ratings::Change) -> Result<bool> {
+        Err(Error::Validation("Rating writes unavailable".into()))
+    }
+    /// Group matching audio by folder and shared album before paging.
+    fn catalog(
+        &self,
+        _query: &catalog::CatalogQuery,
+        _cancel: Arc<AtomicBool>,
+    ) -> Result<catalog::CatalogPage> {
+        Err(Error::Validation("Catalog unavailable".into()))
+    }
     /// List themes, optionally reporting membership of one sound.
     fn design_themes(&self, _audio: Option<i64>) -> Result<Vec<design_theme::DesignTheme>> {
         Err(Error::Validation("Design themes unavailable".into()))
+    }
+    /// Favorite label IDs and display names for one sound, in picker order.
+    fn favorite_labels(&self, audio: i64) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .design_themes(Some(audio))?
+            .into_iter()
+            .filter(|theme| theme.contains)
+            .map(|theme| (theme.id, theme.name))
+            .collect())
     }
     /// Count and bind the complete matching set, ignoring pagination.
     fn preview_theme(

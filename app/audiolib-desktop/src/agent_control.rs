@@ -248,6 +248,26 @@ impl Controller {
                         }
                         Ok(json!({"task_ids":ids}))
                     }
+                    "rate" => {
+                        use audiolib_core::ratings::Change;
+                        let change: Change = serde_json::from_value(value["request"].clone())
+                            .map_err(|_| "Invalid rating request")?;
+                        change.validate().map_err(|e| e.to_string())?;
+                        if ui.get_scanning() {
+                            return Err("BUSY: scan in progress".into());
+                        }
+                        let job = c.agent_jobs.start(None)?;
+                        let response = job.accepted();
+                        c.run_with_receipt(
+                            LibraryOperation::Rate(change),
+                            Some(Receipt {
+                                job,
+                                key,
+                                refs: Vec::new(),
+                            }),
+                        );
+                        Ok(response)
+                    }
                     "theme" => {
                         use audiolib_core::design_theme::ThemeChange;
                         let change: ThemeChange = serde_json::from_value(value["request"].clone())

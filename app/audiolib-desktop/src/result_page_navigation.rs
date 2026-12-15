@@ -76,6 +76,7 @@ struct Transition {
     forward: bool,
     popped: Option<(Position, Option<usize>)>,
     page_number: Option<usize>,
+    locate: Option<String>,
 }
 
 #[derive(Default)]
@@ -90,6 +91,7 @@ pub(super) struct ResultPageNavigation {
     requested: bool,
     pending: Option<Transition>,
     first_offset: Option<usize>,
+    playing: Option<(String, Position, Option<usize>)>,
 }
 
 impl ResultPageNavigation {
@@ -112,6 +114,37 @@ impl ResultPageNavigation {
     /// Range-prefetch changes its offset/limit and cannot reuse a page cursor.
     pub(super) fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Keep one bounded return address, scoped to this query and its result order.
+    pub(super) fn remember_playing(&mut self, path: &str) {
+        if let Some(position) = &self.current {
+            self.playing = Some((path.to_owned(), position.clone(), self.page_number));
+        }
+    }
+
+    /// Load the previously displayed range directly, without replaying intermediate pages.
+    pub(super) fn locate_playing(&mut self, request: &mut SearchRequest, path: &str) -> bool {
+        let Some((saved, target, page_number)) = &self.playing else {
+            return false;
+        };
+        if saved != path || self.key != key(request) || self.pending.is_some() {
+            return false;
+        }
+        self.pending = Some(Transition {
+            from: Position::of(request),
+            forward: false,
+            popped: None,
+            page_number: *page_number,
+            locate: Some(saved.clone()),
+        });
+        target.apply(request);
+        self.requested = true;
+        true
+    }
+
+    pub(super) fn pending_playing_path(&self) -> Option<&str> {
+        self.pending.as_ref()?.locate.as_deref()
     }
 
     /// Request one next/previous page; keep a rollback position until publication.
@@ -159,6 +192,7 @@ impl ResultPageNavigation {
             forward: direction > 0,
             popped,
             page_number,
+            locate: None,
         });
         self.requested = true;
     }
@@ -232,7 +266,9 @@ impl ResultPageNavigation {
     pub(super) fn backward_before(&self) -> Option<usize> {
         self.pending
             .as_ref()
-            .filter(|transition| !transition.forward && transition.popped.is_none())
+            .filter(|transition| {
+                !transition.forward && transition.popped.is_none() && transition.locate.is_none()
+            })
             .map(|transition| transition.from.offset)
     }
 
@@ -264,8 +300,9 @@ impl ResultPageNavigation {
         } else {
             None
         };
-        if self.key != identity {
+        if !same_definition || self.pending_playing_path().is_some() {
             self.previous.clear();
+            self.playing = None;
         }
         self.key = identity;
         self.current = Some(Position::of(request));
@@ -310,6 +347,35 @@ mod tests {
             next_cursor: cursor.map(str::to_owned),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn locate_playing_returns_directly_and_rejects_unrelated_results() {
+        let mut navigation = ResultPageNavigation::default();
+        let mut request = SearchRequest::default();
+        let page = reply(200, 1000, true, None);
+        navigation.published(&request, &page);
+        navigation.remember_playing("forest/rain.wav");
+        for _ in 0..3 {
+            navigation.step(&mut request, 1, 200);
+            navigation.prepare_query(&mut request, false);
+            navigation.published(&request, &page);
+        }
+        assert!(!navigation.locate_playing(&mut request, "city/rain.wav"));
+        assert!(navigation.locate_playing(&mut request, "forest/rain.wav"));
+        navigation.prepare_query(&mut request, false);
+        assert_eq!(request.offset, 0);
+        assert_eq!(navigation.backward_before(), None);
+        navigation.failed(&mut request);
+        assert_eq!(request.offset, 600);
+        assert!(navigation.locate_playing(&mut request, "forest/rain.wav"));
+        navigation.prepare_query(&mut request, false);
+        navigation.published(&request, &page);
+        assert_eq!(navigation.explicit_page_label(Some(5)), "1/5");
+        assert!(!navigation.can_previous(&request));
+        navigation.remember_playing("forest/rain.wav");
+        request.query = "rain".into();
+        assert!(!navigation.locate_playing(&mut request, "forest/rain.wav"));
     }
 
     #[test]

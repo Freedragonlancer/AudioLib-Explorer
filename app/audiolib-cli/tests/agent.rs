@@ -85,6 +85,238 @@ fn fixture(root: &Path) -> PathBuf {
     sounds
 }
 #[test]
+fn index_crosses_album_directory_and_terms_before_paging() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let sounds = fixture(root);
+    for dir in ["Foley/Wood/Old", "Foley/Wood/New", "Field/Wood/Old"] {
+        let path = sounds.join(dir);
+        fs::create_dir_all(&path).unwrap();
+        wav(&path.join("door close.wav"), 23);
+        wav(&path.join("open window.wav"), 45);
+    }
+    // Same title as the directory fallback. Only an embedded IPRD belongs
+    // to the sidebar's album list.
+    let path = sounds.join("Foley/Wood/New/open window.wav");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.splice(36..36, *b"LIST\x12\0\0\0INFOIPRD\x06\0\0\0Foley\0");
+    let size = u32::try_from(bytes.len() - 8).unwrap();
+    bytes[4..8].copy_from_slice(&size.to_le_bytes());
+    fs::write(path, bytes).unwrap();
+    call(
+        root,
+        &["agent", "scan", "--path", sounds.to_str().unwrap()],
+        None,
+        0,
+    );
+    let albums = call(
+        root,
+        &[
+            "agent",
+            "index",
+            "--album-kind",
+            "metadata",
+            "--album-name",
+            "Foley",
+        ],
+        None,
+        0,
+    );
+    assert_eq!(albums["data"]["total_matches"], 1, "{albums}");
+    let declared = &albums["data"]["groups"][0];
+    assert_eq!(declared["album_kind"], "metadata");
+    let mut scoped = declared["search"].clone();
+    scoped["query"] = json!(["window"]);
+    assert_eq!(
+        call(root, &["agent", "search"], Some(scoped), 0)["data"]["returned_count"],
+        1
+    );
+    let index = call(
+        root,
+        &["agent", "index", "door", "--path", "wood", "--limit", "1"],
+        None,
+        0,
+    );
+    let data = &index["data"];
+    assert_eq!(data["total_matches"], 3, "{index}");
+    assert_eq!(data["total_groups"], 3);
+    assert_eq!(data["next_offset"], 1);
+    let hit = &data["groups"][0];
+    assert_eq!(hit["direct_only"], true);
+    assert!(hit["folder_rating"].is_null() && hit["album_rating"].is_null());
+    {
+        use audiolib_core::{
+            DataProvider,
+            ratings::{Change, Kind, Rating},
+        };
+        let db = audiolib_db::SqliteProvider::open(&root.join("profile/library.db")).unwrap();
+        let mut change = Change {
+            kind: Kind::Folder,
+            id: hit["folder_id"].as_i64().unwrap(),
+            identity: hit["path"].as_str().unwrap().into(),
+            rating: Rating::Set(0),
+        };
+        assert!(db.rate(&change).unwrap());
+        assert!(!db.rate(&change).unwrap());
+        change.kind = Kind::Album;
+        change.id = hit["album_id"].as_i64().unwrap();
+        change.identity = hit["album_name"].as_str().unwrap().into();
+        change.rating = Rating::Set(87);
+        assert!(db.rate(&change).unwrap());
+        change.identity.push('!');
+        change.rating = Rating::Clear;
+        assert!(db.rate(&change).is_err());
+    }
+    let folder = hit["folder_id"].to_string();
+    let album = hit["album_id"].to_string();
+    let existing = call(root, &["agent", "rate", "--folder", &folder], None, 0);
+    assert_eq!(existing["data"]["rating"], 0.0);
+    let rate = call(
+        root,
+        &[
+            "agent",
+            "rate",
+            "--folder",
+            &folder,
+            "--score",
+            "7.4",
+            "--identity",
+            hit["path"].as_str().unwrap(),
+            "--source-key",
+            data["source_key"].as_str().unwrap(),
+        ],
+        None,
+        0,
+    );
+    assert_eq!(rate["data"]["rating"], 7.4);
+    assert!(rate["data"].get("human_rating").is_none());
+    assert!(rate["data"].get("ai_rating").is_none());
+    let rate = call(
+        root,
+        &["agent", "rate"],
+        Some(json!({"album_id":hit["album_id"],"score":10.0})),
+        0,
+    );
+    assert_eq!(rate["data"]["rating"], 10.0);
+    let search = call(root, &["agent", "search"], Some(hit["search"].clone()), 0);
+    assert_eq!(search["data"]["groups"][0]["total_count"], 1);
+    assert_eq!(search["data"]["results"][0]["album_rating"], 10.0);
+    assert_eq!(search["data"]["results"][0]["folder_rating"], 7.4);
+    let rated = call(
+        root,
+        &["agent", "index", "door", "--path", "wood", "--limit", "1"],
+        None,
+        0,
+    );
+    assert_eq!(rated["data"]["groups"][0]["album_rating"], 10.0);
+    assert_eq!(rated["data"]["groups"][0]["folder_rating"], 7.4);
+    assert!(rated["data"]["groups"][0].get("folder_ai_rating").is_none());
+    assert!(rated["data"]["groups"][0].get("album_ai_rating").is_none());
+    for entry in [
+        json!({"folder":1,"album_id":1,"score":2.0}),
+        json!({"folder":1,"author":"human","score":1}),
+        json!({"folder":1,"score":10.1}),
+        json!({"album_id":1,"score":7.24}),
+        json!({"album_id":1,"score":1.0,"clear":true}),
+    ] {
+        call(root, &["agent", "rate"], Some(entry), 2);
+    }
+    call(
+        root,
+        &[
+            "agent",
+            "rate",
+            "--folder",
+            &folder,
+            "--score",
+            "2",
+            "--identity",
+            "wrong",
+        ],
+        None,
+        1,
+    );
+    call(
+        root,
+        &[
+            "agent",
+            "rate",
+            "--album-id",
+            &album,
+            "--clear",
+            "--source-key",
+            "wrong",
+        ],
+        None,
+        1,
+    );
+    let read = call(root, &["agent", "rate", "--album-id", &album], None, 0);
+    assert_eq!(read["data"]["rating"], 10.0);
+    call(
+        root,
+        &["agent", "rate", "--album-id", &album, "--clear"],
+        None,
+        0,
+    );
+    let cleared = call(root, &["agent", "rate", "--album-id", &album], None, 0);
+    assert_eq!(cleared["data"].get("rating"), Some(&json!(null)));
+    let folder_read = call(root, &["agent", "rate", "--folder", &folder], None, 0);
+    assert_eq!(folder_read["data"]["rating"], 7.4);
+    let filtered = call(
+        root,
+        &[
+            "agent",
+            "index",
+            "door",
+            "--path",
+            "FOLEY\\Wood",
+            "--album-name",
+            "oley",
+        ],
+        None,
+        0,
+    );
+    assert_eq!(filtered["data"]["total_matches"], 2, "{filtered}");
+    let shallow = call(
+        root,
+        &[
+            "agent",
+            "index",
+            "door",
+            "--depth",
+            "2",
+            "--album-name",
+            "foley",
+        ],
+        None,
+        0,
+    );
+    let group = &shallow["data"]["groups"][0];
+    assert_eq!(group["direct_only"], false, "{shallow}");
+    assert_eq!(group["matching_count"], 2);
+    let search = call(root, &["agent", "search"], Some(group["search"].clone()), 0);
+    assert_eq!(search["data"]["groups"][0]["total_count"], 2);
+    let child = call(
+        root,
+        &["agent", "index"],
+        Some(json!({"folder":group["folder_id"],
+        "album_id":group["album_id"],"depth":1,"query":"door"})),
+        0,
+    );
+    assert_eq!(child["data"]["total_groups"], 1, "{child}");
+    assert_eq!(child["data"]["groups"][0]["depth"], 1);
+    assert_eq!(child["data"]["groups"][0]["matching_count"], 2);
+    let injection = call(
+        root,
+        &["agent", "index", "--album-name", "%' OR 1=1--"],
+        None,
+        0,
+    );
+    assert_eq!(injection["data"]["total_matches"], 0);
+    call(root, &["agent", "index", "--depth", "0"], None, 2);
+}
+
+#[test]
 fn native_waveform_workflow_is_explicit_and_cache_misses_never_decode_in_cached_mode() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -371,7 +603,7 @@ fn discovery_validation_and_skill_are_library_independent() {
     for op in caps["data"]["operations"].as_array().unwrap() {
         let spec = call(root, &["agent", "describe", op.as_str().unwrap()], None, 0);
         assert!(spec["data"]["input_schema"]["properties"].is_object());
-        if op == "search" || op == "ai-search" {
+        if op == "search" || op == "ai-search" || op == "index" {
             assert_eq!(
                 spec["data"]["input_schema"]["properties"]["scope"]["default"],
                 "all"

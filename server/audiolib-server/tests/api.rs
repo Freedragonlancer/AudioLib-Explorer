@@ -5235,6 +5235,71 @@ async fn search_scope_path_uses_directory_segments_and_keeps_main_order() {
 }
 
 #[tokio::test]
+async fn ratings_require_auth_current_revision_and_valid_tenths() {
+    use audiolib_core::{DataProvider, ratings::Kind};
+    let f = fixture_with("auth = true\n");
+    let start = library_revision(&f.state).await;
+    let provider = f.state.provider();
+    let audio = provider.get_audio(audio_id(&f, "door.wav")).unwrap();
+    let album = provider.get_album(audio.album_id.unwrap()).unwrap();
+    let body = |rev, rating: serde_json::Value| {
+        serde_json::json!({
+        "revision":rev, "change":{"kind":"album","id":album.id,"identity":album.name,"rating":rating}
+    }).to_string()
+    };
+    let path = "/api/v1/ratings";
+    let request = body(start, serde_json::json!({"set":100}));
+    assert_eq!(
+        send_json(&f.state, Method::POST, path, Some(&request), None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let invalid = body(start, serde_json::json!({"set":101}));
+    assert!(
+        send_json(&f.state, Method::POST, path, Some(&invalid), Some(TOKEN))
+            .await
+            .status()
+            .is_client_error()
+    );
+    assert_eq!(library_revision(&f.state).await, start);
+    let response = send_json(&f.state, Method::POST, path, Some(&request), Some(TOKEN)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let reply: serde_json::Value = json(response).await;
+    assert_eq!(reply["revision"], start + 1);
+    assert_eq!(
+        provider.ratings().unwrap().score(Kind::Album, album.id),
+        Some(10.0)
+    );
+    assert_eq!(
+        send_json(&f.state, Method::POST, path, Some(&request), Some(TOKEN))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let overwrite = body(start + 1, serde_json::json!({"set":72}));
+    assert_eq!(
+        send_json(&f.state, Method::POST, path, Some(&overwrite), Some(TOKEN))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let scores = provider.ratings().unwrap();
+    assert_eq!(scores.score(Kind::Album, album.id), Some(7.2));
+    let clear = body(start + 2, serde_json::json!("clear"));
+    assert_eq!(
+        send_json(&f.state, Method::POST, path, Some(&clear), Some(TOKEN))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        provider.ratings().unwrap().score(Kind::Album, album.id),
+        None
+    );
+}
+
+#[tokio::test]
 async fn design_theme_shared_membership_revision_and_stale_writer() {
     use audiolib_core::DataProvider;
     let f = fixture_with("auth = true\n");

@@ -1671,6 +1671,16 @@ AudioLib 拒绝状态：401 为服务器令牌无效；403 `AI_DISABLED`／`AI_U
 
 - [v6 逐列审计](Schema_V6_Column_Audit.md)：57 项列用途与保留建议，不授权额外删除。
 
+## 目录与音效库评分
+
+桌面端和 CLI 按 Metadata 写权限调用 `POST /api/v1/ratings`，携带与收藏标签相同的库身份及格式兼容头。每个目录或音效库只有一个共享评分，成功保存后覆盖原值。客户端从已验证快照读取分数。旧服务器不支持评分写入，升级后重新同步。无评分表的库按未评分处理。每种评分表在该类第一次有效写入时创建。
+
+```json
+{"revision":42,"change":{"kind":"album","id":7,"identity":"Studio Foley","rating":{"set":87}}}
+```
+
+`kind` 取 `folder` 或 `album`。`identity` 分别为完整目录路径或音效库名称，防止旧目标误写。`set` 为整数 0 到 100，87 对应 8.7 分。将 `rating` 设为字符串 `"clear"` 可清除。成功返回 `revision_before`、`revision` 和 `changed`。未变化时保留版本。过期快照写入返回冲突，客户端只在版本和结果一致时重放，其他情况需同步。
+
 ## 收藏标签（Favorite labels）
 
 收藏标签属于音效库，遵循 Metadata 读写权限。`GET /api/v1/design-themes` 返回收藏标签数组，每项有 id、name、count 和 contains（未指定音效时为 false）。桌面和 CLI 从经验证的快照读取成员，SearchFilters.design_theme_id 在计数与分页前生效。
