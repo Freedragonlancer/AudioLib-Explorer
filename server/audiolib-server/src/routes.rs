@@ -194,6 +194,12 @@ pub fn router_with_request_timeout(service: impl Into<Service>, timeout: Duratio
             .layer(DefaultBodyLimit::max(MAX_JSON_BODY_BYTES)),
     );
     let protected = timed_protected
+        .route(
+            "/design-themes",
+            get(design_themes)
+                .post(change_theme)
+                .layer(DefaultBodyLimit::max(MAX_JSON_BODY_BYTES)),
+        )
         // A populated root relocation validates all indexed targets and creates a
         // rollback backup before a single atomic commit. It may take longer than
         // 30 seconds; dropping the HTTP request cancels before that commit.
@@ -532,6 +538,7 @@ fn library_mutation(request: &Request) -> bool {
         Method::POST => [
             "/roots",
             "/audio/metadata/batch",
+            "/design-themes",
             "/audio/{id}/plays",
             "/audio/remove",
             "/scans",
@@ -1345,6 +1352,23 @@ fn is_legacy_rating_only(value: &serde_json::Value) -> bool {
         && ["tags", "color", "notes", "favorite"]
             .iter()
             .all(|key| object.get(*key).is_none_or(serde_json::Value::is_null))
+}
+
+async fn design_themes(
+    Extension(state): Extension<AppState>,
+) -> Result<Json<Vec<audiolib_core::design_theme::DesignTheme>>, ApiError> {
+    Ok(Json(
+        blocking(move || state.provider().design_themes(None)).await?,
+    ))
+}
+
+async fn change_theme(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<audiolib_core::design_theme::ThemeReply>, ApiError> {
+    let request = json_body(&headers, body)?;
+    Ok(Json(blocking(move || state.change_theme(request)).await?))
 }
 
 /// `PATCH /audio/{id}/metadata`: apply a `MetadataPatch`, reply with the record after

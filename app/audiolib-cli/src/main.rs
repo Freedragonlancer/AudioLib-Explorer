@@ -737,6 +737,7 @@ fn operation(args: &Arguments) -> anyhow::Result<Value> {
                 folder_id: *folder,
                 include_subfolders: !direct_only,
                 filters: SearchFilters {
+                    design_theme_id: None,
                     wav_only: false,
                     visibility: (*visibility).into(),
                     sample_rate: *sample_rate,

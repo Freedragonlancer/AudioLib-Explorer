@@ -24,6 +24,7 @@ pub(super) const OPS: &[&str] = &[
     "desktop",
     "playback",
     "edit",
+    "theme",
     "scan",
     "history",
     "sync",
@@ -192,6 +193,16 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             f["manifest"] = b.clone();
             required.push("destination");
             example = json!({"destination":"Audio","items":[{"asset_ref":"<asset_ref>","mode":"slice","start_seconds":0.2,"end_seconds":1.4}]});
+        }
+        "theme" => {
+            f["action"] = json!({"type":"string","enum":["list","show","create","rename","delete","add","remove"]});
+            f["id"] = s.clone();
+            f["name"] = s.clone();
+            f["confirm"] = b.clone();
+            f["refs"] = refs;
+            page(&mut f);
+            required.push("action");
+            example = json!({"action":"show","source":"local:<library-id>","id":"<theme-uuid>","limit":100});
         }
         "edit" => {
             f["refs"] = refs;
@@ -465,6 +476,31 @@ pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
             ensure!(
                 start >= 0.0 && input["end_seconds"].as_f64().is_some_and(|end| end > start),
                 "Expected 0 <= start_seconds < end_seconds"
+            );
+        }
+    }
+    if op == "theme" {
+        let (fields, needed): (&[&str], &[&str]) = match input["action"].as_str() {
+            Some("show") => (&["id", "limit", "offset"], &["id"]),
+            Some("create") => (&["name"], &["name"]),
+            Some("rename") => (&["id", "name"], &["id", "name"]),
+            Some("delete") => {
+                ensure!(
+                    input["confirm"] == true,
+                    "Deleting a theme requires --confirm"
+                );
+                (&["id", "confirm"], &["id"])
+            }
+            Some("add" | "remove") => (&["id", "refs"], &["id", "refs"]),
+            _ => (&[], &[]),
+        };
+        for field in needed {
+            ensure!(input.get(field).is_some(), "Missing {field}");
+        }
+        for key in input.as_object().unwrap().keys() {
+            ensure!(
+                key == "action" || key == "source" || fields.contains(&key.as_str()),
+                "Unexpected theme field {key}"
             );
         }
     }

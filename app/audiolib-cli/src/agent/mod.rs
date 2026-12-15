@@ -7,6 +7,7 @@ mod reapeaks;
 mod search;
 mod skill;
 mod source;
+mod theme;
 mod waveform;
 use super::{
     AppConfig, Arc, AtomicBool, DataProvider, Instant, PathBuf, SqliteProvider, Value, json,
@@ -225,6 +226,7 @@ fn execute(
         "waveform" => waveform::run(&lib, input, cancel),
         "info" => Ok(json!(lib.record(string(input, "ref")?)?)),
         "probe" | "resolve" | "export" => assets::run(&lib, op, input, cancel),
+        "theme" => theme::run(&lib, input, limit, offset, cancel),
         "edit" => lib.edit(input),
         "desktop" | "playback" => {
             let action = string(input, "action")?;

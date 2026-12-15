@@ -2824,7 +2824,7 @@ fn minimum_width_tabs_keep_keywords_and_selected_index_in_both_languages() {
                 );
             }
 
-            // Either index alone keeps its marker and the same left alignment.
+            // A standalone scope starts at the same inset as a query, without a leading separator.
             for (index_name, library_index) in [("Atmospheres", false), ("BOOM ONE", true)] {
                 ui.set_search_tasks(ModelRc::new(VecModel::from(vec![SearchTaskRow {
                     id: "0".into(),
@@ -2841,16 +2841,16 @@ fn minimum_width_tabs_keep_keywords_and_selected_index_in_both_languages() {
                         .next()
                         .is_none()
                 );
-                let separator =
+                assert!(
                     ElementHandle::find_by_element_id(&ui, "SearchTaskTab::directory-separator")
                         .next()
-                        .unwrap();
+                        .is_none()
+                );
                 let directory =
                     ElementHandle::find_by_element_id(&ui, "SearchTaskTab::directory-label")
                         .next()
                         .unwrap();
-                assert!((separator.absolute_position().x - keyword_start).abs() < 1.0);
-                assert!(directory.absolute_position().x > separator.absolute_position().x);
+                assert!((directory.absolute_position().x - keyword_start).abs() < 1.0);
             }
 
             // Filter-only conditions have no directory marker or reserved gap.
@@ -3011,13 +3011,13 @@ fn favorites_categories_keep_audio_filtering_and_saved_search_opening_distinct()
     }])));
     let searches = Rc::new(RefCell::new(0));
     let observed = searches.clone();
-    ui.on_all_library_requested(move || *observed.borrow_mut() += 1);
+    ui.on_theme_load(move |_| *observed.borrow_mut() += 1);
     let opened = Rc::new(RefCell::new(Vec::new()));
     let observed = opened.clone();
     ui.on_saved_search_opened(move |id| observed.borrow_mut().push(id.to_string()));
     click(&ui, "Favorites page");
     assert_eq!(ui.get_library_sidebar_page(), 1);
-    assert!(ui.get_favorites_only());
+    assert!(!ui.get_favorites_only());
     assert_eq!(*searches.borrow(), 1);
     click(&ui, "Search task favorites category");
     assert_eq!(ui.get_favorites_category(), 1);
@@ -3046,7 +3046,7 @@ fn favorites_categories_keep_audio_filtering_and_saved_search_opening_distinct()
     assert!(opened.borrow().is_empty());
     click(&ui, "Open saved search: Forest");
     assert_eq!(&*opened.borrow(), &["saved-9"]);
-    click(&ui, "Audio favorites category");
+    click(&ui, "Favorite labels");
     assert_eq!(ui.get_favorites_category(), 0);
     assert_eq!(*searches.borrow(), 2);
     ui.hide().unwrap();

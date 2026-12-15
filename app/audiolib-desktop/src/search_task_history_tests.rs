@@ -179,25 +179,37 @@ fn child_history_favorites_sidebar() {
         } else {
             "Favorites page"
         };
-        let favorites = ElementHandle::find_by_accessible_label(ui, favorites_label)
-            .next()
-            .expect("favorites navigation is visible");
-        let origin = favorites.absolute_position();
-        let size = favorites.size();
-        let position =
-            slint::LogicalPosition::new(origin.x + size.width / 2.0, origin.y + size.height / 2.0);
-        // This provider-backed fixture uses system time. Dispatch a real
-        // pointer click without advancing the testing backend's mock clock.
-        ui.window()
-            .dispatch_event(WindowEvent::PointerMoved { position });
-        ui.window().dispatch_event(WindowEvent::PointerPressed {
-            position,
-            button: PointerEventButton::Left,
-        });
-        ui.window().dispatch_event(WindowEvent::PointerReleased {
-            position,
-            button: PointerEventButton::Left,
-        });
+        // Favorites opens the theme browser. The explicit checkbox executes
+        // the filter on the current query and records that search in history.
+        let click = |label: &str| {
+            let control = ElementHandle::find_by_accessible_label(ui, label)
+                .next()
+                .unwrap_or_else(|| panic!("missing {label}"));
+            let origin = control.absolute_position();
+            let size = control.size();
+            let position = slint::LogicalPosition::new(
+                origin.x + size.width / 2.0,
+                origin.y + size.height / 2.0,
+            );
+            // Use real events without advancing the system-time fixture's clock.
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            ui.window().dispatch_event(WindowEvent::PointerPressed {
+                position,
+                button: PointerEventButton::Left,
+            });
+            ui.window().dispatch_event(WindowEvent::PointerReleased {
+                position,
+                button: PointerEventButton::Left,
+            });
+        };
+        click(favorites_label);
+        assert_eq!(ui.get_library_sidebar_page(), 1);
+        assert!(!ui.get_favorites_only());
+        ui.set_filters_visible(true);
+        wait_for(ui, |_| true);
+        click("Favorites only");
+        assert!(ui.get_favorites_only());
         // The fixture has no favorite records. Empty successful searches still
         // belong to history and must restore their own sidebar page.
         settled(&fixture, "gore", 0);

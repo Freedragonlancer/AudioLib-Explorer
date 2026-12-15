@@ -12,6 +12,7 @@ use crate::client::{BatchWrite, FileWrite, RemoteClient};
 use crate::error::{RemoteError, Result};
 use crate::manage::{RemoveReport, manage_error_text};
 use crate::sync::RemoteCache;
+use audiolib_core::design_theme::*;
 use audiolib_core::waveform_cache::{
     WaveformCacheCapabilities, WaveformCacheResult, WaveformCacheSettings,
     WaveformCacheSettingsPatch, WaveformCacheStatus, WaveformJobControl, WaveformJobMode,
@@ -138,6 +139,18 @@ pub fn apply_server_write(
     revision_before: u64,
     revision: u64,
 ) -> CacheUpdate {
+    apply_reply(cache, library_id, revision_before, revision, |path| {
+        SqliteProvider::apply_snapshot_records(path, files)
+    })
+}
+
+fn apply_reply(
+    cache: &RemoteCache,
+    library_id: &str,
+    revision_before: u64,
+    revision: u64,
+    apply: impl FnOnce(&Path) -> audiolib_core::Result<()>,
+) -> CacheUpdate {
     let _guard = match cache_publication_lease(cache, library_id) {
         Ok(guard) => guard,
         Err(error) => {
@@ -161,8 +174,7 @@ pub fn apply_server_write(
             ),
         };
     }
-    if let Err(error) = SqliteProvider::apply_snapshot_records(&cache.database_path(&state), files)
-    {
+    if let Err(error) = apply(&cache.database_path(&state)) {
         return CacheUpdate::Resync {
             reason: format!("could not update the cached snapshot: {error}"),
         };
@@ -346,6 +358,51 @@ impl RemoteWriter {
             self.enrich_album_projection(std::slice::from_mut(&mut outcome.value));
         }
         Ok(outcome)
+    }
+
+    /// Send only IDs resolved against the currently published snapshot. A sync can
+    /// replace the file while an earlier provider is still serving its search page.
+    pub fn change_theme(
+        &self,
+        snapshot: &SqliteProvider,
+        change: &ThemeChange,
+    ) -> Result<WriteOutcome<ThemeReport>> {
+        let _write = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .cache
+            .state(&self.library_id)
+            .ok_or_else(|| RemoteError::Validation("Sync the library first".into()))?;
+        let database = self.cache.database_path(&state);
+        if snapshot.database_path() != database {
+            return Err(RemoteError::Validation(
+                "The selected snapshot was replaced. Refresh the library and select again.".into(),
+            ));
+        }
+        let request = ThemeWrite {
+            revision: state.revision,
+            change: change.clone(),
+        };
+        let reply = self.during_migration(|| self.client.change_theme(&request))?;
+        let cache = apply_reply(
+            &self.cache,
+            &self.library_id,
+            reply.revision_before,
+            reply.revision,
+            |path| {
+                if path != database || reply.revision_before != request.revision {
+                    return Err(Error::Validation(
+                        "Theme snapshot changed during write".into(),
+                    ));
+                }
+                SqliteProvider::apply_snapshot_theme(path, change, &reply.report)
+            },
+        );
+        Ok(WriteOutcome {
+            value: reply.report,
+            revision_before: reply.revision_before,
+            revision: reply.revision,
+            cache,
+        })
     }
 
     /// `POST /audio/metadata/batch`, then the revision rule. The value carries the
@@ -532,6 +589,20 @@ pub fn core_error(error: RemoteError, chinese: bool) -> Error {
 }
 
 impl DataProvider for RemoteProvider {
+    fn design_themes(&self, audio: Option<i64>) -> audiolib_core::Result<Vec<DesignTheme>> {
+        self.snapshot.design_themes(audio)
+    }
+    fn preview_theme(
+        &self,
+        target: &ThemeTarget,
+        request: &SearchRequest,
+        cancel: Arc<AtomicBool>,
+    ) -> audiolib_core::Result<ThemePreview> {
+        self.snapshot.preview_theme(target, request, cancel)
+    }
+    fn change_theme(&self, change: &ThemeChange) -> audiolib_core::Result<ThemeReport> {
+        self.settle(self.writer.change_theme(&self.snapshot, change))
+    }
     fn server_upgrade_status(
         &self,
     ) -> audiolib_core::Result<Option<audiolib_core::server_upgrade::ServerUpgradeStatus>> {
@@ -1203,6 +1274,41 @@ mod tests {
     fn snapshot(cache: &RemoteCache) -> SqliteProvider {
         let state = cache.state(LIBRARY).unwrap();
         SqliteProvider::open_read_only(&cache.database_path(&state)).unwrap()
+    }
+
+    #[test]
+    fn design_theme_reply_only_advances_a_matching_validated_cache() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = cached_library(directory.path(), 41);
+        let reader = snapshot(&cache);
+        let id = "12345678-9999-4000-a456-123456789abc".to_owned();
+        let change = ThemeChange::Add {
+            target: ThemeTarget {
+                id: id.clone(),
+                create_name: Some("Thunder".into()),
+            },
+            ids: vec![7],
+        };
+        let report = ThemeReport {
+            id,
+            changed: 1,
+            skipped: 0,
+        };
+        let publish = |before, report: &ThemeReport| {
+            apply_reply(&cache, LIBRARY, before, 42, |path| {
+                SqliteProvider::apply_snapshot_theme(path, &change, report)
+            })
+        };
+        assert!(matches!(publish(40, &report), CacheUpdate::Resync { .. }));
+        let mut wrong = report.clone();
+        wrong.changed = 2;
+        assert!(matches!(publish(41, &wrong), CacheUpdate::Resync { .. }));
+        assert!(!reader.get_audio(7).unwrap().favorite);
+        assert_eq!(cache.state(LIBRARY).unwrap().revision, 41);
+        assert_eq!(publish(41, &report), CacheUpdate::Applied { revision: 42 });
+        assert!(reader.get_audio(7).unwrap().favorite);
+        assert_eq!(reader.design_themes(Some(7)).unwrap()[1].name, "Thunder");
+        assert_eq!(cache.state(LIBRARY).unwrap().revision, 42);
     }
 
     #[test]

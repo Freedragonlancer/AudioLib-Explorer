@@ -73,6 +73,8 @@ mod appearance;
 #[cfg(test)]
 #[path = "client_review_tests.rs"]
 mod client_review_tests;
+#[path = "design_theme.rs"]
+mod design_theme;
 #[path = "controller_history.rs"]
 mod history;
 #[cfg(test)]
@@ -272,6 +274,7 @@ enum LibraryOperation {
         Vec<(usize, usize)>,
     ),
     Batch(BatchMetadataRequest),
+    Theme(audiolib_core::design_theme::ThemeChange),
     /// Swap between the local library and a read-only server snapshot.
     DataSource(remote_mode::DataSourceSwitch),
     /// Server root mutations share the Metadata drain and library operation gate.
@@ -303,6 +306,7 @@ impl LibraryOperation {
                 | Self::ApplyPaths(..)
                 | Self::Relink(..)
                 | Self::Batch(_)
+                | Self::Theme(_)
                 | Self::DataSource(_)
                 | Self::ServerRoot(_)
                 | Self::LocalSource(_)
@@ -325,6 +329,7 @@ impl LibraryOperation {
                 | Self::ApplyPaths(..)
                 | Self::Relink(..)
                 | Self::Batch(_)
+                | Self::Theme(_)
         )
     }
 
@@ -977,6 +982,7 @@ impl Drop for ActiveDialogGuard {
 }
 
 pub struct Controller {
+    themes: design_theme::Runtime,
     ai: ai_search::Runtime,
     agent_jobs: agent_control::Jobs,
     ui: slint::Weak<AppWindow>,
@@ -1326,6 +1332,7 @@ impl Controller {
         ui.set_source_pair(playback.source_pair.to_string().into());
         ui.set_asio_enabled(cfg!(all(windows, feature = "asio")));
         let controller = Arc::new(Self {
+            themes: Default::default(),
             ai: ai_search::Runtime::default(),
             agent_jobs: agent_control::Jobs::default(),
             ui: ui.as_weak(),
@@ -1505,6 +1512,7 @@ impl Controller {
         self.bind_path_repair(ui);
         self.bind_appearance(ui);
         self.bind_search_tasks(ui);
+        self.bind_design_themes(ui);
         self.bind_ai_search(ui);
         self.bind_artwork(ui);
         self.bind_search_v2_ux(ui);
@@ -2976,9 +2984,19 @@ impl Controller {
                             )
                         }
                     }
+                    LibraryOperation::Theme(change) => {
+                        if let Some(receipt) = &receipt {
+                            receipt.validate(&provider, change.ids())?;
+                        }
+                        json(serde_json::json!(
+                            c.metadata_provider()?
+                                .change_theme(change)
+                                .map_err(|e| e.to_string())?
+                        ))
+                    }
                     LibraryOperation::Batch(request) => {
                         if let Some(receipt) = &receipt {
-                            receipt.validate(&provider, request)?;
+                            receipt.validate(&provider, &request.ids)?;
                         }
                         json(serde_json::json!(
                             c.metadata_provider()?
@@ -3151,6 +3169,7 @@ impl Controller {
                 match result {
                     Ok(report) => {
                         if operation.changes_records() {
+                            c2.refresh_design_themes(&ui, None);
                             if retain_context {
                                 if let Some(checked) = retained_checked {
                                     *c2.multi_selection.lock().unwrap() = checked;
@@ -3220,8 +3239,14 @@ impl Controller {
                                 .into()
                             },
                         );
+                        if let LibraryOperation::Theme(change) = &operation {
+                            c2.theme_feedback(&ui, change, &ui.get_management_report());
+                        }
                     }
                     Err(error) => {
+                        if matches!(operation, LibraryOperation::Theme(_)) {
+                            c2.refresh_design_themes(&ui, None);
+                        }
                         if matches!(operation, LibraryOperation::LocalSource(_)) {
                             ui.set_sm_local_message(error.clone().into());
                             ui.set_ds_message(error.clone().into());
@@ -3495,6 +3520,7 @@ impl Controller {
             *self.request.lock().unwrap() = SearchRequest::default();
             ui.set_query("".into());
             ui.set_favorites_only(false);
+            ui.set_design_theme_id("".into());
             ui.set_tagged_only(false);
             ui.set_sample_filter(0);
             ui.set_bit_filter(0);
@@ -5402,6 +5428,8 @@ impl Controller {
             duration_min: min,
             duration_max: max,
             favorites_only: ui.get_favorites_only(),
+            design_theme_id: (!ui.get_design_theme_id().is_empty())
+                .then(|| ui.get_design_theme_id().to_string()),
             tagged_only: ui.get_tagged_only(),
             color: (!ui.get_color_filter().trim().is_empty())
                 .then(|| ui.get_color_filter().trim().to_owned()),
@@ -8549,7 +8577,9 @@ impl Controller {
                         .into(),
                     ),
                     Ok(paths) if audiolib_windows::primary_button_down() => {
-                        match audiolib_windows::drag_files(&paths) {
+                        let drag_result = audiolib_windows::drag_files(&paths);
+                        crate::window_repaint::finish_native_drag(ui.window());
+                        match drag_result {
                             Ok(audiolib_windows::DragOutcome::Copied) => ui.set_status(
                                 if chinese {
                                     format!("已拖出 {} 个文件（复制）", paths.len())
@@ -8968,6 +8998,7 @@ fn required_folder_subtree(
 fn metadata_affects_search(request: &SearchRequest) -> bool {
     !request.query.trim().is_empty()
         || matches!(request.order_by, SortOrder::Tags | SortOrder::Modified)
+        || request.filters.design_theme_id.is_some()
         || request.filters.favorites_only
         || request.filters.tagged_only
         || request.filters.tag_contains.is_some()
@@ -9248,7 +9279,8 @@ fn metadata_patch(ui: &AppWindow) -> MetadataPatch {
         // value cannot overwrite another writer's color or reject unrelated edits.
         color: None,
         notes: Some(ui.get_edit_notes().to_string()),
-        favorite: Some(ui.get_edit_favorite()),
+        // Theme writes own membership. An old editor draft must never overwrite a newer star.
+        favorite: None,
     }
 }
 
@@ -12219,7 +12251,7 @@ mod tests {
         capture_editor_draft(&mut state, &ui);
         let patch = &state.drafts[&42].patch;
         patch.validate().unwrap();
-        assert_eq!(patch.favorite, Some(true));
+        assert_eq!(patch.favorite, None);
         assert!(patch.color.is_none());
     }
 

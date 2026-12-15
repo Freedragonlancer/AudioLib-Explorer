@@ -1009,7 +1009,8 @@ fn divider_drag_after_a_recent_click_keeps_the_dragged_width() {
     // default on release and persist the default.
     i_slint_backend_testing::init_no_event_loop();
     let ui = AppWindow::new().unwrap();
-    ui.window().set_size(slint::LogicalSize::new(1800.0, 900.0));
+    // Keep the trailing divider visible after widening Duration by 100 px.
+    ui.window().set_size(slint::LogicalSize::new(2400.0, 900.0));
     ui.show().unwrap();
     settle();
     let saves = Rc::new(Cell::new(0));

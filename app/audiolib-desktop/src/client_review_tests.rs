@@ -739,7 +739,12 @@ fn focused_volume_reflects_ipc_acknowledgement_without_replaying_stale_drag_stat
         );
         assert_eq!(ui.get_volume_label().as_str(), "-20.0 dB");
         if theme == STUDIO_THEME {
-            for label in ["Mute", "Unmute"] {
+            let labels = if ui.get_chinese() {
+                ["静音", "取消静音"]
+            } else {
+                ["Mute", "Unmute"]
+            };
+            for label in labels {
                 ElementHandle::find_by_accessible_label(&ui, label)
                     .next()
                     .expect(label)

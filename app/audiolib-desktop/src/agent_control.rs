@@ -71,15 +71,11 @@ pub(super) struct Receipt {
     refs: Vec<String>,
 }
 impl Receipt {
-    pub(super) fn validate(
-        &self,
-        provider: &SqliteProvider,
-        request: &BatchMetadataRequest,
-    ) -> Result<(), String> {
-        if request.ids.len() != self.refs.len() {
+    pub(super) fn validate(&self, provider: &SqliteProvider, ids: &[i64]) -> Result<(), String> {
+        if ids.len() != self.refs.len() {
             return Err("Invalid edit selection".into());
         }
-        for (id, reference) in request.ids.iter().zip(&self.refs) {
+        for (id, reference) in ids.iter().zip(&self.refs) {
             verify(provider, &self.key, reference, *id)?;
         }
         Ok(())
@@ -251,6 +247,37 @@ impl Controller {
                             return Err("BUSY: check queries and available search tasks".into());
                         }
                         Ok(json!({"task_ids":ids}))
+                    }
+                    "theme" => {
+                        use audiolib_core::design_theme::ThemeChange;
+                        let change: ThemeChange = serde_json::from_value(value["request"].clone())
+                            .map_err(|_| "Invalid theme change")?;
+                        change.validate().map_err(|e| e.to_string())?;
+                        let refs: Vec<String> = serde_json::from_value(value["refs"].clone())
+                            .map_err(|_| "Invalid references")?;
+                        if refs.len() > 100
+                            || refs.len() != change.ids().len()
+                            || matches!(
+                                change,
+                                ThemeChange::AddSearch { .. }
+                                    | ThemeChange::Add {
+                                        target: audiolib_core::design_theme::ThemeTarget {
+                                            create_name: Some(_),
+                                            ..
+                                        },
+                                        ..
+                                    }
+                            )
+                        {
+                            return Err("Invalid theme selection".into());
+                        }
+                        let job = c.agent_jobs.start(None)?;
+                        let response = job.accepted();
+                        c.run_with_receipt(
+                            LibraryOperation::Theme(change),
+                            Some(Receipt { job, key, refs }),
+                        );
+                        Ok(response)
                     }
                     "edit" => {
                         let request: BatchMetadataRequest =

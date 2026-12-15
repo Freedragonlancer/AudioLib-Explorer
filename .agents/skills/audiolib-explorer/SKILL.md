@@ -21,7 +21,7 @@ description: 用户提到 AudioLib（audio lib、audio_lib、Audio-Lib）或需�
 2. 运行 `AudioLibCli agent capabilities`，检查返回的 `api_version` 为 1、`success` 为 true 和可用音库。指定其他库时用 `agent libraries` 返回的 `--source`，在整次工作流中沿用。独立读取 REAPER 缓存、显式 WAV/BWF 处理无需音库。遇到未安装、旧版、无库或快照缺失，说明具体原因。不要自动创建、切换或同步音库。
 3. 找素材时先读 [语义检索](references/semantic-search.md)。自行设计关键词并执行真实检索。只需建议可用离线 suggest。明确要求调用软件已配置的检索模型时才使用 configured，可能发送描述并计费。检索模型和生成音频的模型用途不同。
 4. 做选材判断或找瞬态、动态范围、精确切点和 REAPER 缓存时，读 [Waveform 分析](references/waveform.md)，按 capabilities 和 describe 选择缓存粗筛或原件测量。需要 DSP 处理、Impact、Bass Drop、预混、干湿对照或 REAPER 工程时先读 [Audio Process 子技能](audio-process/SKILL.md)，按需查 [请求示例](references/dsp.md)。需要制作成品、系列事件或无缝循环时，读 [声音设计](references/sound-design.md)，从实际选材做到渲染与验收。
-5. 依请求 [交付原件和片段](references/asset-export.md) 或 [联动桌面](references/desktop-control.md)。通过返回的 asset_ref 操作。批量调用和资产整理见 [CLI 协议](references/cli-api.md)。保持源素材不变。
+5. 依请求 [交付原件和片段](references/asset-export.md) 或 [联动桌面](references/desktop-control.md)。通过返回的 asset_ref 操作。收藏标签用 `agent theme show --source <source> --id <uuid>` 分页读取，保留用户给出的来源和收藏标签 ID。批量调用、收藏标签维护和资产整理见 [CLI 协议](references/cli-api.md)。保持源素材不变。
 6. 汇报实际命中、筛选依据、已交付路径、失败和未验证项。根据文件名或 Metadata 的判断标明为推断。区分波形测量、推断和实际试听，只有听到音频才描述听感。播放命令成功不代表你听到了音频。
 
 ## 定位程序

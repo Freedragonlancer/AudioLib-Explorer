@@ -399,6 +399,7 @@ component CountBadge inherits Rectangle {
 // One icon of the list header's 筛选 | 详情 switch (sits on a Theme.trough track). Lit
 // (raised segment, accent icon) while its sidebar page shows, otherwise a grey icon.
 component IconSegment inherits Rectangle {
+    in property <bool> right-click-opens: false;
     in property <image> icon;
     in property <string> label;
     in property <string> caption;
@@ -441,7 +442,14 @@ component IconSegment inherits Rectangle {
             reject
         }
     }
-    segment-hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    segment-hit := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if root.right-click-opens && event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                root.clicked();
+            }
+        }
+    }
 }
 
 // One page of the sidebar's page switch (sits on a Theme.trough track): a raised capsule
@@ -1125,6 +1133,7 @@ component StudioAction inherits Rectangle {
 }
 
 component StudioIconSegment inherits Rectangle {
+    in property <bool> right-click-opens: false;
     in property <image> icon;
     in property <string> label;
     in property <string> caption: root.label;
@@ -1168,7 +1177,15 @@ component StudioIconSegment inherits Rectangle {
             reject
         }
     }
-    segment-hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } scroll-event(event) => { reject } }
+    segment-hit := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if root.right-click-opens && event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                root.clicked();
+            }
+        }
+        scroll-event(event) => { reject }
+    }
 }
 
 component StudioSourceTags inherits Rectangle {
@@ -1344,6 +1361,189 @@ component SourceFooter inherits Rectangle {
     TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.activated(); } }
     Tooltip { SourceStatusTip { text: root.text; available-width: root.tooltip-available-width; } }
 }
+export struct DesignThemeRow { id: string, name: string, count: string, member: bool, system: bool }
+
+component FavoriteAllAction inherits Action {
+    dropdown: true; subtle: true;
+    min-height: 0px;
+    width: caption.preferred-width + 54px * Theme.ui-scale;
+    Image { x: 7px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+        width: 16px * Theme.ui-scale; height: self.width; image-fit: contain;
+        source: @image-url("icons/star.svg"); colorize: Theme.dim; }
+    caption := Text { x: 27px * Theme.ui-scale; height: parent.height; text: root.action-label;
+        color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center; }
+}
+
+component DesignThemePanel inherits VerticalLayout {
+    in property <bool> chinese;
+    in property <bool> writable;
+    in property <bool> available;
+    in property <string> current;
+    in property <string> total;
+    in property <[DesignThemeRow]> items;
+    in property <bool> expanded;
+    in property <bool> show-tasks;
+    callback open-default();
+    callback collapse();
+    callback open-tasks();
+    callback open-theme(string, string);
+    callback create-theme();
+    callback copy-cli(string);
+    callback manage(DesignThemeRow,Point);
+    in property <bool> all-selected;
+    // All rows move their metadata together so that counts and actions keep a common edge.
+    private property <length> heading-inset: 26px * Theme.ui-scale;
+    private property <length> tool-width: 24px * Theme.ui-scale;
+    in property <length> pane-width;
+    private property <bool> compact: root.pane-width < 104px * Theme.ui-scale + 8 * Theme.font(12) + total-count.preferred-width;
+    private property <length> row-gap: 2px * Theme.ui-scale;
+    private property <length> row-height: self.compact
+        ? max(22px * Theme.ui-scale, Theme.font(12) + 10px * Theme.ui-scale) + self.tool-width
+        : 32px * Theme.ui-scale;
+    spacing: 4px * Theme.ui-scale;
+
+    all-favorites := Action {
+        height: 32px * Theme.ui-scale; subtle: true; navigation: true;
+        active: root.all-selected; enabled: root.available;
+        action-label: root.chinese ? "全部已收藏" : "All favorites";
+        Image {
+            x: 5px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+            width: 16px * Theme.ui-scale; height: self.width;
+            source: @image-url("icons/star.svg"); colorize: parent.active ? Theme.accent : Theme.dim;
+        }
+        Text {
+            x: root.heading-inset; width: max(0px, total-badge.x - self.x - 6px * Theme.ui-scale);
+            height: parent.height; vertical-alignment: center; overflow: elide;
+            text: all-favorites.action-label; font-size: Theme.font(12); font-weight: 500;
+            color: root.all-selected ? Theme.accent : Theme.ink;
+            Tooltip { text: @markdown("\{all-favorites.action-label}"); }
+        }
+        total-badge := Rectangle {
+            visible: root.total != "";
+            width: max(24px * Theme.ui-scale, total-count.preferred-width + 12px * Theme.ui-scale);
+            height: max(18px * Theme.ui-scale, total-count.preferred-height + 2px * Theme.ui-scale);
+            x: parent.width - self.width - 2px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+            background: root.all-selected ? Theme.accent.with-alpha(0.12) : Theme.ink.with-alpha(0.07);
+            border-radius: self.height / 2;
+            total-count := Text {
+                text: root.total; color: root.all-selected ? Theme.accent : Theme.dim;
+                font-size: min(Theme.font(11), 13px * Theme.ui-scale); horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+        clicked => { root.open-theme("", self.action-label); }
+    }
+    Rectangle { height: 9px * Theme.ui-scale;
+        Rectangle { height: 1px; y: (parent.height - self.height) / 2; background: Theme.border; }
+    }
+    HorizontalLayout {
+        height: 32px * Theme.ui-scale;
+        Action {
+            width: 24px * Theme.ui-scale; subtle: true; enabled: root.available;
+            icon: root.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg");
+            action-label: root.expanded ? (root.chinese ? "收起收藏标签" : "Collapse favorite labels")
+                                        : (root.chinese ? "展开收藏标签" : "Expand favorite labels");
+            clicked => { if root.expanded { root.collapse(); } else { root.open-default(); } }
+        }
+        Action {
+            horizontal-stretch: 1; min-width: 0px; enabled: root.available; subtle: true;
+            action-label: root.chinese ? "收藏标签" : "Favorite labels";
+            Text { x: root.heading-inset - 24px * Theme.ui-scale; width: max(0px, parent.width - self.x); height: parent.height;
+                text: parent.action-label; font-size: Theme.font(12); font-weight: 600; color: Theme.ink; vertical-alignment: center; overflow: elide; }
+            clicked => { root.open-default(); }
+        }
+        Action {
+            width: root.tool-width; subtle: true; enabled: root.writable; icon: @image-url("icons/plus.svg");
+            action-label: root.chinese ? "新建收藏标签" : "New favorite label";
+            Tooltip { text: @markdown("\{parent.action-label}"); }
+            clicked => { root.create-theme(); }
+        }
+    }
+    if root.expanded: theme-list := ScrollView {
+        min-height: 0px; vertical-stretch: 1; viewport-width: self.visible-width;
+        preferred-height: max(0px, root.items.length * (root.row-height + root.row-gap) - root.row-gap);
+        max-height: self.preferred-height;
+        VerticalLayout {
+            alignment: start; spacing: root.row-gap;
+            padding-right: theme-list.preferred-height > theme-list.height ? 14px : 0px;
+            for item in root.items: entry := Rectangle {
+                height: root.row-height;
+                private property <length> inset: root.heading-inset + (root.compact ? 6px : 12px) * Theme.ui-scale;
+                // The system list has no management button, but reserves its column.
+                private property <length> tools-left: self.width - 2 * root.tool-width;
+                private property <length> tools-top: root.compact ? self.height - root.tool-width - 1px * Theme.ui-scale
+                                                                 : (self.height - root.tool-width) / 2;
+                // The union count budgets one consistent suffix for the whole list, even with a scrollbar.
+                private property <length> unit-space: self.tools-left - self.inset - total-count.preferred-width - 8px * Theme.ui-scale;
+                open-list := Action {
+                    width: parent.width; height: parent.height;
+                    active: root.current == item.id; navigation: true; subtle: true; enabled: root.available;
+                    border-color: self.has-focus ? Theme.accent-hover : transparent;
+                    if !Theme.classic-v2 && open-list.active: Rectangle {
+                        x: 0px; y: 5px * Theme.ui-scale; width: 3px * Theme.ui-scale;
+                        height: parent.height - 2 * self.y; border-radius: self.width / 2; background: Theme.accent;
+                    }
+                    action-label: (root.chinese ? "打开收藏标签 " : "Open favorite label ") + item.name;
+                    accessible-description: item.count;
+                    Text {
+                        x: entry.inset;
+                        width: max(0px, (root.compact ? entry.width - 6px * Theme.ui-scale : count-label.x - 10px * Theme.ui-scale) - self.x);
+                        y: root.compact ? 3px * Theme.ui-scale : 0px;
+                        height: root.compact ? entry.tools-top - self.y : parent.height;
+                        text: item.name; overflow: elide; vertical-alignment: center;
+                        font-size: Theme.font(12); font-weight: open-list.active ? 600 : 400;
+                        color: open-list.active ? Theme.accent : Theme.ink;
+                        Tooltip { text: @markdown("\{item.name}"); }
+                    }
+                    count-label := Text {
+                        x: root.compact ? entry.inset : entry.tools-left - self.width - 5px * Theme.ui-scale;
+                        y: entry.tools-top; height: root.tool-width;
+                        width: self.preferred-width;
+                        text: item.count; color: Theme.muted; vertical-alignment: center;
+                        font-size: total-count.font-size;
+                    }
+                    if root.compact: Text {
+                        x: count-label.x + count-label.width + 4px * Theme.ui-scale;
+                        y: entry.tools-top; height: root.tool-width;
+                        visible: self.preferred-width <= entry.unit-space;
+                        text: root.chinese ? (entry.unit-space >= 3 * self.font-size ? "条音效" : "条")
+                                           : (item.count == "1" ? "sound" : "sounds");
+                        color: Theme.muted; font-size: count-label.font-size; vertical-alignment: center;
+                    }
+                    clicked => { root.open-theme(item.id, item.name); }
+                }
+                Action {
+                    x: entry.tools-left; y: entry.tools-top; width: root.tool-width; height: root.tool-width;
+                    subtle: true; icon: @image-url("icons/copy.svg");
+                    action-label: (root.chinese ? "复制 CLI 命令 " : "Copy CLI command ") + item.name;
+                    enabled: root.available; clicked => { root.copy-cli(item.id); }
+                    Tooltip { text: root.chinese ? @markdown("复制 CLI 命令") : @markdown("Copy CLI command"); }
+                }
+                if !item.system: Action {
+                    x: entry.tools-left + root.tool-width; y: entry.tools-top; width: root.tool-width; height: root.tool-width;
+                    subtle: true; icon: @image-url("icons/more-horizontal.svg");
+                    action-label: (root.chinese ? "管理收藏标签 " : "Manage favorite label ") + item.name;
+                    enabled: root.writable;
+                    Tooltip { text: root.chinese ? @markdown("管理收藏标签") : @markdown("Manage favorite label"); }
+                    clicked => { root.manage(item, {x: self.absolute-position.x, y: self.absolute-position.y + self.height}); }
+                }
+            }
+        }
+    }
+    Rectangle { height: 9px * Theme.ui-scale;
+        Rectangle { height: 1px; y: (parent.height - self.height) / 2; background: Theme.border; }
+    }
+    Action {
+        height: 32px * Theme.ui-scale; enabled: root.available; subtle: true;
+        action-label: root.chinese ? "搜索任务收藏分类" : "Search task favorites category";
+        Image { source: root.show-tasks ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg");
+            x: 4px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 16px * Theme.ui-scale; height: self.width; colorize: Theme.dim; }
+        Text { x: root.heading-inset; width: max(0px, parent.width - self.x); height: parent.height; vertical-alignment: center;
+            text: root.chinese ? "搜索任务" : "Search tasks"; font-size: Theme.font(12); font-weight: 600; color: Theme.ink; overflow: elide; }
+        clicked => { root.open-tasks(); }
+    }
+    if !root.show-tasks: Rectangle { min-height: 0px; preferred-height: 0px; vertical-stretch: 1; }
+}
+
 export component AppWindow inherits Window {
     private property <length> application-footer-height: max(20px * Theme.ui-scale, Theme.font(10) + 6px * Theme.ui-scale);
     private property <bool> preparing-remote-slice: root.remote-mode && root.wave-selection-active && root.wave-selection-preparing;
@@ -2858,7 +3058,7 @@ export component AppWindow inherits Window {
     property <bool> wide-layout: root.content-width - root.visible-sidebar-width - (root.inspector-visible ? root.inspector-width : 0px) - root.pane-dividers-width >= 720px * Theme.ui-scale;
     property <bool> short-layout: root.height < 800px * Theme.ui-scale;
     // Preferred widths survive temporary window constraints and inspector hiding.
-    in-out property <length> sidebar-preferred-width: round(198 * Theme.ui-scale) * 1px;
+    in-out property <length> sidebar-preferred-width: round(240 * Theme.ui-scale) * 1px;
     // Fluent overlays a 14 logical-pixel scrollbar on the viewport, including its hover target.
     private property <length> vertical-scrollbar-inset: 14px + 4px * Theme.ui-scale;
     private property <length> folder-row-right-padding: 4px * Theme.ui-scale;
@@ -2908,15 +3108,71 @@ export component AppWindow inherits Window {
     changed selected-id => { root.notes-visible = false; root.source-metadata-visible = false; }
     // A native menu remains outside the in-window overlays. Guard its items and
     // shortcuts too, so modal dialogs cannot launch overlapping operations.
-    property <bool> menu-ready: !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
+    property <bool> menu-ready: root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
     // An AI batch may wait for its own task restore, but never bypass another blocker.
-    out property <bool> ai-batch-blocked: root.lu-state != 0 || root.vi-state != 0 || root.migration-visible || root.startup-busy || root.closing || root.library-busy || root.library-visible || root.confirmation-visible || root.batch-visible || root.import-visible || root.settings-visible || root.peaks-visible || root.about-visible || root.help-visible || root.debug-visible || root.update-visible || root.search-task-rename-visible;
+    out property <bool> ai-batch-blocked: root.theme-stage>0 || root.lu-state != 0 || root.vi-state != 0 || root.migration-visible || root.startup-busy || root.closing || root.library-busy || root.library-visible || root.confirmation-visible || root.batch-visible || root.import-visible || root.settings-visible || root.peaks-visible || root.about-visible || root.help-visible || root.debug-visible || root.update-visible || root.search-task-rename-visible;
     out property <bool> background-blocked: root.ai-batch-blocked || root.search-workspace-loading;
     in property <string> selected-id: "";
     property <AudioRow> context-file;
+    private property <Point> context-anchor;
     property <FolderRow> context-folder;
     property <int> filter-count: (root.sample-filter > 0 ? 1 : 0) + (root.bit-filter > 0 ? 1 : 0) + (root.channel-filter > 0 ? 1 : 0) + (root.favorites-only ? 1 : 0) + (root.tagged-only ? 1 : 0) + (root.tag-filter != "" ? max(1, root.tag-term-count) : 0) + (root.color-filter != "" ? 1 : 0) + (root.album-filter != "" ? 1 : 0) + (root.duration-min != "" || root.duration-max != "" ? 1 : 0);
     callback file-action-requested(string, int);
+    // Stages: picker, create, rename, delete, count, confirm.
+    in-out property <int> theme-stage: 0;
+    in-out property <string> design-theme-id;
+    in property <string> design-theme-title;
+    in property <string> theme-total;
+    in property <[DesignThemeRow]> design-themes;
+    in property <bool> themes-supported: true;
+    in property <string> theme-load-error;
+    in property <bool> legacy-favorites;
+    in property <bool> themes-loading;
+    in property <string> theme-preview;
+    in property <string> theme-preview-detail;
+    property <string> theme-name;
+    property <string> theme-target;
+    property <string> theme-audio;
+    property <string> theme-mode;
+    property <length> theme-x;
+    property <length> theme-y;
+    property <bool> theme-writable: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked;
+    in-out property <bool> themes-collapsed: false;
+    callback theme-default-requested();
+    public function open-design-themes() {
+        if root.background-blocked { return; }
+        root.favorites-category = 0;
+        root.themes-collapsed = false;
+        root.theme-load("");
+        root.theme-default-requested();
+    }
+    callback theme-load(string);
+    callback theme-copy(string);
+    callback theme-open(string,string);
+    callback theme-apply(int,string,string,string,string,bool);
+    callback theme-cancel();
+    function theme-picker(mode:string, audio:string, px:length, py:length) {
+        if !root.theme-writable { return; }
+        root.theme-x=px; root.theme-y=py;
+        root.theme-mode=mode; root.theme-audio=audio; root.theme-target=""; root.theme-name="";
+        root.theme-stage=1;
+        root.theme-load(audio);
+    }
+    function create-theme(mode:string) {
+        root.theme-mode=mode; root.theme-target=""; root.theme-name=""; root.theme-stage=2;
+    }
+    function dismiss-theme() {
+        root.theme-stage=0; root.theme-cancel();
+    }
+    function apply-theme() {
+        if (root.theme-stage==2 || root.theme-stage==3) && root.theme-name=="" { return; }
+        root.theme-apply(root.theme-stage,root.theme-mode,root.theme-audio,root.theme-target,root.theme-name,false);
+    }
+    changed theme-stage => {
+        if root.theme-stage==2 || root.theme-stage==3 { theme-input.focus(); }
+        else if root.theme-stage>0 { theme-dialog.focus(); }
+        else if !root.background-blocked { if Theme.modern-style { studio-results-focus.focus(); } else { results-focus.focus(); } }
+    }
     callback favorite-set-requested(string, bool);
     callback folder-action-requested(string, string, int);
     callback selection-step-requested(int);
@@ -3043,6 +3299,7 @@ export component AppWindow inherits Window {
     }
     public function show-file-menu(row: AudioRow, position: Point) {
         root.context-file = row;
+        root.context-anchor = position;
         file-menu.show({x: position.x - file-menu.absolute-position.x, y: position.y - file-menu.absolute-position.y});
     }
     // A header cycles ascending → descending → the default order (relevance with a
@@ -3346,11 +3603,12 @@ export component AppWindow inherits Window {
         Menu { title: root.chinese ? "编辑" : "Edit"; enabled: root.menu-ready;
             MenuItem { title: root.chinese ? "查看 / 编辑 Metadata" : "View / edit Metadata"; enabled: root.menu-ready && root.has-selection; activated => { root.edit-sound-annotations(); } }
             MenuItem { title: root.chinese ? "保存 Metadata" : "Save Metadata"; enabled: root.menu-ready && root.has-selection && root.metadata-dirty; shortcut: @keys(Control + S); activated => { root.save-metadata-requested(); } }
+            MenuItem { title: root.chinese ? "将已选项加入收藏标签…" : "Add selection to favorite label…"; enabled: root.checked-count>0 && root.theme-writable; activated => { root.theme-picker("selection","",root.width/2,root.height/3); } }
             MenuItem { title: root.checked-count > 0 ? (root.chinese ? "批量标注已勾选项 (" + root.checked-count + ")…" : "Batch edit checked (" + root.checked-count + ")…") : (root.chinese ? "批量标注已勾选项…" : "Batch edit checked…"); enabled: root.menu-ready && root.checked-count > 0 && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.open-batch(); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "全选" : "Select all"; enabled: root.menu-ready; activated => { root.check-current-page(); } }
             MenuItem { title: root.chinese ? "取消全部勾选" : "Clear checked"; enabled: root.menu-ready && root.checked-count > 0; activated => { root.check-page-requested(false); } }
-            MenuItem { title: root.edit-favorite ? (root.chinese ? "取消收藏" : "Remove from favorites") : (root.chinese ? "添加到收藏" : "Add to favorites"); enabled: root.menu-ready && root.has-selection && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.file-action-requested(root.selected-id, 5); } }
+            MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.has-selection && root.theme-writable; activated => { root.theme-picker("single",root.selected-id,root.width/2,root.height/3); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "复制所选文件路径" : "Copy selected file path"; enabled: root.menu-ready && root.has-selection; activated => { root.copy-text(root.selected-path); } }
             MenuItem { title: (root.native-macos ? (root.chinese ? "在访达中显示" : "Reveal in Finder") : (root.chinese ? "在资源管理器中定位" : "Reveal in Explorer")) + root.ro-suffix; enabled: root.menu-ready && root.has-selection && !root.remote-mode; activated => { root.file-action-requested(root.selected-id, 2); } }
@@ -3386,8 +3644,8 @@ export component AppWindow inherits Window {
                 }
             }
             MenuSeparator { }
-            MenuItem { title: root.chinese ? "全部声音" : "All sounds"; enabled: root.menu-ready; activated => { root.library-sidebar-page = 0; root.favorites-only = false; root.all-library-requested(); } }
-            MenuItem { title: root.chinese ? "我的收藏" : "Favorites"; enabled: root.menu-ready; activated => { root.library-sidebar-page = 1; root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
+            MenuItem { title: root.chinese ? "全部声音" : "All sounds"; enabled: root.menu-ready; activated => { root.library-sidebar-page = 0; root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
+            MenuItem { title: root.chinese ? "我的收藏" : "Favorites"; enabled: root.menu-ready; activated => { root.library-sidebar-page = 1; root.favorites-category = 0; root.theme-load(""); } }
             Menu { title: (root.chinese ? "显示文件：" : "Show files: ") + root.visibility-labels[root.visibility-index]; enabled: root.menu-ready;
                 for label[index] in root.visibility-labels: MenuItem { title: label; enabled: root.menu-ready; checkable: true; checked: root.visibility-index == index; activated => { root.visibility-index = index; root.filter-requested(); } }
             }
@@ -3665,17 +3923,28 @@ main-scroll := ScrollView {
                         private property <bool> compact: max(folder-page-tab.full-width, library-page-tab.full-width, favorites-page-tab.full-width) > self.label-space;
                         private property <bool> icon-only: self.compact && max(folder-page-tab.compact-width, library-page-tab.compact-width, favorites-page-tab.compact-width) > self.label-space;
                         HorizontalLayout { padding: 3px * Theme.ui-scale; spacing: 3px * Theme.ui-scale;
-                            folder-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/folder.svg"); label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; active: root.library-sidebar-page == 0; clicked => { if !root.background-blocked { root.library-sidebar-page = 0; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } } }
-                            library-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/collection.svg"); label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; active: root.library-sidebar-page == 2; clicked => { if !root.background-blocked { root.library-sidebar-page = 2; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } } }
-                            favorites-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/star.svg"); label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "收藏页" : "Favorites page"; active: root.library-sidebar-page == 1; clicked => { if !root.background-blocked { root.library-sidebar-page = 1; if root.favorites-category == 0 { root.favorites-only = true; root.all-library-requested(); } } } }
+                            folder-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/folder.svg"); label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; active: root.library-sidebar-page == 0; clicked => { if !root.background-blocked { root.library-sidebar-page = 0; if root.favorites-only || root.design-theme-id!="" { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } } }
+                            library-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/collection.svg"); label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; active: root.library-sidebar-page == 2; clicked => { if !root.background-blocked { root.library-sidebar-page = 2; if root.favorites-only || root.design-theme-id!="" { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } } }
+                            favorites-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/star.svg"); label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "收藏页" : "Favorites page"; active: root.library-sidebar-page == 1; clicked => { if !root.background-blocked { root.library-sidebar-page = 1; if root.favorites-category == 0 { root.theme-load(""); } } } }
                         }
                     }
-                    if root.library-sidebar-page != 1: Action { text-module: 1; height: 32px * Theme.ui-scale; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.favorites-only = false; root.all-library-requested(); } }
-                    if root.library-sidebar-page == 1: VerticalLayout { spacing: 5px * Theme.ui-scale;
-                        Action { text-module: 1; height: 30px * Theme.ui-scale; active: root.favorites-category == 0; enabled: !root.background-blocked; label: root.chinese ? "单个音频" : "Audio files"; action-label: root.chinese ? "音频收藏分类" : "Audio favorites category"; clicked => { root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
-                        Action { text-module: 1; height: 30px * Theme.ui-scale; active: root.favorites-category == 1; enabled: !root.background-blocked; label: root.chinese ? "搜索任务" : "Search tasks"; action-label: root.chinese ? "搜索任务收藏分类" : "Search task favorites category"; clicked => { root.favorites-category = 1; } }
+                    if root.library-sidebar-page != 1: Action { text-module: 1; height: 32px * Theme.ui-scale; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
+                    if root.library-sidebar-page == 1: DesignThemePanel {
+                        pane-width: root.sidebar-width;
+                        vertical-stretch: root.favorites-category == 1 ? 0 : 1;
+                        show-tasks: root.favorites-category == 1;
+                        expanded: root.favorites-category == 0 && !root.themes-collapsed;
+                        collapse => { root.themes-collapsed = true; }
+                        open-default => { root.open-design-themes(); }
+                        open-tasks => { root.favorites-category = 1; }
+                        items: root.design-themes; current: root.design-theme-id; total: root.theme-total;
+                        all-selected: root.favorites-only && root.design-theme-id == "";
+                        chinese: root.chinese; writable: root.theme-writable && root.themes-supported; available: !root.background-blocked;
+                        open-theme(id,name) => { root.theme-open(id,name); }
+                        create-theme => { root.favorites-category = 0; root.themes-collapsed = false; root.create-theme("manage"); }
+                        copy-cli(id) => { root.theme-copy(id); }
+                        manage(item,pos) => { root.theme-mode="manage"; root.theme-target=item.id; root.theme-name=item.name; theme-manage-menu.show(pos); }
                     }
-                    if root.library-sidebar-page == 1 && root.favorites-category == 0: Label { text-module: 1; height: max(54px * Theme.ui-scale, self.preferred-height); text: root.chinese ? "收藏的音频显示在声音列表中。" : "Favorite audio files appear in the sound list."; wrap: word-wrap; }
                     if root.library-sidebar-page == 1 && root.favorites-category == 1: ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
                         VerticalLayout { padding: 0px; spacing: 5px * Theme.ui-scale; alignment: start;
                             if root.saved-search-tasks.length == 0: Label { text-module: 1; height: max(70px * Theme.ui-scale, self.preferred-height); text: root.chinese ? "在任务标签上收藏搜索任务，即可在这里重新打开。" : "Save a search from its task tab to reopen it here."; wrap: word-wrap; }
@@ -3702,7 +3971,6 @@ main-scroll := ScrollView {
                             }
                         }
                     }
-                    if root.library-sidebar-page == 1 && root.favorites-category == 0: Rectangle { vertical-stretch: 1; }
                     if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
                         text-module: 1; text: root.folder-progress; font-size: Theme.font(9);
                         color: Theme.text(1, 6, Theme.accent); wrap: word-wrap;
@@ -3817,12 +4085,12 @@ main-scroll := ScrollView {
             results-column := VerticalLayout { horizontal-stretch: 1; min-width: 520px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
                 HorizontalLayout { height: 32px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
                     if root.checked-count <= 1: Image { width: 18px * Theme.ui-scale; height: parent.height; image-fit: contain; source: @image-url("icons/peaks.svg"); colorize: Theme.dim; accessible-role: none; }
-                    if root.checked-count <= 1: Text { horizontal-stretch: 1; min-width: 0px; overflow: elide; text: root.favorites-only ? (root.chinese ? "我的收藏" : "Favorites") : (root.chinese ? "声音列表" : "Sounds"); color: Theme.text(2, 0, Theme.ink); font-size: Theme.font(15); font-weight: 600; vertical-alignment: center; }
+                    if root.checked-count <= 1: Text { horizontal-stretch: 1; min-width: 0px; overflow: elide; text: root.design-theme-id!="" ? root.design-theme-title : root.favorites-only ? (root.chinese ? "我的收藏" : "Favorites") : (root.chinese ? "声音列表" : "Sounds"); color: Theme.text(2, 0, Theme.ink); font-size: Theme.font(15); font-weight: 600; vertical-alignment: center; }
                     if root.checked-count <= 1: Label { text-module: 2; width: min(self.preferred-width, (root.wide-layout ? 225px : 190px) * Theme.ui-scale); text: root.result-heading; font-size: Theme.font(11); overflow: elide; Tooltip { text: @markdown("\{root.result-heading}"); } }
                     if root.checked-count > 1: selection-actions := Action { text-module: 2;
                         width: 108px * Theme.ui-scale; active: true; dropdown: true;
                         label: root.checked-count + (root.chinese ? " 条已选" : " selected");
-                        clicked => { selection-menu.show({x: self.absolute-position.x, y: self.absolute-position.y + self.height}); }
+                        clicked => { root.context-anchor = {x: self.absolute-position.x, y: self.absolute-position.y + self.height}; selection-menu.show(root.context-anchor); }
                     }
                     if root.checked-count > 1 && root.wide-layout: Action { text-module: 2; width: 86px * Theme.ui-scale; enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked; label: root.chinese ? "批量标注" : "Batch edit"; clicked => { root.open-batch(); } }
                     if root.checked-count > 1 && root.wide-layout: Action { text-module: 2; width: 64px * Theme.ui-scale; subtle: true; enabled: !root.background-blocked && root.removal-allowed; label: root.chinese ? "移除" : "Remove"; clicked => { root.library-action(11); } }
@@ -3832,9 +4100,9 @@ main-scroll := ScrollView {
                     Rectangle { y: (parent.height - self.height) / 2; height: 30px * Theme.ui-scale; background: Theme.trough; border-radius: 5px * Theme.ui-scale;
                         accessible-role: none;
                         HorizontalLayout { padding: 2px * Theme.ui-scale; spacing: 2px * Theme.ui-scale;
-                            IconSegment { label: root.folder-favorites-label(); caption: root.chinese ? "仅看收藏" : "Favorites only";
-                                icon: @image-url("icons/star.svg"); active: root.favorites-only; enabled: !root.background-blocked;
-                                clicked => { root.toggle-folder-favorites(); }
+                            FavoriteAllAction { action-label: root.chinese ? "全部收藏" : "Add all";
+                                enabled: root.theme-writable && !root.searching && root.rows.length>0;
+                                clicked => { root.theme-picker("results","",self.absolute-position.x,self.absolute-position.y+self.height); }
                             }
 
                             IconSegment { icon: @image-url("icons/filter.svg"); label: root.chinese ? "筛选" : "Filters"; active: root.inspector-visible && root.filters-visible; count: root.filter-count; clicked => { root.show-sidebar-page(true); } }
@@ -4062,9 +4330,10 @@ main-scroll := ScrollView {
                                     }
                                     IconSegment { x: 2px * Theme.ui-scale; y: (parent.height - self.height) / 2;
                                         icon: row.favorite ? @image-url("icons/task-star-filled.svg") : @image-url("icons/star.svg"); active: row.favorite; active-ink: Theme.text(2, 13, Theme.apricot);
-                                        label: (row.favorite ? (root.chinese ? "取消收藏：" : "Unfavorite: ") : (root.chinese ? "收藏：" : "Favorite: ")) + row.name;
+                                        label: (root.chinese ? "收藏标签：" : "Favorite label: ") + row.name;
+                                        right-click-opens: true;
                                         enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked;
-                                        clicked => { root.favorite-set-requested(row.id, !row.favorite); }
+                                        clicked => { root.theme-picker("single",row.id,self.absolute-position.x,self.absolute-position.y+self.height); }
                                     }
                                 }
                             }
@@ -4201,6 +4470,7 @@ main-scroll := ScrollView {
                                                 }
                                             }
                                         }
+                                        CheckBox { text-module: 3; height: 24px * Theme.ui-scale; text: root.chinese ? "仅看收藏" : "Favorites only"; checked <=> root.favorites-only; toggled => { root.filter-requested(); } }
                                         CheckBox { text-module: 3; height: 24px * Theme.ui-scale; text: root.chinese ? "有标签" : "Tagged only"; checked <=> root.tagged-only; toggled => { root.filter-requested(); } }
                                     }
                                 }
@@ -4248,8 +4518,8 @@ main-scroll := ScrollView {
                                             width: 24px * Theme.ui-scale; height: 22px * Theme.ui-scale; border-radius: 11px * Theme.ui-scale;
                                             enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked;
                                             glyph: root.edit-favorite ? "★" : "☆"; glyph-color: root.edit-favorite ? Theme.accent : Theme.dim;
-                                            label: root.edit-favorite ? (root.chinese ? "取消收藏" : "Remove from favorites") : (root.chinese ? "收藏" : "Add to favorites");
-                                            clicked => { root.edit-favorite = !root.edit-favorite; root.favorite-set-requested(root.selected-id, root.edit-favorite); }
+                                            label: root.chinese ? "加入收藏标签" : "Add to favorite label";
+                                            clicked => { root.theme-picker("single",root.selected-id,self.absolute-position.x,self.absolute-position.y+self.height); }
                                         }
                                     }
                                     Label { text-module: 3; height: root.short-layout ? 16px * Theme.ui-scale : 28px * Theme.ui-scale; text: root.selected-format; color: Theme.text(3, 6, Theme.accent); wrap: word-wrap; overflow: elide; font-size: Theme.font(10); }
@@ -4485,25 +4755,36 @@ main-scroll := ScrollView {
             studio-library-sidebar := Rectangle { visible: root.sidebar-visible; width: root.sidebar-visible ? root.sidebar-width : 0px; background: Theme.library-surface; border-radius: 3px * Theme.ui-scale; clip: true;
                 Image { x: 0px; y: 0px; width: parent.width; height: parent.height; source: Theme.library-backdrop; opacity: Theme.workbench-backdrop-opacity; image-fit: fill; accessible-role: none; }
                 VerticalLayout { padding: 12px * Theme.ui-scale; padding-top: (root.short-layout ? 8px : 12px) * Theme.ui-scale; padding-bottom: (root.short-layout ? 8px : 12px) * Theme.ui-scale; spacing: (root.short-layout ? 4px : 8px) * Theme.ui-scale;
-                    HorizontalLayout { height: 32px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                    if root.library-sidebar-page != 1 || !root.short-layout: HorizontalLayout { height: 32px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
                         Image { width: 18px * Theme.ui-scale; source: @image-url("icons/folder.svg"); colorize: Theme.accent; image-fit: contain; accessible-role: none; }
                         Text { text: root.chinese ? "音效库" : "Library"; color: Theme.text(1, 0, Theme.ink); font-size: Theme.font(14); font-weight: 600; vertical-alignment: center; }
                     }
-                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/folder.svg"); active: root.library-sidebar-page == 0; enabled: !root.background-blocked; label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; clicked => { root.library-sidebar-page = 0; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } }
-                    studio-library-page-tab := StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/collection.svg"); active: root.library-sidebar-page == 2; enabled: !root.background-blocked; label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; clicked => { root.library-sidebar-page = 2; if root.favorites-only { root.favorites-only = false; root.filter-requested(); } } }
-                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.library-sidebar-page == 1; enabled: !root.background-blocked; label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "我的收藏" : "My favorites"; clicked => { root.library-sidebar-page = 1; root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
-                    if root.library-sidebar-page != 1: StudioAction { text-module: 1; height: 34px * Theme.ui-scale; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.favorites-only = false; root.all-library-requested(); } }
+                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/folder.svg"); active: root.library-sidebar-page == 0; enabled: !root.background-blocked; label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; clicked => { root.library-sidebar-page = 0; if root.favorites-only || root.design-theme-id!="" { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } }
+                    studio-library-page-tab := StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/collection.svg"); active: root.library-sidebar-page == 2; enabled: !root.background-blocked; label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; clicked => { root.library-sidebar-page = 2; if root.favorites-only || root.design-theme-id!="" { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } }
+                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.library-sidebar-page == 1; enabled: !root.background-blocked; label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "我的收藏" : "My favorites"; clicked => { root.library-sidebar-page = 1; root.favorites-category = 0; root.theme-load(""); } }
+                    if root.library-sidebar-page != 1: StudioAction { text-module: 1; height: 34px * Theme.ui-scale; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
                     StudioAction {
                         text-module: 1; height: self.min-height; navigation: true; subtle: true;
                         icon: @image-url("icons/history.svg"); enabled: !root.background-blocked;
                         label: root.chinese ? "最近使用" : "Recent playback"; wrap-label: true;
                         clicked => { root.open-history(1); }
                     }
-                    if root.library-sidebar-page == 1: VerticalLayout { spacing: 5px * Theme.ui-scale;
-                        StudioAction { text-module: 1; height: 30px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.favorites-category == 0; enabled: !root.background-blocked; label: root.chinese ? "单个音频" : "Audio files"; action-label: root.chinese ? "音频收藏分类" : "Audio favorites category"; clicked => { root.favorites-category = 0; root.favorites-only = true; root.all-library-requested(); } }
-                        StudioAction { text-module: 1; height: 30px * Theme.ui-scale; navigation: true; icon: @image-url("icons/details.svg"); active: root.favorites-category == 1; enabled: !root.background-blocked; label: root.chinese ? "搜索任务" : "Search tasks"; action-label: root.chinese ? "搜索任务收藏分类" : "Search task favorites category"; clicked => { root.favorites-category = 1; } }
+                    if root.library-sidebar-page == 1: DesignThemePanel {
+                        pane-width: root.sidebar-width;
+                        vertical-stretch: root.favorites-category == 1 ? 0 : 1;
+                        show-tasks: root.favorites-category == 1;
+                        expanded: root.favorites-category == 0 && !root.themes-collapsed;
+                        collapse => { root.themes-collapsed = true; }
+                        open-default => { root.open-design-themes(); }
+                        open-tasks => { root.favorites-category = 1; }
+                        items: root.design-themes; current: root.design-theme-id; total: root.theme-total;
+                        all-selected: root.favorites-only && root.design-theme-id == "";
+                        chinese: root.chinese; writable: root.theme-writable && root.themes-supported; available: !root.background-blocked;
+                        open-theme(id,name) => { root.theme-open(id,name); }
+                        create-theme => { root.favorites-category = 0; root.themes-collapsed = false; root.create-theme("manage"); }
+                        copy-cli(id) => { root.theme-copy(id); }
+                        manage(item,pos) => { root.theme-mode="manage"; root.theme-target=item.id; root.theme-name=item.name; theme-manage-menu.show(pos); }
                     }
-                    if root.library-sidebar-page == 1 && root.favorites-category == 0: Label { text-module: 1; height: max(54px * Theme.ui-scale, self.preferred-height); text: root.chinese ? "收藏的音频显示在声音列表中。" : "Favorite audio files appear in the sound list."; wrap: word-wrap; }
                     if root.library-sidebar-page == 1 && root.favorites-category == 1: ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
                         VerticalLayout { padding: 0px; spacing: 5px * Theme.ui-scale; alignment: start;
                             if root.saved-search-tasks.length == 0: Label { text-module: 1; height: max(70px * Theme.ui-scale, self.preferred-height); text: root.chinese ? "在任务标签上收藏搜索任务，即可在这里重新打开。" : "Save a search from its task tab to reopen it here."; wrap: word-wrap; }
@@ -4530,7 +4811,6 @@ main-scroll := ScrollView {
                             }
                         }
                     }
-                    if root.library-sidebar-page == 1 && root.favorites-category == 0: Rectangle { vertical-stretch: 1; }
                     if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
                         text-module: 1; text: root.folder-progress; font-size: Theme.font(9);
                         color: Theme.text(1, 6, Theme.accent); wrap: word-wrap;
@@ -4701,11 +4981,11 @@ main-scroll := ScrollView {
                             library-requested => { root.all-library-requested(); }
                             folder-requested(i) => { root.crumb-requested(i); }
                         }
-                        if root.checked-count <= 1 && root.crumbs.length == 0: Text { horizontal-stretch: 1; min-width: 0px; overflow: elide; text: root.favorites-only ? (root.chinese ? "我的收藏" : "Favorites") : (root.chinese ? "声音列表" : "Sounds"); color: Theme.text(2, 0, Theme.ink); font-size: Theme.font(14); font-weight: 600; vertical-alignment: center; }
+                        if root.checked-count <= 1 && root.crumbs.length == 0: Text { horizontal-stretch: 1; min-width: 0px; overflow: elide; text: root.design-theme-id!="" ? root.design-theme-title : root.favorites-only ? (root.chinese ? "我的收藏" : "Favorites") : (root.chinese ? "声音列表" : "Sounds"); color: Theme.text(2, 0, Theme.ink); font-size: Theme.font(14); font-weight: 600; vertical-alignment: center; }
                         if root.checked-count > 1: studio-selection-actions := StudioAction { text-module: 2;
                             width: 108px * Theme.ui-scale; active: true; dropdown: true;
                             label: root.checked-count + (root.chinese ? " 条已选" : " selected");
-                            clicked => { selection-menu.show({x: self.absolute-position.x, y: self.absolute-position.y + self.height}); }
+                            clicked => { root.context-anchor = {x: self.absolute-position.x, y: self.absolute-position.y + self.height}; selection-menu.show(root.context-anchor); }
                         }
                         if root.checked-count > 1 && root.wide-layout: StudioAction { text-module: 2; width: 86px * Theme.ui-scale; enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked; label: root.chinese ? "批量标注" : "Batch edit"; clicked => { root.open-batch(); } }
                         if root.checked-count > 1 && root.wide-layout: StudioAction { text-module: 2; width: 64px * Theme.ui-scale; subtle: true; enabled: !root.background-blocked && root.removal-allowed; label: root.chinese ? "移除" : "Remove"; clicked => { root.library-action(11); } }
@@ -4716,9 +4996,9 @@ main-scroll := ScrollView {
                         Rectangle { y: (parent.height - self.height) / 2; height: 30px * Theme.ui-scale; background: Theme.trough; border-radius: 7px * Theme.ui-scale; border-width: 1px; border-color: Theme.border;
                             accessible-role: none;
                             HorizontalLayout { padding: 2px * Theme.ui-scale; spacing: 2px * Theme.ui-scale;
-                                StudioIconSegment { label: root.folder-favorites-label(); caption: root.chinese ? "仅看收藏" : "Favorites only"; show-label: true;
-                                    icon: @image-url("icons/star.svg"); active: root.favorites-only; enabled: !root.background-blocked;
-                                    clicked => { root.toggle-folder-favorites(); }
+                                FavoriteAllAction { action-label: root.chinese ? "全部收藏" : "Add all";
+                                    enabled: root.theme-writable && !root.searching && root.rows.length>0;
+                                clicked => { root.theme-picker("results","",self.absolute-position.x,self.absolute-position.y+self.height); }
                                 }
 
                                 StudioIconSegment { icon: @image-url("icons/filter.svg"); show-label: root.wide-layout; label: root.chinese ? "筛选" : "Filters"; active: root.inspector-visible && root.filters-visible; count: root.filter-count; clicked => { root.show-sidebar-page(true); } }
@@ -4928,9 +5208,10 @@ main-scroll := ScrollView {
                                     }
                                     StudioIconSegment { x: 2px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 30px * Theme.ui-scale; height: 28px * Theme.ui-scale;
                                         icon: row.favorite ? @image-url("icons/task-star-filled.svg") : @image-url("icons/star.svg"); active: row.favorite; highlighted: root.selected-row == index; indicator-only: true;
-                                        label: (row.favorite ? (root.chinese ? "取消收藏：" : "Unfavorite: ") : (root.chinese ? "收藏：" : "Favorite: ")) + row.name;
+                                        label: (root.chinese ? "收藏标签：" : "Favorite label: ") + row.name;
+                                        right-click-opens: true;
                                         enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked;
-                                        clicked => { root.favorite-set-requested(row.id, !row.favorite); }
+                                        clicked => { root.theme-picker("single",row.id,self.absolute-position.x,self.absolute-position.y+self.height); }
                                     }
                                     if root.playback-path != "" && row.file-path == root.playback-path && (root.playing || root.playback-state == 4): StudioIconSegment { x: 32px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 30px * Theme.ui-scale; height: 28px * Theme.ui-scale;
                                         icon: root.playback-state == 4 ? @image-url("icons/pause.svg") : @image-url("icons/play.svg"); active: true; indicator-only: true;
@@ -5073,6 +5354,7 @@ main-scroll := ScrollView {
                                                 }
                                             }
                                         }
+                                        CheckBox { text-module: 3; height: 24px * Theme.ui-scale; text: root.chinese ? "仅看收藏" : "Favorites only"; checked <=> root.favorites-only; toggled => { root.filter-requested(); } }
                                         CheckBox { text-module: 3; height: 24px * Theme.ui-scale; text: root.chinese ? "有标签" : "Tagged only"; checked <=> root.tagged-only; toggled => { root.filter-requested(); } }
                                     }
                                 }
@@ -5116,8 +5398,8 @@ main-scroll := ScrollView {
                                 ChipButton { width: 22px * Theme.ui-scale; height: 22px * Theme.ui-scale;
                                     enabled: !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked;
                                     glyph: root.edit-favorite ? "★" : "☆"; glyph-color: root.edit-favorite ? Theme.accent : Theme.dim;
-                                    label: root.edit-favorite ? (root.chinese ? "取消收藏" : "Remove from favorites") : (root.chinese ? "收藏" : "Add to favorites");
-                                    clicked => { root.edit-favorite = !root.edit-favorite; root.favorite-set-requested(root.selected-id, root.edit-favorite); }
+                                    label: root.chinese ? "加入收藏标签" : "Add to favorite label";
+                                    clicked => { root.theme-picker("single",root.selected-id,self.absolute-position.x,self.absolute-position.y+self.height); }
                                 }
                             }
                             Rectangle { height: 1px; background: Theme.border; }
@@ -5341,6 +5623,7 @@ main-scroll := ScrollView {
     }
     selection-menu := ContextMenuArea { x: 0px; y: 0px; width: 0px; height: 0px;
         Menu {
+            MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.theme-writable; activated => { root.theme-picker("selection","",root.context-anchor.x,root.context-anchor.y); } }
             MenuItem { title: root.chinese ? "批量标注" : "Batch edit"; enabled: root.checked-count > 1 && !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.open-batch(); } }
             MenuItem { title: root.chinese ? "清除选择" : "Clear selection"; enabled: !root.background-blocked; activated => { root.check-page-requested(false); } }
             MenuItem { title: (root.chinese ? "移除已勾选的 " + root.checked-count + " 项（保留源音频文件）…" : "Remove " + root.checked-count + " checked records (keep source files)…") + root.removal-suffix; enabled: !root.background-blocked && root.removal-allowed; activated => { root.library-action(11); } }
@@ -5353,7 +5636,7 @@ main-scroll := ScrollView {
             MenuItem { title: root.chinese ? "试听" : "Audition"; enabled: !root.context-file.missing; activated => { root.file-action(0); } }
             MenuItem { title: root.chinese ? "查看 / 编辑 Metadata" : "View / edit Metadata"; activated => { root.show-details-page(); root.file-action(1); } }
             MenuSeparator { }
-            MenuItem { title: (root.context-file.favorite ? (root.chinese ? "取消收藏" : "Remove from favorites") : (root.chinese ? "添加到收藏" : "Add to favorites")); enabled: !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.file-action(5); } }
+            MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.theme-writable; activated => { root.theme-picker("single",root.context-file.id,root.context-anchor.x,root.context-anchor.y); } }
             MenuSeparator { }
             MenuItem { title: (root.native-macos ? (root.chinese ? "在访达中显示" : "Reveal in Finder") : (root.chinese ? "在资源管理器中定位" : "Reveal in Explorer")) + root.ro-suffix; enabled: !root.remote-mode; activated => { root.file-action(2); } }
             MenuItem { title: root.chinese ? "复制完整路径" : "Copy full path"; activated => { root.copy-text(root.context-file.file-path); } }
@@ -5434,6 +5717,138 @@ main-scroll := ScrollView {
                 }
             }
         }
+        }
+    }
+    theme-manage-menu := ContextMenuArea { x: 0px; y: 0px; width: 0px; height: 0px;
+        Menu {
+            MenuItem { title: root.chinese ? "重命名收藏标签…" : "Rename favorite label…"; activated => { root.theme-stage=3; } }
+            MenuItem { title: root.chinese ? "删除收藏标签…" : "Delete favorite label…"; activated => { root.theme-stage=4; } }
+        }
+    }
+    theme-dialog := FocusScope {
+        visible: root.theme-stage>0; enabled: root.theme-stage>0;
+        focus-on-click: false; focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if event.text==Key.Escape { root.dismiss-theme(); return accept; }
+            reject
+        }
+        key-pressed(event) => { if event.text==Key.Tab || event.text==Key.Backtab { return reject; } accept }
+        key-released(event) => { accept }
+        Rectangle { background: root.theme-stage==1 ? transparent : Theme.overlay;
+            TouchArea { clicked => { if root.theme-stage==1 { root.dismiss-theme(); } } }
+            Rectangle {
+                width: min((root.theme-stage==1 ? 248px : 410px) * Theme.ui-scale, parent.width - 24px);
+                height: min(parent.height - 24px, (root.theme-stage==1
+                    ? (!root.themes-supported ? 176px : min(370px, 88px + max(1,root.design-themes.length) * 31px))
+                    : root.theme-stage==6 ? 178px : 190px) * Theme.ui-scale);
+                x: root.theme-stage==1 ? max(8px,min(root.theme-x,parent.width - self.width - 8px)) : (parent.width - self.width)/2;
+                y: root.theme-stage==1 ? max(8px, root.theme-y + self.height + 8px <= parent.height
+                    ? root.theme-y : root.theme-y - self.height - 32px * Theme.ui-scale) : (parent.height - self.height)/2;
+                background: Theme.panel; border-radius: 8px * Theme.ui-scale; border-width: 1px; border-color: Theme.strong-border;
+                TouchArea { }
+                VerticalLayout {
+                    padding: (root.theme-stage==1 ? 6px : 18px) * Theme.ui-scale;
+                    spacing: (root.theme-stage==1 ? 3px : 6px) * Theme.ui-scale;
+                    HorizontalLayout {
+                        height: (root.theme-stage==1 ? 24px : 28px) * Theme.ui-scale;
+                        padding-left: root.theme-stage==1 ? 8px * Theme.ui-scale : 0px;
+                        Text { horizontal-stretch: 1; color: root.theme-stage==1 ? Theme.dim : Theme.ink;
+                            font-size: Theme.font(root.theme-stage==1 ? 11 : 14); font-weight: 600; vertical-alignment: center; overflow: elide;
+                            text: root.theme-stage==2 ? (root.chinese ? "新建收藏标签" : "New favorite label")
+                                : root.theme-stage==3 ? (root.chinese ? "重命名收藏标签" : "Rename favorite label")
+                                : root.theme-stage==4 ? (root.chinese ? "删除收藏标签" : "Delete favorite label")
+                                : root.theme-stage==6 ? (root.chinese ? "确认全部收藏" : "Confirm adding all results")
+                                : root.theme-mode=="results" ? (root.chinese ? "全部收藏到收藏标签" : "Add all results to label")
+                                : root.theme-mode=="selection" ? (root.chinese ? "加入收藏标签 · " : "Add selection · ") + root.checked-count
+                                : (root.chinese ? "加入收藏标签" : "Add to favorite label"); }
+                    }
+                    if root.theme-stage==1: Rectangle { height: 1px; background: Theme.border; }
+                    if root.theme-stage==1 && !root.themes-supported: VerticalLayout {
+                        vertical-stretch: 1; padding: 6px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
+                        Text {
+                            vertical-stretch: 1; vertical-alignment: center; wrap: word-wrap;
+                            font-size: Theme.font(12); color: Theme.dim;
+                            text: root.themes-loading ? (root.chinese ? "正在读取收藏标签…" : "Loading favorite labels…") : root.theme-load-error;
+                        }
+                        if root.legacy-favorites && root.theme-mode=="single": Action {
+                            label: root.chinese ? "切换旧版星标" : "Toggle legacy star";
+                            enabled: !root.themes-loading;
+                            clicked => {
+                                root.dismiss-theme();
+                                if root.selected-id==root.theme-audio { root.favorite-set-requested(root.theme-audio,!root.edit-favorite); }
+                                else { root.file-action-requested(root.theme-audio,5); }
+                            }
+                        }
+                        Action {
+                            label: root.chinese ? "重试" : "Retry"; enabled: !root.themes-loading;
+                            clicked => { root.theme-load(root.theme-audio); }
+                        }
+                    }
+                    if root.theme-stage==1 && root.themes-supported && root.design-themes.length==0: Text {
+                        text: root.chinese ? "正在读取收藏标签…" : "Loading favorite labels…";
+                        color: Theme.dim; font-size: Theme.font(12); horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    if root.theme-stage==1 && root.themes-supported && root.design-themes.length>0: ScrollView {
+                        vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
+                        VerticalLayout {
+                            alignment: start; spacing: 1px * Theme.ui-scale;
+                            padding-right: root.design-themes.length > 9 ? 14px : 0px;
+                            for item in root.design-themes: theme-choice := Action {
+                                height: 30px * Theme.ui-scale; subtle: true; enabled: !root.themes-loading;
+                                property <bool> member: item.member && root.theme-mode=="single";
+                                action-label: (self.member ? (root.chinese ? "移出 " : "Remove from ") : (root.chinese ? "加入 " : "Add to ")) + item.name;
+                                HorizontalLayout {
+                                    padding-left: 7px * Theme.ui-scale; padding-right: 10px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                                    Image { width: 14px * Theme.ui-scale; height: parent.height; image-fit: contain;
+                                        source: @image-url("icons/check.svg"); colorize: Theme.accent; opacity: theme-choice.member ? 1 : 0; }
+                                    Text { text: item.name; overflow: elide; color: theme-choice.member ? Theme.accent : Theme.ink;
+                                        horizontal-stretch: 1; min-width: 0px; font-size: Theme.font(12); vertical-alignment: center;
+                                        Tooltip { text: @markdown("\{item.name}"); }
+                                    }
+                                    Text { text: item.count; color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center; }
+                                }
+                                clicked => { root.theme-apply(1,root.theme-mode,root.theme-audio,item.id,item.name,self.member); }
+                            }
+                        }
+                    }
+                    if root.theme-stage==1 && root.themes-supported: Rectangle { height: 1px; background: Theme.border; }
+                    if root.theme-stage==1 && root.themes-supported: Action {
+                        height: 30px * Theme.ui-scale; subtle: true;
+                        enabled: !root.themes-loading;
+                        action-label: root.chinese ? "新建收藏标签并加入" : "Create label and add";
+                        Image { x: 7px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 14px * Theme.ui-scale; height: self.width;
+                            source: @image-url("icons/plus.svg"); colorize: Theme.dim; }
+                        Text { x: 29px * Theme.ui-scale; text: parent.action-label; color: Theme.ink; height: parent.height;
+                            font-size: Theme.font(12); vertical-alignment: center; }
+                        clicked => { root.create-theme(root.theme-mode); }
+                    }
+                    Rectangle { visible: root.theme-stage==2 || root.theme-stage==3; height: self.visible ? 40px * Theme.ui-scale : 0px;
+                        theme-input := LineEdit { text-module: 1; text <=> root.theme-name; input-label: root.chinese ? "收藏标签名称" : "Favorite label name"; accepted => { root.apply-theme(); } }
+                    }
+                    if root.theme-stage==4 || root.theme-stage==5: Text {
+                        vertical-stretch: 1; wrap: word-wrap; color: Theme.ink; font-size: Theme.font(13); vertical-alignment: center;
+                        text: root.theme-stage==4 ? (root.chinese ? "删除「"+root.theme-name+"」？仅属于该收藏标签的音效会转入 Default。" : "Delete “"+root.theme-name+"”? Sounds only in this label move to Default.")
+                          : (root.chinese ? "正在统计全部匹配音效…" : "Counting all matching sounds…");
+                    }
+                    if root.theme-stage==6: VerticalLayout {
+                        vertical-stretch: 1; spacing: 7px * Theme.ui-scale; alignment: center;
+                        Text { text: root.theme-preview; color: Theme.ink; font-size: Theme.font(15); font-weight: 600;
+                            wrap: word-wrap; overflow: elide; max-height: 42px * Theme.ui-scale;
+                            Tooltip { text: @markdown("\{root.theme-preview}"); }
+                        }
+                        Text { text: root.theme-preview-detail; color: Theme.dim; font-size: Theme.font(12); wrap: word-wrap; }
+                    }
+                    if root.theme-stage>1: HorizontalLayout { height: 32px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                        Rectangle { horizontal-stretch: 1; }
+                        Action { width: 84px * Theme.ui-scale; label: root.chinese ? "取消" : "Cancel"; action-label: root.chinese ? "取消收藏标签操作" : "Cancel label action"; clicked => { root.dismiss-theme(); } }
+                        if root.theme-stage!=5: Action { width: 112px * Theme.ui-scale; primary: true;
+                            label: root.theme-stage==4 ? (root.chinese ? "删除" : "Delete") : root.theme-stage==6 ? (root.chinese ? "确认加入" : "Add all") : (root.chinese ? "保存" : "Save");
+                            enabled: root.theme-stage>=4 || root.theme-name!="";
+                            clicked => { root.apply-theme(); }
+                        }
+                    }
+                }
+            }
         }
     }
     task-rename-dialog := FocusScope {
@@ -7538,7 +7953,7 @@ main-scroll := ScrollView {
                     LineEdit { text-module: 5; horizontal-stretch: 1; enabled: root.batch-tags-enabled; text <=> root.batch-tags; placeholder-text: root.chinese ? "逗号分隔标签" : "Comma-separated tags"; }
                 }
                 HorizontalLayout { height: 32px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
-                    ComboBox { horizontal-stretch: 1; model: root.chinese ? ["收藏不变", "设为收藏", "取消收藏"] : ["Keep favorite", "Favorite", "Unfavorite"]; current-index <=> root.batch-favorite; }
+                    if !root.themes-supported: ComboBox { horizontal-stretch: 1; model: root.chinese ? ["收藏不变", "设为收藏", "取消收藏"] : ["Keep favorite", "Favorite", "Unfavorite"]; current-index <=> root.batch-favorite; }
                 }
                 HorizontalLayout { height: 32px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
                     CheckBox { text-module: 5; width: 100px * Theme.ui-scale; text: root.chinese ? "颜色" : "Color"; checked <=> root.batch-color-enabled; }

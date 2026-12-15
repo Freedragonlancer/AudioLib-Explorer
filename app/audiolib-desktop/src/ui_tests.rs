@@ -1111,18 +1111,20 @@ fn result_favorite_cell_never_selects_or_auditions_the_row() {
             ui.on_audition_requested(|_| panic!("Favorite must not audition a row"));
             let favorites = Rc::new(RefCell::new(Vec::new()));
             let observed = favorites.clone();
-            ui.on_favorite_set_requested(move |id, value| {
-                observed.borrow_mut().push((id.to_string(), value));
+            ui.on_theme_load(move |id| {
+                observed.borrow_mut().push(id.to_string());
             });
             ui.show().unwrap();
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
             let label = if chinese {
-                "收藏：Favorite target.wav"
+                "收藏标签：Favorite target.wav"
             } else {
-                "Favorite: Favorite target.wav"
+                "Favorite label: Favorite target.wav"
             };
             click_label(&ui, label);
-            assert_eq!(&*favorites.borrow(), &[("42".to_owned(), true)]);
+            assert_eq!(&*favorites.borrow(), &["42"]);
+            assert_eq!(ui.get_theme_stage(), 1);
+            ui.set_theme_stage(0);
             ui.set_metadata_writes_blocked(true);
             click_label(&ui, label);
             assert_eq!(favorites.borrow().len(), 1, "Blocked writes stay inert");
@@ -2428,8 +2430,13 @@ fn menu_bar_record_actions_use_displayed_id_and_current_folder_path() {
     let observed = library.clone();
     ui.on_library_action(move |action| observed.borrow_mut().push(action));
     ui.show().unwrap();
+    let theme_id = Rc::new(RefCell::new(String::new()));
+    let target = theme_id.clone();
+    ui.on_theme_load(move |id| *target.borrow_mut() = id.to_string());
+    click_menu_item(&ui, "Edit", "Add to favorite label…");
+    assert_eq!(*theme_id.borrow(), "42");
+    ui.set_theme_stage(0);
     for (label, action) in [
-        ("Add to favorites", 5),
         ("Reveal in Explorer", 2),
         ("Repair selected file reference…", 20),
     ] {
@@ -3430,9 +3437,7 @@ fn context_menu_keeps_target_after_result_refresh_and_escape_preserves_filters()
     ui.set_rows(ModelRc::new(VecModel::from(vec![original.clone()])));
     let actions = Rc::new(RefCell::new(Vec::new()));
     let observed = actions.clone();
-    ui.on_file_action_requested(move |id, action| {
-        observed.borrow_mut().push((id.to_string(), action))
-    });
+    ui.on_theme_load(move |id| observed.borrow_mut().push(id.to_string()));
     ui.show().unwrap();
     let menu_position = slint::LogicalPosition::new(400.0, 300.0);
     let popup = menu_position;
@@ -3442,7 +3447,7 @@ fn context_menu_keeps_target_after_result_refresh_and_escape_preserves_filters()
         name: "Replacement.wav".into(),
         ..Default::default()
     }])));
-    let favorite = ElementHandle::find_by_accessible_label(&ui, "Add to favorites")
+    let favorite = ElementHandle::find_by_accessible_label(&ui, "Add to favorite label…")
         .next()
         .expect("favorite menu entry");
     // Popup element coordinates are relative to the popup, not the owner window.
@@ -3462,7 +3467,8 @@ fn context_menu_keeps_target_after_result_refresh_and_escape_preserves_filters()
         position,
         button: slint::platform::PointerEventButton::Left,
     });
-    assert_eq!(&*actions.borrow(), &[("42".into(), 5)]);
+    assert_eq!(&*actions.borrow(), &["42"]);
+    ui.set_theme_stage(0);
 
     ui.set_filters_visible(true);
     ui.set_tag_filter("aircraft".into());
@@ -4255,7 +4261,7 @@ fn full_width_rows_forward_ctrl_shift_selection_without_accidental_audition() {
         button: slint::platform::PointerEventButton::Right,
     });
     assert!(
-        ElementHandle::find_by_accessible_label(&ui, "Add to favorites")
+        ElementHandle::find_by_accessible_label(&ui, "Add to favorite label…")
             .next()
             .is_some()
     );
@@ -4619,7 +4625,7 @@ fn server_mode_edits_annotations_but_keeps_structural_writes_disabled() {
             .unwrap_or_else(|| panic!("missing {label}"))
             .accessible_enabled()
     };
-    let inspector = ["Add to favorites", "Tags, comma separated"];
+    let inspector = ["Add to favorite label", "Tags, comma separated"];
     // Annotations are saved to the server, so the inspector stays editable.
     for label in inspector {
         assert_eq!(enabled(label), Some(true), "{label}");
@@ -4645,10 +4651,10 @@ fn server_mode_edits_annotations_but_keeps_structural_writes_disabled() {
                 .is_some()
         );
     }
-    click_label(&ui, "Add to favorites");
-    assert!(ui.get_edit_favorite());
+    click_label(&ui, "Add to favorite label");
+    assert_eq!(ui.get_theme_stage(), 1);
     assert!(!ui.get_metadata_dirty());
-    click_label(&ui, "Remove from favorites");
+    ui.set_theme_stage(0);
     assert!(!ui.get_edit_favorite());
     let inspector_scroll = ElementHandle::find_by_element_id(&ui, "AppWindow::inspector-scroll")
         .next()
@@ -4684,12 +4690,15 @@ fn server_mode_edits_annotations_but_keeps_structural_writes_disabled() {
     let observed = actions.clone();
     ui.on_file_action_requested(move |id, action| observed.borrow_mut().push((id, action)));
     assert!(
-        ElementHandle::find_by_accessible_label(&ui, "Add to favorites (read-only in server mode)")
-            .next()
-            .is_none()
+        ElementHandle::find_by_accessible_label(
+            &ui,
+            "Add to favorite label… (read-only in server mode)"
+        )
+        .next()
+        .is_none()
     );
     for label in [
-        "Add to favorites",
+        "Add to favorite label…",
         "Repair file reference… (read-only in server mode)",
         "Remove from library… (read-only in server mode)",
     ] {
@@ -4867,6 +4876,53 @@ fn dragging_a_result_row_requests_drag_out_once_and_progress_can_be_cancelled() 
         .expect("cancel button")
         .invoke_accessible_default_action();
     assert_eq!(*cancelled.borrow(), 1);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn wheel_scrolls_after_native_drag_consumes_mouse_release() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    ui.set_rows(ModelRc::new(VecModel::from(
+        (0..100)
+            .map(|index| AudioRow {
+                id: index.to_string().into(),
+                name: format!("Drag {index:03}.wav").into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>(),
+    )));
+    ui.show().unwrap();
+    let start = result_row_position(&ui, "Drag 000.wav");
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: start });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: start,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(start.x + 20.0, start.y),
+    });
+    let list = ElementHandle::find_by_element_id(&ui, "AppWindow::result-list")
+        .next()
+        .unwrap();
+    let origin = list.absolute_position();
+    let position = slint::LogicalPosition::new(origin.x + 40.0, origin.y + 40.0);
+    // OLE takes over and the release occurs above the DAW, outside Slint.
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.0,
+        delta_y: -120.0,
+    });
+    assert!(ui.get_task_result_scroll_y().abs() < 1.0);
+    crate::window_repaint::finish_native_drag(ui.window());
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position,
+        delta_x: 0.0,
+        delta_y: -120.0,
+    });
+    assert!(ui.get_task_result_scroll_y() < -1.0);
     ui.hide().unwrap();
 }
 
