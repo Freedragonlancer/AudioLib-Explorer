@@ -8,6 +8,8 @@
 
 **AI agents** can use the CLI to search your library, analyze waveforms and retrieve original WAVs or frame-accurate clips. Pair it with an end-to-end audio model such as [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) to build a [sound design pipeline](#ai-agents-and-sound-design) from source selection through editing, layering and quality checks.
 
+**[What's new in v1.6.0](doc/Rust_Release_1.6.0.md)** Narrow searches by folder and album, share ratings, and jump to the playing sound across pages. For shared ratings, upgrade the server and sync again.
+
 **[What's new in v1.5.0](doc/Rust_Release_1.5.0.md)** Organize sounds with favorite labels and save matching results across pages. For shared libraries, upgrade the server and sync again. Scrolling now resumes after dragging files out of the results list.
 
 **[What's new in v1.4.1](doc/Rust_Release_1.4.1.md)** Search now includes indexed folders by default. DSP adds parameter envelopes and custom waveshaping. The [Windows CLAP plug-in](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/download/v1.4.1/AudioLibDSP-v1.4.1-win-x64-clap.zip) now has 15 effects. Check saturation and crossover levels on a copy of older projects.
