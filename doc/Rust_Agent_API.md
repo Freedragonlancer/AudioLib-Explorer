@@ -77,6 +77,40 @@ if (!$receipt.success) { throw $receipt.error }
 - 服务器检索使用匹配的本地只读快照。缺失时返回 `SNAPSHOT_REQUIRED`。用户要求联网更新时执行 `agent sync --source server:<id>`，`--force` 要求强制同步。读取原件和服务器写入还会核对实际服务器及库标识。不要把服务器 Metadata 的路径当成本地路径。
 - `agent stats`、`folders [--parent <id>]`、`albums`、`history --kind plays|scans` 浏览概况、目录、专辑及历史。分页默认 `limit=20`，上限 500，`offset` 从 0 开始。
 
+## 先按目录和音效库缩小范围
+
+在同一数据来源中，`agent index` 按左侧「音效库」的专辑实体和目录汇总关键词命中。它读取现有库或已验证的服务器快照，不扫描磁盘。可先用 `agent describe index` 查看参数。
+
+```powershell
+AudioLibCli agent index --depth 1 --limit 15
+AudioLibCli agent index --album-kind metadata --depth 2
+AudioLibCli agent index "door" --path "Foley/Wood" --album-name "Studio" --limit 10
+AudioLibCli agent index "door" --folder 42 --depth 1 --album-id 7
+AudioLibCli agent search "door" --folder 42 --album-id 7 --direct-only
+```
+
+- `--album-kind metadata` 对应侧栏「音效库」中的专辑。`--album-kind folder` 只看无内嵌专辑的目录推导分组。默认同时列出两种，以 `album_kind` 和 `album_id` 区分同名分组。无目录归属的记录仍可用普通搜索查找。
+- 示例中的 42 和 7 分别代表结果的 `folder_id` 和 `album_id`。同名目录或专辑按各自 ID 区分。跨调用保持同一个 `--source` 和快照，切库后重新获取 ID。
+- `--depth` 支持 1 到 64，从指定目录的下一层或虚拟库根开始计数。到达指定层时合并其下所有文件。更浅层的直属文件单列，避免重复计数。省略时返回每个直属目录。可连续指定 `--folder` 和 `--depth 1` 下钻。
+- `--path` 匹配展示目录的完整路径片段，兼容两种路径分隔符。查深层名称时省略 depth。`--album-name` 匹配专辑名片段。两项都忽略大小写，百分号与下划线按字面匹配。关键词、目录、专辑、格式和标签取交集。默认仅统计存在的 WAV/BWF，`--type all` 可查其余格式。
+- `total_matches` 和 `total_groups` 为分页前的精确数量。结果按命中数降序、目录 ID、专辑 ID 排列。可用 `next_offset` 续页。每项的 `matching_count` 对应 `search` 参数。将该对象作为 UTF-8 JSON 传给 `agent search --input -`。若只浏览目录未输入关键词，先补上 `query` 数组。
+- `folder_rating` 和 `album_rating` 分别表示当前目录和专辑的质量评分。Agent 可据此优先试听更合适的素材。评分范围为 0.0 到 10.0，精确到一位小数。`null` 表示未评，`0.0` 是有效评分。评分不继承，不改变默认相关性排序。`search` 和 `ai-search` 的单条结果也包含两个 ID 和评分。`folders` 和 `albums` 分别附带对应的评分。
+
+## 评分
+
+每个目录、每个音效库各有一个评分，桌面端和 CLI 共享，后一次成功保存的值生效。在桌面端右键目录或音效库，选择「设置评分…」即可更新或清除。文件详情显示直属目录和所属音效库的评分。打开目录页「全部声音」右侧的「目录树选项」可以切换「显示评分」。该设置跟随本机窗口布局，隐藏后仍可从详情和悬停提示查看。
+
+Agent 可用 `rate` 查询、更新或清除评分。使用 `index` 返回的目录 ID 或音效库 ID，每次只指定一种目标。以下示例中的数字是示意值。
+
+```powershell
+AudioLibCli agent rate --folder 42 --score 8.6
+AudioLibCli agent rate --album-id 7 --score 9.0
+AudioLibCli agent rate --folder 42
+AudioLibCli agent rate --album-id 7 --clear
+```
+
+返回字段为 `rating`。省略分数和清除标志时只查询。检索不会自动修改评分。提供 `--source-key` 和 `--identity` 可以校验来源和目标，值分别取自索引的 `source_key` 及目标的完整 `path` 或 `album_name`。批处理建议用 UTF-8 JSON 标准输入传递这些值。切换来源后重新获取 ID。评分随库保存，桌面打开时使用当前桌面的写入队列，服务器模式经过权限与版本检查。
+
 ## 三种查找方式
 
 1. 默认由外部 Agent 理解需求，提交相互独立的短关键词组给 `search`。可同时查成品与分层素材，不调用额外模型。

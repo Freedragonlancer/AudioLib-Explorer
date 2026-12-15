@@ -836,6 +836,38 @@ fn committed_index_cursor_recovers_a_stale_outer_copy_phase_without_recopying() 
 }
 
 #[test]
+fn published_catalog_reopens_cleanly_and_rollback_preserves_new_ratings() {
+    use audiolib_core::{
+        DataProvider,
+        ratings::{Change, Kind, Rating},
+    };
+    let (_root, path) = fixture();
+    let cancel = AtomicBool::new(false);
+    let job = apply(&plan(&path, &cancel).unwrap(), &cancel, &mut |_| Ok(())).unwrap();
+    let db = crate::SqliteProvider::open_existing(&path).unwrap();
+    let album = db
+        .get_album(db.get_audio(1).unwrap().album_id.unwrap())
+        .unwrap();
+    drop(db);
+    verify(&job.directory, &cancel).unwrap();
+    let db = crate::SqliteProvider::open_existing(&path).unwrap();
+    db.rate(&Change {
+        kind: Kind::Album,
+        id: album.id,
+        identity: album.name,
+        rating: Rating::Set(76),
+    })
+    .unwrap();
+    drop(db);
+    assert!(rollback(&job.directory, &cancel, &mut |_| Ok(())).is_err());
+    let reopened = crate::SqliteProvider::open_read_only(&path).unwrap();
+    assert_eq!(
+        reopened.ratings().unwrap().score(Kind::Album, album.id),
+        Some(7.6)
+    );
+}
+
+#[test]
 fn changed_source_and_later_annotations_are_never_silently_replaced() {
     let (_directory, path) = fixture();
     let cancel = AtomicBool::new(false);

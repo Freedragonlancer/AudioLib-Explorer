@@ -891,6 +891,26 @@ component ClassicTool inherits Rectangle {
         show: root.tip-ready && !hit.pressed && !root.keyboard-held;
     }
 }
+component LocateSoundButton inherits ClassicTool {
+    in property <bool> chinese;
+    in property <bool> compact;
+    label: root.chinese ? "定位" : "Locate";
+    hint: root.chinese ? "在列表中定位当前声音" : "Show the current sound in the list";
+    width: root.compact ? 26px * Theme.ui-scale : 34px * Theme.ui-scale + caption.preferred-width;
+    height: (root.compact ? 24px : 30px) * Theme.ui-scale;
+    Image {
+        source: @image-url("icons/locate.svg");
+        width: (root.compact ? 16px : 18px) * Theme.ui-scale; height: self.width;
+        x: (root.compact ? 5px : 6px) * Theme.ui-scale; y: (parent.height - self.height) / 2;
+        colorize: Theme.text(4, 0, Theme.ink);
+    }
+    caption := Text {
+        visible: !root.compact; text: root.label; font-size: Theme.font(11);
+        x: 27px * Theme.ui-scale; height: parent.height; vertical-alignment: center;
+        color: Theme.text(4, 0, Theme.ink); accessible-role: none;
+    }
+}
+
 // Both players offer discrete monitoring only when the source and output support it.
 component MonitorModeButton inherits ClassicTool {
     in property <bool> chinese;
@@ -1337,6 +1357,8 @@ component ClassicAuditionPanel inherits Rectangle {
     callback transform(string,string,bool,bool); callback volume(float);
     callback resize(int,int); callback zoom-change(float); callback zoom-at(float,float); callback pan(float);
     callback peaks(); callback output-settings();
+    in property <bool> can-locate;
+    callback locate();
     property <bool> transport-ready: root.ready && !root.missing && !root.busy && root.state != 1 && root.state != 7;
     property <string> unavailable: root.busy ? (root.chinese ? "素材库操作中，请稍候" : "Library operation in progress")
         : root.missing ? (root.chinese ? "源文件不可用，请重新链接" : "Source file unavailable; relink it first")
@@ -1488,6 +1510,11 @@ component ClassicAuditionPanel inherits Rectangle {
                 select-mode(mono, pair) => { root.mono = mono; root.stereo-pair = pair; root.transform(root.pitch-text, root.rate-text, mono, root.repeat); }
             }
             Rectangle { horizontal-stretch: 1; }
+            LocateSoundButton {
+                chinese: root.chinese; compact: root.width < 1100px * Theme.ui-scale;
+                enabled: root.can-locate; y: (parent.height - self.height) / 2;
+                clicked => { root.locate(); }
+            }
             OutputPill {
                 y: (parent.height - self.height) / 2;
                 chinese: root.chinese; backend: root.output-backend; rate: root.output-rate;
@@ -1712,6 +1739,8 @@ component WorkbenchAuditionPanel inherits Rectangle {
     callback transform(string,string,bool,bool); callback volume(float);
     callback resize(int,int); callback zoom-change(float); callback zoom-at(float,float); callback pan(float);
     callback peaks(); callback output-settings();
+    in property <bool> can-locate;
+    callback locate();
     callback retry(); callback relink();
     /// The controller rejected typed transform input: bit 1 Pitch, bit 2 Rate.
     public function reject-input(fields: int) {
@@ -1905,6 +1934,10 @@ component WorkbenchAuditionPanel inherits Rectangle {
                 Caption { width: Theme.font(10) * 4.2; text: root.volume-label; font-size: Theme.font(10); }
             }
             HorizontalLayout { width: parent.width; height: 24px * Theme.ui-scale; y: min(parent.height - self.height, transform-controls.y + transform-controls.height + 2px * Theme.ui-scale); spacing: 3px * Theme.ui-scale;
+                LocateSoundButton {
+                    chinese: root.chinese; compact: true; tip-align: -1;
+                    enabled: root.can-locate; clicked => { root.locate(); }
+                }
                 OutputPill {
                     y: (parent.height - self.height) / 2;
                     compact: true;
@@ -2271,6 +2304,8 @@ export component AuditionPanel inherits Rectangle {
     callback transform(string,string,bool,bool); callback volume(float);
     callback resize(int,int); callback zoom-change(float); callback zoom-at(float,float); callback pan(float);
     callback peaks(); callback output-settings();
+    in property <bool> can-locate;
+    callback locate();
     callback retry(); callback relink();
     /// The controller rejected typed transform input: bit 1 Pitch, bit 2 Rate.
     public function reject-input(fields: int) {
@@ -2364,6 +2399,7 @@ export component AuditionPanel inherits Rectangle {
         pan(value) => { root.pan(value); }
         peaks => { root.peaks(); }
         output-settings => { root.output-settings(); }
+        can-locate: root.can-locate; locate => { root.locate(); }
     }
     if root.active && Theme.modern-player: WorkbenchAuditionPanel {
         width: parent.width; height: parent.height;
@@ -2451,6 +2487,7 @@ export component AuditionPanel inherits Rectangle {
         pan(value) => { root.pan(value); }
         peaks => { root.peaks(); }
         output-settings => { root.output-settings(); }
+        can-locate: root.can-locate; locate => { root.locate(); }
         retry => { root.retry(); }
         relink => { root.relink(); }
     }

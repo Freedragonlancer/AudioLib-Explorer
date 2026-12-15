@@ -59,13 +59,30 @@ fn installed(c: &Connection) -> Result<bool> {
     Ok(true)
 }
 
+/// Compression is compatible only with the exact built-in triggers, never a
+/// same-named extension that could inspect raw Metadata storage.
+pub(super) fn owns_trigger(name: &str, table: &str, sql: &str) -> bool {
+    OBJECTS.iter().any(|&(n, kind, t, definition)| {
+        kind == "trigger"
+            && name == n
+            && table == t
+            && schema::definition::equivalent(sql, definition)
+    })
+}
+
 pub(super) fn ensure(c: &Connection) -> Result<()> {
     if installed(c)? {
         return Ok(());
     }
     let tx = rusqlite::Transaction::new_unchecked(c, TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    if !installed(&tx)? {
+    install_in_transaction(&tx)?;
+    tx.commit().map_err(db_error)
+}
+
+/// Called on the owned migration candidate before its final schema and data digests.
+pub(super) fn install_in_transaction(tx: &Connection) -> Result<()> {
+    if !installed(tx)? {
         for &(_, _, _, sql) in OBJECTS {
             tx.execute_batch(sql).map_err(db_error)?;
         }
@@ -76,7 +93,53 @@ pub(super) fn ensure(c: &Connection) -> Result<()> {
         .map_err(db_error)?;
         tx.execute("INSERT INTO design_theme_members(theme_id,audio_id) SELECT ?,id FROM audio_files WHERE favorite=1",[DEFAULT_THEME]).map_err(db_error)?;
     }
-    tx.commit().map_err(db_error)
+    Ok(())
+}
+
+/// A source without labels can gain only Default and its exact original stars.
+pub(super) fn pristine_backfill(conn: &Connection) -> Result<bool> {
+    if !installed(conn)? {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT (SELECT count(*) FROM design_themes)=1
+         AND EXISTS(SELECT 1 FROM design_themes WHERE id=?1 AND name=?2 COLLATE BINARY)
+         AND NOT EXISTS(SELECT 1 FROM design_theme_members m LEFT JOIN audio_files a ON a.id=m.audio_id
+            WHERE m.theme_id<>?1 OR a.favorite IS NOT 1)
+         AND NOT EXISTS(SELECT 1 FROM audio_files a WHERE a.favorite=1
+            AND NOT EXISTS(SELECT 1 FROM design_theme_members m WHERE m.audio_id=a.id AND m.theme_id=?1))",
+        [DEFAULT_THEME,DEFAULT_THEME_NAME], |row| row.get(0),
+    ).map_err(db_error)
+}
+
+fn label(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String)> {
+    let id: String = row.get(0)?;
+    // Old libraries and read-only snapshots retain the same reserved UUID.
+    let name = if id == DEFAULT_THEME {
+        DEFAULT_THEME_NAME.to_owned()
+    } else {
+        row.get(1)?
+    };
+    Ok((id, name))
+}
+
+pub(super) fn favorite_labels(
+    provider: &SqliteProvider,
+    audio: i64,
+) -> Result<Vec<(String, String)>> {
+    // The audio-first index avoids computing counts for the entire picker on hover.
+    let c = provider.reader()?;
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT t.id,t.name FROM design_theme_members m
+             JOIN design_themes t ON t.id=m.theme_id WHERE m.audio_id=?1
+             ORDER BY t.id<>?2,t.name COLLATE NOCASE",
+        )
+        .map_err(db_error)?;
+    stmt.query_map(params![audio, DEFAULT_THEME], label)
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_error)
 }
 
 pub(super) fn list(provider: &SqliteProvider, audio: Option<i64>) -> Result<Vec<DesignTheme>> {
@@ -94,13 +157,7 @@ pub(super) fn list(provider: &SqliteProvider, audio: Option<i64>) -> Result<Vec<
         )
         .map_err(db_error)?;
     stmt.query_map(params![audio, DEFAULT_THEME], |r| {
-        let id: String = r.get(0)?;
-        // Old libraries and read-only snapshots retain the same reserved UUID.
-        let name = if id == DEFAULT_THEME {
-            DEFAULT_THEME_NAME.to_owned()
-        } else {
-            r.get(1)?
-        };
+        let (id, name) = label(r)?;
         Ok(DesignTheme {
             id,
             name,
@@ -328,6 +385,19 @@ impl SqliteProvider {
         action: &ThemeChange,
         report: &ThemeReport,
     ) -> Result<()> {
+        Self::with_snapshot_annotation(path, |conn| {
+            let tokenizer = load_tokenizer();
+            schema::register_tokenizer(conn, tokenizer.clone())?;
+            let derived = schema::source_tags_ready(conn)?;
+            change(conn, &tokenizer, derived, action, Some(report))?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn with_snapshot_annotation(
+        path: &Path,
+        apply: impl FnOnce(&mut Connection) -> Result<()>,
+    ) -> Result<()> {
         let _administration = management::AdministrationLease::shared(path)?;
         let _upgrade = management::SearchUpgradeLease::acquire(path, false)?;
         let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
@@ -340,14 +410,10 @@ impl SqliteProvider {
         {
             9 => snapshot_schema9::validate_read(&conn)?,
             8 if schema::readable_format_ready(&conn)? => {}
-            _ => return Err(Error::Validation("Unsupported theme cache".into())),
+            _ => return Err(Error::Validation("Unsupported annotation cache".into())),
         }
         conn.execute_batch("PRAGMA foreign_keys=ON;")
             .map_err(db_error)?;
-        let tokenizer = load_tokenizer();
-        schema::register_tokenizer(&conn, tokenizer.clone())?;
-        let derived = schema::source_tags_ready(&conn)?;
-        change(&mut conn, &tokenizer, derived, action, Some(report))?;
-        Ok(())
+        apply(&mut conn)
     }
 }

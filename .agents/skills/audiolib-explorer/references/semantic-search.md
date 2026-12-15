@@ -1,5 +1,11 @@
 # 从描述到素材
 
+`folder_rating` 和 `album_rating` 分别是目录和专辑的质量评分。相关性接近时，优先试听评分较高的候选，保留未评分素材。用户提出评分任务时，可按 [CLI API](cli-api.md) 用 `agent rate` 更新评分。
+
+要限定在侧栏「音效库」显示的专辑，使用 `agent index --album-kind metadata`。同名的 `folder` 分组来自缺少内嵌专辑信息的素材，不要混用其 ID 和评分。
+
+大库检索先看 capabilities。有 `index` 时，可用 `agent index "door" --path "Foley" --album-name "Studio"` 交叉查看目录、音效库和命中数，条件可省略。用 `--depth 1` 总览，再用 `--folder <folder_id> --depth 1` 下钻。按需求选择 groups 中的范围，将该项 search 对象原样交给同来源的 `agent search --input -`。浏览时若未给关键词，补上 query 数组。评分范围为 0.0 到 10.0，`null` 表示未评。检索时只读取评分。
+
 声音事件、动作、材质、空间与距离是独立线索。明确找成品时优先检索成品。创作新音效时按[声源选择](source-selection.md)把缺少的动作、介质和表演拆为独立短词组，成品可用来对照。可执行 `agent suggest "科幻爆炸" --engine offline --layers` 查内置词表、配方和 UCS。离线无匹配时自行组词。若明确要求软件参与检索，运行 `agent ai-search "科幻爆炸" --engine offline --layers` 或指定 configured。一次生成即可，不自动重试付费调用。
 
 普通搜索示例 `AudioLibCli agent search --query "ice crack" --query "ice break" --limit 12`。复杂请求通过 `agent search --input -` 传入以下结构。

@@ -766,6 +766,18 @@ impl RemoteClient {
         )
     }
 
+    /// Set or clear a folder/album rating against the selected snapshot revision.
+    pub fn rate(
+        &self,
+        request: &audiolib_core::ratings::Write,
+    ) -> Result<audiolib_core::ratings::Reply> {
+        request
+            .change
+            .validate()
+            .map_err(|e| RemoteError::Validation(e.to_string()))?;
+        self.write("POST", "/ratings", Some(&serde_json::json!(request)))
+    }
+
     /// `POST /design-themes` against the client's selected snapshot revision.
     pub fn change_theme(
         &self,

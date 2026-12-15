@@ -52,6 +52,9 @@ pub struct WindowLayoutPreferences {
     /// Whether the folder tree section is expanded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folders_section_expanded: Option<bool>,
+    /// Show available ratings immediately after the folder name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_show_rating: Option<bool>,
     /// Whether the library/album section is expanded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub libraries_section_expanded: Option<bool>,
@@ -110,6 +113,7 @@ impl WindowLayoutPreferences {
             inspector_visible: flag("inspector_visible"),
             filters_visible: flag("filters_visible"),
             folders_section_expanded: flag("folders_section_expanded"),
+            folder_show_rating: flag("folder_show_rating"),
             libraries_section_expanded: flag("libraries_section_expanded"),
             album_show_cover: flag("album_show_cover"),
             album_large_cover: flag("album_large_cover"),
@@ -160,6 +164,7 @@ impl WindowLayoutPreferences {
             inspector_visible: self.inspector_visible,
             filters_visible: self.filters_visible,
             folders_section_expanded: self.folders_section_expanded,
+            folder_show_rating: self.folder_show_rating,
             libraries_section_expanded: self.libraries_section_expanded,
             album_show_cover,
             album_large_cover: self.album_large_cover,
@@ -292,6 +297,7 @@ mod tests {
             inspector_visible: Some(false),
             filters_visible: Some(true),
             folders_section_expanded: Some(false),
+            folder_show_rating: Some(false),
             libraries_section_expanded: Some(true),
             album_show_cover: Some(true),
             album_large_cover: Some(true),

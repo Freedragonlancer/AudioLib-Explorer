@@ -9,6 +9,8 @@ pub(super) const OPS: &[&str] = &[
     "describe",
     "libraries",
     "stats",
+    "index",
+    "rate",
     "search",
     "ai-search",
     "suggest",
@@ -61,28 +63,59 @@ pub(super) fn describe(op: &str) -> Result<Value> {
     let mut example = json!({});
     let mut out = json!({"type":"object"});
     let keyword = json!({"type":"string","minLength":1,"maxLength":500});
+    let score = json!({"type":["number","null"],"minimum":0,"maximum":10,"multipleOf":0.1,
+        "description":"Shared quality rating for this exact scope. Use it to prioritize search results. Null means unrated."});
     match op {
-        "search" | "ai-search" | "suggest" => {
+        "index" | "search" | "ai-search" | "suggest" => {
             if op != "suggest" {
                 page(&mut f);
                 f["scope"] = json!({"type":"string","enum":["main","filename","all","path"],
                     "default":audiolib_core::SearchScope::CLIENT_DEFAULT});
                 f["folder"] = i.clone();
+                f["album_id"] = json!({"type":"integer","minimum":1});
                 f["direct_only"] = b.clone();
                 f["type"] = typ.clone();
-                f["sort"] = json!({"type":"string","enum":["relevance","filename","duration","sample_rate","channels","tags","modified"]});
-                f["descending"] = b.clone();
+                if op != "index" {
+                    f["sort"] = json!({"type":"string","enum":["relevance","filename","duration","sample_rate","channels","tags","modified"]});
+                    f["descending"] = b.clone();
+                }
                 f["filters"] = object(
                     json!({"type":typ,"duration_min":n,"duration_max":n,"sample_rate":i,"bit_depth":i,"channels":i,
                 "album":s,"album_id":i,"include_tags":refs,"exclude_tags":refs,"tag_contains":s,"color":s,"favorites_only":b,"tagged_only":b,
                 "visibility":{"type":"string","enum":["present","all","missing"]}}),
                 );
                 out = json!({"type":"object","required":["source_key","results","groups","returned_count"],"properties":{
-                    "results":{"type":"array","items":{"type":"object","required":["asset_ref","filename","matched_queries"]}},
+                    "results":{"type":"array","items":{"type":"object","required":["asset_ref","filename","matched_queries"],
+                    "properties":{"folder_rating":score,"album_rating":score}}},
                     "groups":{"type":"array","items":{"type":"object","required":["query","asset_refs","total_count","total_count_exact"]}}}});
             }
-            f["intent"] = keyword.clone();
-            if op == "search" {
+            if op != "index" {
+                f["intent"] = keyword.clone();
+            }
+            if op == "index" {
+                f["filters"]["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("album");
+                f["query"] = keyword.clone();
+                f["path"] = keyword.clone();
+                f["path"]["description"] = json!(
+                    "Literal fragment of the displayed directory path. Both slash styles work."
+                );
+                f["album_name"] = keyword.clone();
+                f["album_kind"] = json!({"type":"string","enum":["metadata","folder"],
+                    "description":"metadata includes only albums shown in the library sidebar. folder is a fallback group for files without embedded album metadata."});
+                f["album_name"]["description"] =
+                    json!("Literal substring of the shared sound library (album) name.");
+                f["depth"] = json!({"type":"integer","minimum":1,"maximum":64,
+                    "description":"Roll up subtrees at this depth below folder (or the library). Omit for direct folders."});
+                example = json!({"query":"door","path":"Foley","album_name":"Effects","limit":10});
+                out = json!({"type":"object","required":["source_key","groups","total_groups","total_matches","returned_count"],
+                    "properties":{"groups":{"type":"array","items":{"type":"object",
+                    "required":["folder_id","path","depth","album_id","album_name","matching_count","search","folder_rating","album_rating"],
+                    "properties":{"folder_rating":score,"album_rating":score,
+                    "search":{"type":"object","description":"Pass to agent search --input - on the same source. Add a query array when browsing without keywords."}}}}}});
+            } else if op == "search" {
                 f["query"] = json!({"type":"array","items":keyword,"minItems":1,"maxItems":12});
                 f["cursor"] = s.clone();
                 let mut group = object(
@@ -194,6 +227,17 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             required.push("destination");
             example = json!({"destination":"Audio","items":[{"asset_ref":"<asset_ref>","mode":"slice","start_seconds":0.2,"end_seconds":1.4}]});
         }
+        "rate" => {
+            f["folder"] = json!({"type":"integer","minimum":1});
+            f["album_id"] = json!({"type":"integer","minimum":1});
+            f["identity"] = json!({"type":"string","minLength":1,"description":"Expected exact folder path or album name returned by index."});
+            f["source_key"] = s.clone();
+            f["score"] = json!({"type":"number","minimum":0,"maximum":10,"multipleOf":0.1});
+            f["clear"] = b.clone();
+            example = json!({"folder":42,"score":8.7});
+            out = json!({"type":"object","required":["kind","id","identity","rating","source_key"],
+                "properties":{"rating":score}});
+        }
         "theme" => {
             f["action"] = json!({"type":"string","enum":["list","show","create","rename","delete","add","remove"]});
             f["id"] = s.clone();
@@ -269,6 +313,13 @@ pub(super) fn describe(op: &str) -> Result<Value> {
     let mut schema = object(f);
     schema["required"] = json!(required);
     match op {
+        "rate" => {
+            schema["description"] = json!(
+                "Read the shared rating. Supply score to update it or clear=true to remove it. Preserve the source_key and identity returned by index."
+            );
+            schema["oneOf"] = json!([{"required":["folder"]},{"required":["album_id"]}]);
+            schema["not"] = json!({"required":["score","clear"]});
+        }
         "waveform" | "reapeaks" => {
             schema["description"] = json!(
                 "One complete half-open source range, or the whole recording. Cache ranges expand to native buckets."
@@ -399,7 +450,7 @@ pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
             None => match op {
                 "describe" => "operation",
                 "ai-search" | "suggest" => "intent",
-                "search" => "query",
+                "index" | "search" => "query",
                 _ => "action",
             }
             .to_string(),
@@ -476,6 +527,19 @@ pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
             ensure!(
                 start >= 0.0 && input["end_seconds"].as_f64().is_some_and(|end| end > start),
                 "Expected 0 <= start_seconds < end_seconds"
+            );
+        }
+    }
+    if op == "rate" {
+        ensure!(
+            input.get("folder").is_some() != input.get("album_id").is_some(),
+            "Choose one folder or album_id"
+        );
+        if let Some(value) = input.get("score") {
+            ensure!(
+                input.get("clear").is_none()
+                    && audiolib_core::ratings::Rating::parse(&value.to_string()).is_some(),
+                "Use score 0.0–10.0 with at most one decimal place, or clear"
             );
         }
     }

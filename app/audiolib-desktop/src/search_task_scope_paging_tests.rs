@@ -511,6 +511,63 @@ fn child_hidden_server_pages() {
 }
 
 #[test]
+fn locate_playing_recovers_the_original_window_after_continuous_scroll_eviction() {
+    isolated("scope_paging::child_return_to_evicted_sound");
+}
+
+#[test]
+#[ignore = "isolated continuous browsing and transport resource"]
+fn child_return_to_evicted_sound() {
+    let fixture = fixture();
+    seed_folder_pages(&fixture, "wind", 10_000, 800);
+    let ui = &fixture.ui;
+    let controller = &fixture.controller;
+    ui.set_visibility_index(2);
+    search(&fixture, "", PAGE_SIZE);
+    let file = controller
+        .records
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|f| !f.missing)
+        .unwrap()
+        .clone();
+    let loaded = controller
+        .audio
+        .send_and_wait(
+            AudioCommand::Load(PathBuf::from(&file.file_path)),
+            Duration::from_secs(4),
+        )
+        .unwrap();
+    let path = file.file_path.clone();
+    wait_for_window(ui, move |ui| ui.get_playback_path().as_str() == path);
+    let wait_ready = || {
+        let ready = controller.clone();
+        wait_for_window(ui, move |ui| {
+            !ui.get_searching() && !ui.get_task_restoring() && fully_published(&ready)
+        });
+    };
+    for _ in 0..2 {
+        assert!(controller.extend_result_window(ui, 1));
+        wait_ready();
+    }
+    ui.invoke_restore_result_window_viewport(
+        -(PAGE_SIZE as f32 * ui.get_task_result_row_height() + 7.0),
+    );
+    wait_ready();
+    assert!(controller.extend_result_window(ui, 1));
+    wait_ready();
+    assert!(controller.result_row_index(file.id).is_none());
+    ui.invoke_locate_playing_requested();
+    wait_ready();
+    let index = controller.result_row_index(file.id).unwrap();
+    let top = index as f32 * ui.get_task_result_row_height() + ui.get_task_result_scroll_y();
+    assert!(top >= 0.0 && top < ui.get_task_result_visible_height());
+    assert_eq!(controller.audio.status().generation, loaded.generation);
+    finish(&fixture);
+}
+
+#[test]
 fn continuous_windows_cross_long_hidden_spans_in_both_directions() {
     isolated("scope_paging::child_long_hidden_window_spans");
 }

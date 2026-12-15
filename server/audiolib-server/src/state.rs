@@ -1446,6 +1446,25 @@ impl AppState {
         })
     }
 
+    /// Store a shared folder or album rating against the selected server revision.
+    pub(crate) fn rate(
+        &self,
+        request: audiolib_core::ratings::Write,
+    ) -> Result<audiolib_core::ratings::Reply> {
+        let out = self.inner.tracker.record_own_write_at(
+            Some(request.revision),
+            || self.inner.provider.rate(&request.change),
+            |changed| *changed,
+            || self.inner.provider.foreign_data_version(),
+        )?;
+        self.carry_stats_forward(&out);
+        Ok(audiolib_core::ratings::Reply {
+            revision_before: out.revision_before,
+            revision: out.revision,
+            changed: out.value,
+        })
+    }
+
     /// Blocking. Run a provider write that changes no snapshot content clients must
     /// re-download for (play bookkeeping); isolated writes retain the revision (see
     /// [`RevisionTracker::record_own_write_quiet`]).
