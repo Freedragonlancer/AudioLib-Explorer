@@ -11,11 +11,13 @@ AudioLibCli agent describe dsp
 
 `data.operations` 应含 `dsp`。`list` 给出工具 ID、可用状态、调用动作、CLAP 支持、README 和 Skill 位置。`describe --tool` 给出参数、单位、范围、预设和示例。`status=available` 表示该构建实现了工具，`clap=true` 表示独立插件包包含该效果。清单不检测本机插件安装或音频设备。
 
-- [Audio Process 子技能](../../.agents/skills/audiolib-explorer/audio-process/SKILL.md) 提供选材到预混、干湿对照与 REAPER 验收的完整配方。CLI 清单通过 `data.process_skill` 返回位置。
+- [Audio Process 子技能](../../.agents/skills/audiolib-explorer/audio-process/SKILL.md) 按声音问题提供可选方法，声源、轨数和效果链由 Agent 结合任务决定。CLI 清单通过 `data.process_skill` 返回位置。
 - [Agent Skill 入口](../../.agents/skills/audiolib-explorer/SKILL.md) 和 [随 CLI 导出的 DSP 参考](../../.agents/skills/audiolib-explorer/references/dsp.md)
 - [Agent CLI API v1](../Rust_Agent_API.md)、[CLAP 安装](CLAP.md) 和 [实测与已知限制](Validation.md)
 
 ## 工具状态
+
+1.6.0 的目录按 `role` 分为分析、设计、离线编辑、插入效果、渲染和工程六组。[工具分组](../../.agents/skills/audiolib-explorer/references/dsp.md#工具分组)列出各组 ID 和调用动作。14 项 `insert` 和 `envelope` 支持 CLAP。另有 3 项离线编辑只能插在单输入或 Take 链开头。`waveshaper` 可预览曲线，实际处理通过多段饱和实现。
 
 | ID | CLI | Windows x64 CLAP | 参数与用途 |
 | --- | --- | --- | --- |
@@ -177,7 +179,7 @@ if ($LASTEXITCODE -eq 0) {
 }
 ```
 
-关键帧严格递增。首点之前沿用静态值，末点之后保持末值。`shape` 作用于下一段，可以是 `linear`、`smooth` 或 `step`。频率和速度用对数插值。变速曲线按输出帧积分。实时参数有平滑，Pitch 的实际响应还受分析窗限制。Take FX 自动化从 Item 开头算，轨道和主输出从工程零点算。参数策略以 `describe` 返回的 automation 为准。枚举用 step，结构参数用离线分状态渲染，导出为成品和静音分轨。详见[参数包络、XY、函数塑形与 GPT-6.3 Astra 工作流](../../.agents/skills/audiolib-explorer/references/envelopes.md)。
+关键帧严格递增。首点之前沿用静态值，末点之后保持末值。`shape` 作用于下一段，可以是 `linear`、`smooth` 或 `step`。频率和速度用对数插值。变速曲线按输出帧积分。实时参数有平滑，Pitch 的实际响应还受分析窗限制。Take FX 自动化从 Item 开头算，轨道和主输出从工程零点算。参数策略以 `describe` 返回的 automation 为准。枚举用 step，结构参数用离线分状态渲染，导出为成品和静音分轨。详见[参数包络、XY、函数塑形与音频预览](../../.agents/skills/audiolib-explorer/references/envelopes.md)。
 
 设计依据为 [DAFx 2023 分段多项式波形塑形的抗混叠方法](https://www.dafx.de/paper-archive/2023/DAFx23_paper_61.pdf)及 [PCHIP 的加权调和平均斜率](https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.PchipInterpolator.html)。这里将端点斜率归零以衔接常量尾段，解析计算各段原函数。音频适配依据 [OpenAI 原生音频输入](https://developers.openai.com/api/docs/guides/audio-understanding)与[函数工具协议](https://developers.openai.com/api/docs/guides/function-calling)。
 

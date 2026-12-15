@@ -6,7 +6,7 @@
 
 从 [GitHub Releases](https://github.com/Freedragonlancer/AudioLib-Explorer/releases) 下载与客户端版本匹配的 `AudioLibExplorer-<tag>-cli-skill.zip` 和 `.sha256`。核对 ZIP 的 SHA256 后解压，将整个 `audiolib-explorer` 目录放入支持 Agent Skills 的工具的技能目录。Codex 用户级目录为 `$HOME/.agents/skills/`，安装后应能看到 `$HOME/.agents/skills/audiolib-explorer/SKILL.md`。保留已有的个人配置。
 
-压缩包只有操作说明、参数参考及 Agent 配置。另行安装客户端，按下节配置 CLI 位置。希望自动绑定路径时，可直接从已安装的 CLI 导出 Skill。两种安装方式任选其一。新会话中试用「audio lib 找出玻璃破碎的 WAV，列出前五条」。
+压缩包包含技能、参数参考、Agent 配置和可选的音频处理脚本。另行安装客户端，按下节配置 CLI 位置。希望自动绑定路径时，可直接从已安装的 CLI 导出 Skill。两种安装方式任选其一。新会话中试用「audio lib 找出玻璃破碎的 WAV，列出前五条」。
 
 ## 接入与快速验证
 
@@ -17,11 +17,11 @@ AudioLibCli agent capabilities
 AudioLibCli agent libraries
 AudioLibCli agent describe search
 AudioLibCli agent search --query "ice crack" --query "ice break" --limit 8
-AudioLibCli agent ai-search "科幻爆炸" --engine offline --layers
+AudioLibCli agent index "door" --path "Foley"
 AudioLibCli agent skill export --to .agents/skills
 ```
 
-最后一条在目标父目录创建独立的 `audiolib-explorer/`，含指令、Agent 配置与七份参考文档。已有同名目录会保留并返回失败。将它放在支持 `SKILL.md` 的 Agent 能发现的技能目录中。Skill 已内嵌于 CLI，不依赖源码、Python 或原有关键词 Skill。导出不会安装程序或复制个人配置。
+最后一条在目标父目录创建独立的 `audiolib-explorer/`。已有同名目录会保留并返回失败。将它放在支持 `SKILL.md` 的 Agent 能发现的技能目录中。Skill 已内嵌于 CLI，导出不依赖源码、Python 或原有关键词 Skill，也不会安装程序或复制个人配置。
 
 ### 让 Codex 在其他项目里找到 AudioLib
 
@@ -94,7 +94,7 @@ AudioLibCli agent search "door" --folder 42 --album-id 7 --direct-only
 - `--depth` 支持 1 到 64，从指定目录的下一层或虚拟库根开始计数。到达指定层时合并其下所有文件。更浅层的直属文件单列，避免重复计数。省略时返回每个直属目录。可连续指定 `--folder` 和 `--depth 1` 下钻。
 - `--path` 匹配展示目录的完整路径片段，兼容两种路径分隔符。查深层名称时省略 depth。`--album-name` 匹配专辑名片段。两项都忽略大小写，百分号与下划线按字面匹配。关键词、目录、专辑、格式和标签取交集。默认仅统计存在的 WAV/BWF，`--type all` 可查其余格式。
 - `total_matches` 和 `total_groups` 为分页前的精确数量。结果按命中数降序、目录 ID、专辑 ID 排列。可用 `next_offset` 续页。每项的 `matching_count` 对应 `search` 参数。将该对象作为 UTF-8 JSON 传给 `agent search --input -`。若只浏览目录未输入关键词，先补上 `query` 数组。
-- `folder_rating` 和 `album_rating` 分别表示当前目录和专辑的质量评分。Agent 可据此优先试听更合适的素材。评分范围为 0.0 到 10.0，精确到一位小数。`null` 表示未评，`0.0` 是有效评分。评分不继承，不改变默认相关性排序。`search` 和 `ai-search` 的单条结果也包含两个 ID 和评分。`folders` 和 `albums` 分别附带对应的评分。
+- `folder_rating` 和 `album_rating` 分别表示当前目录和专辑的质量评分。Agent 选库时默认将 `0.0` 与 `null` 都视为未评分，不加权、不降级。正分可供安排试听顺序时参考。CLI 保留原始值，评分不继承，不改变默认相关性排序。`search` 和 `ai-search` 的单条结果也包含两个 ID 和评分。`folders` 和 `albums` 分别附带对应的评分。
 
 ## 评分
 
@@ -113,7 +113,7 @@ AudioLibCli agent rate --album-id 7 --clear
 
 ## 三种查找方式
 
-1. 默认由外部 Agent 理解需求，提交相互独立的短关键词组给 `search`。可同时查成品与分层素材，不调用额外模型。
+1. Agent 自主构词，直接向 `search` 提交相互独立的短关键词组。可以同时查成品与分层素材，无需离线词表或额外模型。
 2. 直接向 `ai-search` 提交描述。默认 `offline` 用软件内置的词表、UCS 和场景配方生成候选，再按当前筛选条件通过 FTS5 验证。离线词表的覆盖有限，可改用多组同义词查询。
 3. 显式设置 `--engine configured` 使用已保存的模型、提示词、凭据、请求路由及用量记录。可能发送输入描述并产生费用。用户明确要求时调用，不自动付费重试。只需要关键词计划时改用 `suggest`，它不会验证音库命中。`--layers` 启用分层建议。两种内置方式都基于关键词与 Metadata 检索，未分析实际音频听感。
 
@@ -203,6 +203,7 @@ AudioLibCli agent theme delete --source <source> --id <uuid> --confirm
 ```
 
 - `list` 返回 themes。`show` 返回 theme、items、total_count、offset 和下一页 next_offset，末页为 null。清单包含所有音频格式和缺失记录。请先检查 missing 再试听。
+- 按收藏标签和关键词取交集时，可将 `show` 的成员和同来源、同快照的 `search` 命中按 `asset_ref` 匹配。完整统计要考虑两侧分页与文件范围。`filters.favorites_only` 覆盖全部星标，`include_tags` 和 `exclude_tags` 只匹配素材标签。详见[检索示例](../.agents/skills/audiolib-explorer/references/semantic-search.md)。
 - `add` 和 `remove` 的标准输入为 `{"refs":["<asset_ref>"]}`，每次 1 至 100 条，同批原子提交。使用同一来源，跨库、失效引用会被拒绝。写入结果包含 id、changed 和 skipped。
 - 已有星标进入 `Default`。一条音效可以属于多个收藏标签，移出最后一个收藏标签后取消星标。删除自定义收藏标签时仅属于该收藏标签的音效转入 `Default`。旧版 favorite=false 无法移除自定义收藏标签中的成员。
 - 桌面运行时写入走同一实例的 IPC，关闭后 CLI 直接走本地库或服务器 API。切库、版本冲突或写入结果不确定时，先核对来源和同步状态再重读清单。

@@ -1,6 +1,6 @@
 interface:
   display_name: "AudioLib Explorer"
-  short_description: "音效库与 AI 联合创作、分层设计、创意 DSP、艺术听审和游戏内验收"
-  default_prompt: "用 $audiolib-explorer 为冰魔法设计有辨识度的释放声，结合音效库和 AI 生成试做并听审，完成预混、所有变体导出和游戏内验收，另存可编辑的 REAPER 工程备份。"
+  short_description: "检索音效库和收藏标签，按需要试听、剪辑、处理或创作声音"
+  default_prompt: "用 $audiolib-explorer 设计一声轻盈、带一点不安的开门声，声源和制作方式由你选择。"
 policy:
   allow_implicit_invocation: true

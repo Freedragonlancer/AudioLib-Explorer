@@ -76,8 +76,8 @@
 
 内部检测用 sidechain internal，外部用 external。key_mode band 各段独立检测，wide 用同一个宽频源，允许低频撞击触发中高频变化。立体声取两侧较大峰值，以各段 attack/release 平滑。检测电平从 sc_threshold_db 上升 sc_range_db 时，权重从 0 增到 1。sc_drive_db、sc_bias、sc_mix、sc_curve_mix、sc_trim_db 分别给对应包络值叠加有符号深度，并限制在目标范围内。tone_db 调整约 900 Hz 以上的倾斜。先听干声，再听效果，最后检查单声道、峰值和尾音。
 
-## GPT-6.3 Astra 与其他音频模型
+## 可选的音频模型预览
 
-1. 先用 analyze 找到片段，用 `input.start_frame`、`input.end_frame` 选择最多 12 秒，显式设置 `options.audio_preview=true`。结果 `data.audio_preview.input` 是一个 Responses API 的 input_audio 内容项，含内联 PCM16 WAV，保留声道，采样率最高 48 kHz。检查 source_start_frame、source_sample_rate、gain_db 和 transient_ms_from_selection。默认关闭，不联网。只在音频获准发送给模型时传出，不要将 Base64 写入对话正文或日志。
+1. 若模型需要音频且获准外发，用 analyze 找到片段，用 `input.start_frame`、`input.end_frame` 选择最多 12 秒，显式设置 `options.audio_preview=true`。结果 `data.audio_preview.input` 是一个 Responses API 的 input_audio 内容项，含内联 PCM16 WAV，保留声道，采样率最高 48 kHz。检查 source_start_frame、source_sample_rate、gain_db 和 transient_ms_from_selection。默认关闭，不联网。只在音频获准发送给模型时传出，不要将 Base64 写入对话正文或日志。
 2. 由调用方把音频项和简短的 input_text 一起送入支持音频的模型。说明听觉目标、时间零点、可选参数、允许范围与单位。传入 `describe --tool envelope` 或 `describe --tool waveshaper` 返回的 `data.model_tool`。函数工具使用严格 JSON 结构，模型只提议参数。宿主保留媒体、目标目录和执行权限。
 3. 将 propose_audio_envelopes 的结果与固定效果链和 sample_rate 合并后调用 envelope。把 propose_waveshaper 的结果放入 options.function 再调用 waveshaper。探针和静态曲线通过后，validate 同一份渲染配方，试渲染，再取同一时间窗作等响度 A/B。需要完整工程时把选择内的时间加上素材定位偏移。不要让模型根据转写猜测瞬态。

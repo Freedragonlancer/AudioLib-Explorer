@@ -1,4 +1,4 @@
-"""Pack previously aligned, designed WAV layers into a small editable REAPER project."""
+"""Pack aligned WAV layers into an editable REAPER project."""
 import argparse
 import json
 import math
@@ -8,9 +8,6 @@ from uuid import uuid4
 
 import numpy as np
 import soundfile as sf
-
-
-ROLES = {"main", "whoosh", "power_texture", "transient_sweetener", "tail"}
 
 
 def check(ok, message):
@@ -53,18 +50,20 @@ def db(value):
 def build(manifest, out):
     cfg = json.loads(manifest.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_keys)
     groups, events = cfg["groups"], cfg["events"]
-    check(isinstance(groups, dict) and len(groups) in (3, 4), "Choose three or four faders")
+    check(isinstance(groups, dict) and groups, "Choose at least one fader")
     check(isinstance(events, list) and events, "No events")
     tracks, roles = {}, set()
     for name, tags in groups.items():
         label(name)
-        check(isinstance(tags, list) and tags and set(tags) <= ROLES, f"Check roles for {name}")
+        check(isinstance(tags, list) and tags and
+              all(isinstance(tag, str) and tag.strip() for tag in tags), f"Check roles for {name}")
         roles.update(tags)
         tracks[name] = [
             "<TRACK " + guid(), f'NAME "{name}"', "VOLPAN 1 0 -1 -1 1",
             "MUTESOLO 0 0 0", "NCHAN 2", "MAINSEND 1 0", "ISBUS 0 0",
         ]
-    check("main" in roles, "Identify the main design")
+    # Keep the main-signal guard for layouts that opt into it.
+    expects_main = "main" in roles
     gap = float(cfg.get("gap_ms", 350))
     check(math.isfinite(gap) and gap >= 0, "Invalid gap_ms")
     (out / "Layers").mkdir()
@@ -76,7 +75,8 @@ def build(manifest, out):
         names.add(name)
         check(isinstance(clips, dict) and clips and clips.keys() <= groups.keys(),
               f"Unknown or empty tracks in {name}")
-        check(any("main" in groups[t] for t in clips), f"Missing main group in {name}")
+        if expects_main:
+            check(any("main" in groups[t] for t in clips), f"Missing main group in {name}")
         frames, reference, printed, sources, peaks = None, None, None, set(), {}
         tagged, main_sum, role_counts = None, None, {}
         for j, track in enumerate(tracks, 1):
@@ -130,10 +130,10 @@ def build(manifest, out):
             printed += y
             peaks[track] = db(float(np.max(np.abs(y))))
             tracks[track].extend(item(name, filename, cursor / rate, frames / rate))
-        if tagged:
+        if expects_main and tagged:
             check(main_sum is not None and np.any(main_sum),
                   f"Missing or silent main sources in {name}")
-        else:
+        elif expects_main:
             print(f"Warning: {name} uses legacy paths. Main source presence unverified.")
         start, end = cursor / rate, (cursor + frames) / rate
         markers.extend([f'MARKER {i} {start:.12f} "{name}" 1 0 1 R {guid()} 0 1',
@@ -147,7 +147,7 @@ def build(manifest, out):
         report.append(dict(name=name, start_frame=cursor, frames=frames, peak_dbfs=db(peak),
                            track_peak_dbfs=peaks, sum_error_peak=error,
                            source_role_counts=role_counts if tagged else None,
-                           main_source_check="nonzero_tagged_sum" if tagged else "unverified"))
+                           main_source_check="nonzero_tagged_sum" if main_sum is not None else "unverified"))
         cursor += frames + round(gap * rate / 1000)
     check(used == groups.keys(), "Remove globally empty tracks or reassign their roles")
     rpp = ['<REAPER_PROJECT 0.1 "7.86/x64" 0', f"SAMPLERATE {rate} 1 0", "PANLAW 1",
