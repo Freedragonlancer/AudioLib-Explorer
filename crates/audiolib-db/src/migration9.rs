@@ -944,6 +944,7 @@ impl crate::SqliteProvider {
         let tokenizer = crate::load_tokenizer();
         crate::schema::register_tokenizer(&conn, tokenizer.clone())?;
         crate::design_theme::ensure(&conn)?;
+        crate::catalog::ensure_index(&conn)?;
         Ok(Self {
             album_namespace: RwLock::new(crate::albums::namespace(&conn)?),
             legacy_album_scope: RwLock::new(crate::albums::legacy_scope(&conn)?),

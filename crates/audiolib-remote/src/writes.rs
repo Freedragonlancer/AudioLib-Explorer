@@ -360,6 +360,50 @@ impl RemoteWriter {
         Ok(outcome)
     }
 
+    /// Apply a shared rating only to the library and revision that supplied its target.
+    pub fn rate(
+        &self,
+        snapshot: &SqliteProvider,
+        change: &audiolib_core::ratings::Change,
+    ) -> Result<WriteOutcome<bool>> {
+        let _write = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self
+            .cache
+            .state(&self.library_id)
+            .ok_or_else(|| RemoteError::Validation("Sync the library first".into()))?;
+        let database = self.cache.database_path(&state);
+        if snapshot.database_path() != database {
+            return Err(RemoteError::Validation(
+                "Refresh the library and select again.".into(),
+            ));
+        }
+        let request = audiolib_core::ratings::Write {
+            revision: state.revision,
+            change: change.clone(),
+        };
+        let reply = self.during_migration(|| self.client.rate(&request))?;
+        let cache = apply_reply(
+            &self.cache,
+            &self.library_id,
+            reply.revision_before,
+            reply.revision,
+            |path| {
+                if path != database || reply.revision_before != request.revision {
+                    return Err(Error::Validation(
+                        "Rating snapshot changed during write".into(),
+                    ));
+                }
+                SqliteProvider::apply_snapshot_rating(path, change, reply.changed)
+            },
+        );
+        Ok(WriteOutcome {
+            value: reply.changed,
+            revision_before: reply.revision_before,
+            revision: reply.revision,
+            cache,
+        })
+    }
+
     /// Send only IDs resolved against the currently published snapshot. A sync can
     /// replace the file while an earlier provider is still serving its search page.
     pub fn change_theme(
@@ -589,8 +633,24 @@ pub fn core_error(error: RemoteError, chinese: bool) -> Error {
 }
 
 impl DataProvider for RemoteProvider {
+    fn ratings(&self) -> audiolib_core::Result<audiolib_core::ratings::Ratings> {
+        self.snapshot.ratings()
+    }
+    fn rate(&self, change: &audiolib_core::ratings::Change) -> audiolib_core::Result<bool> {
+        self.settle(self.writer.rate(&self.snapshot, change))
+    }
+    fn catalog(
+        &self,
+        query: &audiolib_core::catalog::CatalogQuery,
+        cancel: Arc<AtomicBool>,
+    ) -> audiolib_core::Result<audiolib_core::catalog::CatalogPage> {
+        self.snapshot.catalog(query, cancel)
+    }
     fn design_themes(&self, audio: Option<i64>) -> audiolib_core::Result<Vec<DesignTheme>> {
         self.snapshot.design_themes(audio)
+    }
+    fn favorite_labels(&self, audio: i64) -> audiolib_core::Result<Vec<(String, String)>> {
+        self.snapshot.favorite_labels(audio)
     }
     fn preview_theme(
         &self,
@@ -1274,6 +1334,46 @@ mod tests {
     fn snapshot(cache: &RemoteCache) -> SqliteProvider {
         let state = cache.state(LIBRARY).unwrap();
         SqliteProvider::open_read_only(&cache.database_path(&state)).unwrap()
+    }
+
+    #[test]
+    fn rating_reply_only_advances_a_matching_validated_cache() {
+        use audiolib_core::ratings::{Change, Kind, Rating};
+        let directory = tempfile::tempdir().unwrap();
+        let cache = cached_library(directory.path(), 41);
+        let reader = snapshot(&cache);
+        let album = reader
+            .get_album(reader.get_audio(7).unwrap().album_id.unwrap())
+            .unwrap();
+        let change = Change {
+            kind: Kind::Album,
+            id: album.id,
+            identity: album.name,
+            rating: Rating::Set(82),
+        };
+        let apply = |before, changed| {
+            apply_reply(&cache, LIBRARY, before, 42, |path| {
+                SqliteProvider::apply_snapshot_rating(path, &change, changed)
+            })
+        };
+        assert!(matches!(apply(40, true), CacheUpdate::Resync { .. }));
+        assert!(matches!(apply(41, false), CacheUpdate::Resync { .. }));
+        assert_eq!(reader.ratings().unwrap().score(Kind::Album, album.id), None);
+        assert_eq!(apply(41, true), CacheUpdate::Applied { revision: 42 });
+        assert_eq!(
+            reader.ratings().unwrap().score(Kind::Album, album.id),
+            Some(8.2)
+        );
+        let overwrite = Change {
+            rating: Rating::Set(0),
+            ..change
+        };
+        let applied = apply_reply(&cache, LIBRARY, 42, 43, |path| {
+            SqliteProvider::apply_snapshot_rating(path, &overwrite, true)
+        });
+        assert_eq!(applied, CacheUpdate::Applied { revision: 43 });
+        let ratings = reader.ratings().unwrap();
+        assert_eq!(ratings.score(Kind::Album, album.id), Some(0.0));
     }
 
     #[test]

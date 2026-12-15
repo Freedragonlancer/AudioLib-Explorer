@@ -44,6 +44,68 @@ fn fixture() -> (tempfile::TempDir, SqliteProvider) {
     (temp, provider)
 }
 
+#[test]
+fn catalog_rollup_matches_direct_and_subtree_searches_with_or_without_index() {
+    use audiolib_core::catalog::CatalogQuery;
+    use std::sync::{Arc, atomic::AtomicBool};
+    let (_dir, db) = fixture();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let query = CatalogQuery {
+        search: SearchRequest {
+            folder_id: Some(1),
+            filters: SearchFilters {
+                wav_only: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        depth: Some(1),
+        ..Default::default()
+    };
+    let indexed = db.catalog(&query, cancel.clone()).unwrap();
+    assert_eq!(indexed.total_matches, 5);
+    assert_eq!(indexed.total_groups, 3);
+    for hit in &indexed.groups {
+        let mut original = query.search.clone();
+        original.folder_id = Some(hit.folder_id);
+        original.include_subfolders = !hit.direct_only;
+        original.filters.album_id = Some(hit.album_id);
+        assert_eq!(
+            db.search(&original).unwrap().total_count,
+            hit.matching_count
+        );
+    }
+    let mut leaf = query.clone();
+    leaf.search.query = "deep".into();
+    leaf.search.scope = audiolib_core::SearchScope::Filename;
+    leaf.search.folder_id = Some(3);
+    leaf.search.filters.album_id = db.get_audio(4).unwrap().album_id;
+    let narrow = db.catalog(&leaf, cancel.clone()).unwrap();
+    assert_eq!(narrow.total_matches, 1);
+    let conn = Connection::open(db.database_path()).unwrap();
+    conn.execute_batch("DROP INDEX idx_audiolib_catalog_wav")
+        .unwrap();
+    let reader = SqliteProvider::open_read_only(db.database_path()).unwrap();
+    assert_eq!(
+        reader.catalog(&leaf, cancel.clone()).unwrap().total_matches,
+        1
+    );
+    let fallback = reader.catalog(&query, cancel.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&indexed).unwrap(),
+        serde_json::to_value(&fallback).unwrap()
+    );
+    let mut paged = query.clone();
+    paged.search.offset = 100;
+    let empty = reader.catalog(&paged, cancel).unwrap();
+    assert!(empty.groups.is_empty());
+    assert_eq!((empty.total_groups, empty.total_matches), (3, 5));
+    assert!(matches!(
+        reader.catalog(&query, Arc::new(AtomicBool::new(true))),
+        Err(audiolib_core::Error::Cancelled)
+    ));
+}
+
 fn counts(provider: &SqliteProvider, request: &SearchRequest) -> BTreeMap<i64, u64> {
     provider
         .search_folders(request)

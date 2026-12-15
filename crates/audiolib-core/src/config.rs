@@ -1793,6 +1793,7 @@ mod tests {
             inspector_visible: Some(false),
             filters_visible: Some(true),
             folders_section_expanded: Some(false),
+            folder_show_rating: Some(false),
             libraries_section_expanded: Some(true),
             album_show_cover: Some(true),
             album_large_cover: Some(true),

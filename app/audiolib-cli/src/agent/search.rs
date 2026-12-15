@@ -5,6 +5,7 @@ use audiolib_ai::{reference::ReferenceIndex, storage::ProfileStore};
 use audiolib_core::{
     SearchFilters, SearchScope,
     ai_search::{AiQueryPlan, MAX_AI_QUERIES, validate_ai_query, validate_intent},
+    ratings::Kind,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -62,6 +63,13 @@ fn base(input: &Value) -> Result<SearchRequest> {
         input["type"].is_null() || input["filters"]["type"].is_null(),
         "INVALID_INPUT: specify type once"
     );
+    if let Some(id) = input["album_id"].as_i64() {
+        ensure!(
+            filters["album_id"].is_null() && filters["album"].is_null(),
+            "INVALID_INPUT: specify album once"
+        );
+        filters["album_id"] = json!(id);
+    }
     filters["wav_only"] = json!(input["type"] != "all" && input["filters"]["type"] != "all");
     let mut req = SearchRequest {
         scope: SearchScope::CLIENT_DEFAULT,
@@ -162,6 +170,71 @@ fn position(cursor: &str) -> Result<usize> {
         .context("INVALID_INPUT: invalid cursor position")
 }
 
+pub(super) fn catalog(lib: &Library, input: &Value, cancel: &Arc<AtomicBool>) -> Result<Value> {
+    let mut search = base(input)?;
+    search.query = input["query"].as_str().unwrap_or_default().to_owned();
+    if !input["scope"].is_null() && matches!(search.scope, SearchScope::All | SearchScope::Path) {
+        ensure!(
+            lib.db.path_search_ready()?,
+            "INVALID_INPUT: directory index unavailable for this scope"
+        );
+    }
+    let request = audiolib_core::catalog::CatalogQuery {
+        search,
+        depth: input["depth"].as_u64().map(|d| d as u32),
+        path: input["path"].as_str().map(str::to_owned),
+        album_name: input["album_name"].as_str().map(str::to_owned),
+        album_kind: serde_json::from_value(input["album_kind"].clone())?,
+    };
+    request
+        .validate()
+        .context("INVALID_INPUT: invalid index filters")?;
+    let rev = lib.db.search_revision()?;
+    let page = lib.db.catalog(&request, cancel.clone())?;
+    let ratings = lib.db.ratings()?;
+    ensure!(
+        rev == lib.db.search_revision()?,
+        "SOURCE_CHANGED: repeat index"
+    );
+    let mut template = input.clone();
+    let fields = template.as_object_mut().unwrap();
+    for key in [
+        "path",
+        "album_name",
+        "album_kind",
+        "depth",
+        "limit",
+        "offset",
+        "query",
+    ] {
+        fields.remove(key);
+    }
+    if let Some(filters) = template.get_mut("filters").and_then(Value::as_object_mut) {
+        filters.remove("album_id");
+    }
+    if !request.search.query.is_empty() {
+        template["query"] = json!([request.search.query]);
+    }
+    let mut groups = Vec::new();
+    for hit in page.groups {
+        let mut row = serde_json::to_value(&hit)?;
+        row["album_rating"] = json!(ratings.score(Kind::Album, hit.album_id));
+        row["folder_rating"] = json!(ratings.score(Kind::Folder, hit.folder_id));
+        let mut args = template.clone();
+        args["album_id"] = json!(hit.album_id);
+        args["folder"] = json!(hit.folder_id);
+        args["direct_only"] = json!(hit.direct_only);
+        row["search"] = args;
+        groups.push(row);
+    }
+    let next = request.search.offset as u64 + groups.len() as u64;
+    Ok(
+        json!({"source_key":lib.key,"snapshot_revision":lib.state.as_ref().map(|s|s.revision),
+        "total_groups":page.total_groups,"total_matches":page.total_matches,"returned_count":groups.len(),
+        "next_offset":(next < page.total_groups).then_some(next),"groups":groups}),
+    )
+}
+
 pub(super) fn search(
     lib: &Library,
     input: &Value,
@@ -204,6 +277,7 @@ pub(super) fn search(
         "INVALID_INPUT: continue one group per cursor"
     );
     let rev = lib.db.search_revision()?;
+    let ratings = lib.db.ratings()?;
     let mut groups = Vec::new();
     let mut ranked = Vec::new();
     let mut matched: HashMap<i64, Vec<usize>> = HashMap::new();
@@ -265,6 +339,9 @@ pub(super) fn search(
                 && let Some(indices) = matched.remove(&file.id)
             {
                 results.push(json!({"asset_ref":audiolib_ipc::asset_ref(&lib.key,file),"id":file.id,
+                    "folder_id":file.folder_id,"album_id":file.album_id,
+                    "folder_rating":file.folder_id.and_then(|id|ratings.score(Kind::Folder,id)),
+                    "album_rating":file.album_id.and_then(|id|ratings.score(Kind::Album,id)),
                     "filename":file.filename,"duration":file.duration,"sample_rate":file.sample_rate,
                     "bit_depth":file.bit_depth,"channels":file.channels,"bytes":file.file_size,"missing":file.missing,
                     "favorite":file.favorite,"matched_queries":indices}));

@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod album_tests;
 mod albums;
+mod catalog;
 mod design_theme;
 mod dir_search;
 #[cfg(test)]
@@ -14,6 +15,7 @@ mod import_lease;
 mod list_waveforms;
 pub mod local_play_history;
 mod local_relocation;
+mod ratings;
 pub use local_relocation::LocalRelocationGuard;
 mod management;
 #[cfg(test)]
@@ -711,6 +713,7 @@ impl SqliteProvider {
             }
         }
         design_theme::ensure(&*provider.writer()?)?;
+        catalog::ensure_index(&*provider.writer()?)?;
         Ok(provider)
     }
 
@@ -1030,9 +1033,8 @@ impl SqliteProvider {
             snapshot_schema9::validate_read(&source)?;
             true
         } else {
-            version == SCHEMA_VERSION
-                && schema::search_state_is_current(&source)?
-                && albums::ready(&source)?
+            // Schema 8 already validates album membership in readable_format_ready.
+            version == SCHEMA_VERSION && schema::search_state_is_current(&source)?
         };
         let (conn, actual_path, owned_directory) = if current {
             (source, path.to_path_buf(), None)
@@ -2961,11 +2963,28 @@ impl SqliteProvider {
 }
 
 impl DataProvider for SqliteProvider {
+    fn ratings(&self) -> Result<audiolib_core::ratings::Ratings> {
+        ratings::read(&*self.reader()?)
+    }
+    fn rate(&self, change: &audiolib_core::ratings::Change) -> Result<bool> {
+        change.validate()?;
+        ratings::write(&mut *self.writer()?, change, None)
+    }
+    fn catalog(
+        &self,
+        query: &audiolib_core::catalog::CatalogQuery,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<audiolib_core::catalog::CatalogPage> {
+        catalog::groups(self, query, cancel)
+    }
     fn design_themes(
         &self,
         audio: Option<i64>,
     ) -> Result<Vec<audiolib_core::design_theme::DesignTheme>> {
         design_theme::list(self, audio)
+    }
+    fn favorite_labels(&self, audio: i64) -> Result<Vec<(String, String)>> {
+        design_theme::favorite_labels(self, audio)
     }
     fn preview_theme(
         &self,

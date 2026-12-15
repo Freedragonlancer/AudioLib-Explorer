@@ -275,6 +275,7 @@ enum LibraryOperation {
     ),
     Batch(BatchMetadataRequest),
     Theme(audiolib_core::design_theme::ThemeChange),
+    Rate(audiolib_core::ratings::Change),
     /// Swap between the local library and a read-only server snapshot.
     DataSource(remote_mode::DataSourceSwitch),
     /// Server root mutations share the Metadata drain and library operation gate.
@@ -1513,6 +1514,7 @@ impl Controller {
         self.bind_appearance(ui);
         self.bind_search_tasks(ui);
         self.bind_design_themes(ui);
+        ui.on_valid_rating(|value| audiolib_core::ratings::Rating::parse(&value).is_some());
         self.bind_ai_search(ui);
         self.bind_artwork(ui);
         self.bind_search_v2_ux(ui);
@@ -1830,6 +1832,12 @@ impl Controller {
         ui.on_result_range_requested(move |delta| {
             if let Some(ui) = c.ui.upgrade() {
                 c.extend_result_window(&ui, delta);
+            }
+        });
+        let c = self.clone();
+        ui.on_locate_playing_requested(move || {
+            if let Some(ui) = c.ui.upgrade() {
+                c.locate_playing(&ui);
             }
         });
         let c = self.clone();
@@ -2594,6 +2602,10 @@ impl Controller {
     }
 
     fn invalidate_library_reads(&self) {
+        self.invalidate_reads_for_operation(false);
+    }
+
+    fn invalidate_reads_for_operation(&self, preserve_waveforms: bool) {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_folder_counts_pending(false);
         }
@@ -2612,8 +2624,10 @@ impl Controller {
         self.tree_generation.fetch_add(1, Ordering::AcqRel);
         self.selection_generation.fetch_add(1, Ordering::AcqRel);
         self.history_generation.fetch_add(1, Ordering::AcqRel);
-        self.invalidate_waveform();
-        self.list_waveforms.invalidate();
+        if !preserve_waveforms {
+            self.invalidate_waveform();
+            self.list_waveforms.invalidate();
+        }
         *self.search_job.lock().unwrap() = None;
         *self.facet_job.lock().unwrap() = None;
         *self.search_publication.lock().unwrap() = None;
@@ -2734,7 +2748,9 @@ impl Controller {
                 .into(),
             );
         }
-        self.invalidate_library_reads();
+        // A score changes neither the audio files nor the library. Republish
+        // rows from the same Waveform cache even if the viewport never moves.
+        self.invalidate_reads_for_operation(matches!(operation, LibraryOperation::Rate(_)));
         self.metadata_wake.notify_all();
         if let Some(cancel) = self.scan_cancel.lock().unwrap().as_ref() {
             cancel.cancel();
@@ -2983,6 +2999,13 @@ impl Controller {
                                 linked.filename, linked.file_path
                             )
                         }
+                    }
+                    LibraryOperation::Rate(change) => {
+                        let changed = c
+                            .metadata_provider()?
+                            .rate(change)
+                            .map_err(|e| e.to_string())?;
+                        json(serde_json::json!({"changed":changed}))
                     }
                     LibraryOperation::Theme(change) => {
                         if let Some(receipt) = &receipt {
@@ -3242,6 +3265,9 @@ impl Controller {
                         if let LibraryOperation::Theme(change) = &operation {
                             c2.theme_feedback(&ui, change, &ui.get_management_report());
                         }
+                        if matches!(operation, LibraryOperation::Rate(_)) {
+                            ui.set_status(c2.localized("评分已保存", "Rating saved"));
+                        }
                     }
                     Err(error) => {
                         if matches!(operation, LibraryOperation::Theme(_)) {
@@ -3407,6 +3433,7 @@ impl Controller {
             crate::detail_presentation::clear(ui);
             ui.set_selected_album("".into());
             ui.set_selected_album_id("".into());
+            ui.set_file_folder_id("".into());
             ui.set_selected_artwork_directory("".into());
             ui.set_album_cover(Image::default());
             ui.set_album_cover_ready(false);
@@ -3424,6 +3451,8 @@ impl Controller {
     }
 
     fn reset_library_view(&self, ui: &AppWindow, reset_request: bool, retain_navigation: bool) {
+        // Source-local IDs can be reused before the new library worker replies.
+        Self::clear_ratings(ui);
         *self.path_review.lock().unwrap() = None;
         self.publish_path_review(ui);
         ui.set_repair_whole(false);
@@ -3483,6 +3512,7 @@ impl Controller {
         crate::detail_presentation::clear(ui);
         ui.set_selected_album("".into());
         ui.set_selected_album_id("".into());
+        ui.set_file_folder_id("".into());
         ui.set_selected_artwork_directory("".into());
         ui.set_album_cover(Image::default());
         ui.set_album_cover_ready(false);
@@ -3541,9 +3571,16 @@ impl Controller {
         let info_generation = self.library_info_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let c = self.clone();
         std::thread::spawn(move || {
+            let ratings = provider.ratings();
+            let target = provider.clone();
             let result = provider.library_info();
             let c2 = c.clone();
             post(c.ui.clone(), move |ui| {
+                if c2.library_info_current(generation, info_generation)
+                    && Arc::ptr_eq(&target, &c2.provider())
+                {
+                    c2.publish_ratings(&ui, generation, info_generation, ratings);
+                }
                 c2.publish_library_info(&ui, generation, info_generation, result);
             });
             // A disconnected network root can take time to stat. Keep these checks
@@ -3569,6 +3606,63 @@ impl Controller {
                 }
             });
         });
+    }
+
+    fn clear_ratings(ui: &AppWindow) {
+        ui.on_rating_text(|_, _, _| "".into());
+        ui.on_rating_requested(|_, _, _, _| {});
+        ui.set_ratings_epoch(0);
+    }
+
+    fn publish_ratings(
+        self: &Arc<Self>,
+        ui: &AppWindow,
+        generation: u64,
+        info_generation: u64,
+        ratings: audiolib_core::Result<audiolib_core::ratings::Ratings>,
+    ) {
+        use audiolib_core::ratings::{Change, Kind, Rating};
+        let ratings = match ratings {
+            Ok(values) => values,
+            Err(error) => {
+                tracing::warn!(%error, "Unable to read library ratings");
+                Self::clear_ratings(ui);
+                return;
+            }
+        };
+        // Pure UI lookup. Ratings are loaded once on the library worker, never per visible row.
+        let kind = |album| if album { Kind::Album } else { Kind::Folder };
+        ui.on_rating_text(move |album, id, _epoch| {
+            id.parse()
+                .ok()
+                .and_then(|id| ratings.score(kind(album), id))
+                .map(|score| format!("{score:.1}").into())
+                .unwrap_or_default()
+        });
+        let c = self.clone();
+        ui.on_rating_requested(move |album, id, identity, value| {
+            if !c.library_info_current(generation, info_generation) {
+                return;
+            }
+            let Ok(id) = id.parse() else { return };
+            let rating = if value.is_empty() {
+                Rating::Clear
+            } else if let Some(rating) = Rating::parse(&value) {
+                rating
+            } else {
+                return;
+            };
+            let change = Change {
+                kind: kind(album),
+                id,
+                identity: identity.to_string(),
+                rating,
+            };
+            if change.validate().is_ok() {
+                c.run_library_operation(LibraryOperation::Rate(change));
+            }
+        });
+        ui.set_ratings_epoch((info_generation as i32).max(1));
     }
 
     fn library_info_current(&self, generation: u64, info_generation: u64) -> bool {
@@ -4134,6 +4228,36 @@ impl Controller {
                                         job.request.cursor = None;
                                     }
                                     let page = reply.page;
+                                    let locate = c2
+                                        .result_pages
+                                        .lock()
+                                        .unwrap()
+                                        .pending_playing_path()
+                                        .map(str::to_owned);
+                                    let mut located_row = None;
+                                    if let Some(path) = locate {
+                                        located_row = page
+                                            .results
+                                            .iter()
+                                            .position(|file| file.file_path == path);
+                                        if ui.get_playback_path().as_str() != path
+                                            || located_row.is_none()
+                                        {
+                                            // The transport or result order changed during the read.
+                                            // Keep the displayed range and its navigation intact.
+                                            c2.task_workspace.lock().unwrap().pending_history =
+                                                None;
+                                            let mut request = c2.request.lock().unwrap();
+                                            c2.result_pages.lock().unwrap().failed(&mut request);
+                                            drop(request);
+                                            ui.set_searching(false);
+                                            c2.restore_navigation_readiness(&ui);
+                                            if ui.get_playback_path().as_str() == path {
+                                                Self::playing_outside_results(&ui);
+                                            }
+                                            return;
+                                        }
+                                    }
                                     let mut coverage = reply.coverage;
                                     coverage.revision = workspace_revision;
                                     // An exact cursor count can describe only the remaining
@@ -4283,6 +4407,9 @@ impl Controller {
                                     ui.set_searching(false);
                                     c2.complete_page_summary(&ui, job.generation);
                                     c2.search_task_page_ready(&ui, workspace_revision);
+                                    if let Some(index) = located_row {
+                                        ui.invoke_locate_playing_row(index as i32);
+                                    }
                                     c2.commit_search_history(&ui);
                                 }
                                 Err(error) => {
@@ -5175,6 +5302,60 @@ impl Controller {
         }
     }
 
+    fn playing_index(&self, path: &str) -> Option<usize> {
+        self.records
+            .lock()
+            .unwrap()
+            .iter()
+            .position(|file| file.file_path == path)
+    }
+
+    fn remember_playing(&self, ui: &AppWindow) {
+        let path = ui.get_playback_path();
+        if !path.is_empty() && self.playing_index(&path).is_some() {
+            self.result_pages.lock().unwrap().remember_playing(&path);
+        }
+    }
+
+    fn playing_outside_results(ui: &AppWindow) {
+        ui.set_status(
+            if ui.get_chinese() {
+                "当前声音不在此列表中"
+            } else {
+                "The current sound is outside this list"
+            }
+            .into(),
+        );
+    }
+
+    fn locate_playing(self: &Arc<Self>, ui: &AppWindow) {
+        let path = ui.get_playback_path();
+        if path.is_empty()
+            || !self.available()
+            || ui.get_background_blocked()
+            || ui.get_searching()
+            || ui.get_task_restoring()
+        {
+            return;
+        }
+        if let Some(index) = self.playing_index(&path) {
+            ui.invoke_locate_playing_row(index as i32);
+            return;
+        }
+        let mut request = self.request.lock().unwrap();
+        if !self
+            .result_pages
+            .lock()
+            .unwrap()
+            .locate_playing(&mut request, &path)
+        {
+            Self::playing_outside_results(ui);
+            return;
+        }
+        drop(request);
+        self.request_navigation_search(ui, true, false);
+    }
+
     fn request_page(self: &Arc<Self>, ui: &AppWindow, delta: i32) {
         if !self.available()
             || ui.get_searching()
@@ -5186,6 +5367,7 @@ impl Controller {
         {
             return;
         }
+        self.remember_playing(ui);
         let page_size = self.result_page_size();
         let mut request = self.request.lock().unwrap();
         self.result_pages
@@ -5216,6 +5398,7 @@ impl Controller {
         if self.records.lock().unwrap().is_empty() {
             return false;
         }
+        self.remember_playing(ui);
         request.cursor = None;
         if direction < 0 {
             request.offset = coverage.before_raw.saturating_sub(PAGE_SIZE);
@@ -9363,6 +9546,12 @@ fn present_file(ui: &AppWindow, file: &AudioFile) {
     }
     ui.set_selected_album(album.into());
     ui.set_selected_album_id(identity.into());
+    ui.set_file_folder_id(
+        file.folder_id
+            .map(|id| id.to_string())
+            .unwrap_or_default()
+            .into(),
+    );
     ui.set_selected_artwork_directory(directory.into());
     ui.set_selected_format(
         format!(

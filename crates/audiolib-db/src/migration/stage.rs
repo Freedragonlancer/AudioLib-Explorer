@@ -607,6 +607,8 @@ pub(super) fn build(
             if count == 0 {
                 search_storage::install_triggers(&tx)?;
                 schema::mark_current(&tx)?;
+                crate::catalog::ensure_index(&tx)?;
+                crate::design_theme::install_in_transaction(&tx)?;
                 tx.execute_batch("DROP TABLE audiolib_migration_copy;")
                     .map_err(db_error)?;
                 tx.commit().map_err(db_error)?;
@@ -695,6 +697,26 @@ pub(super) fn verify_connection(
                 expected_shape
                     .entry(table.table.clone())
                     .or_insert_with(|| table.columns.clone());
+            }
+        }
+    }
+    // Account for additive tables only during initial candidate construction.
+    // The sealed digest below includes every row, and subsequent verification
+    // (including rollback) still rejects any later annotation or schema change.
+    if job.target_schema_sha256.is_none()
+        && !expected_shape.contains_key("design_themes")
+        && !expected_shape.contains_key("design_theme_members")
+        && actual.tables.iter().any(|t| t.table == "design_themes")
+    {
+        if !crate::design_theme::pristine_backfill(conn)? {
+            return Err(invalid("Favorite label backfill differs from source stars"));
+        }
+        for table in &actual.tables {
+            if matches!(
+                table.table.as_str(),
+                "design_themes" | "design_theme_members"
+            ) {
+                expected_shape.insert(table.table.clone(), table.columns.clone());
             }
         }
     }

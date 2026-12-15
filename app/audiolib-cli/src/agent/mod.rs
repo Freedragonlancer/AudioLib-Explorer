@@ -3,6 +3,7 @@
 mod api;
 mod assets;
 mod dsp;
+mod rate;
 mod reapeaks;
 mod search;
 mod skill;
@@ -214,13 +215,43 @@ fn execute(
     let offset = input["offset"].as_u64().unwrap_or_default() as usize;
     match op {
         "search" | "ai-search" => search::search(&lib, input, op == "ai-search", cancel),
+        "index" => search::catalog(&lib, input, cancel),
+        "rate" => rate::run(&lib, input, cancel),
         "stats" => Ok(json!(lib.db.stats()?)),
-        "folders" => Ok(
-            json!({"folders":lib.db.folders(input["parent"].as_i64())?.into_iter().skip(offset).take(limit).collect::<Vec<_>>()}),
-        ),
-        "albums" => Ok(
-            json!({"albums":lib.db.album_facets(&SearchRequest::default())?.into_iter().skip(offset).take(limit).collect::<Vec<_>>()}),
-        ),
+        "folders" => {
+            let ratings = lib.db.ratings()?;
+            let rows = lib
+                .db
+                .folders(input["parent"].as_i64())?
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(|folder| {
+                    let mut row = json!(folder);
+                    row["folder_rating"] =
+                        json!(ratings.score(audiolib_core::ratings::Kind::Folder, folder.id));
+                    row
+                })
+                .collect::<Vec<_>>();
+            Ok(json!({"folders":rows}))
+        }
+        "albums" => {
+            let ratings = lib.db.ratings()?;
+            let rows = lib
+                .db
+                .album_facets(&SearchRequest::default())?
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(|album| {
+                    let mut row = json!(album);
+                    row["album_rating"] =
+                        json!(ratings.score(audiolib_core::ratings::Kind::Album, album.album.id));
+                    row
+                })
+                .collect::<Vec<_>>();
+            Ok(json!({"albums":rows}))
+        }
         "history" => lib.history(input["kind"] == "scans", limit, offset),
         "build-peaks" => reapeaks::build(&lib, input, cancel),
         "waveform" => waveform::run(&lib, input, cancel),

@@ -4,6 +4,64 @@ use super::*;
 use serde_json::{Value, json};
 
 #[test]
+fn rating_editor_persists_folder_album_and_clear() {
+    isolated("agent_control::child_rating");
+}
+
+#[test]
+#[ignore = "isolated desktop and library"]
+fn child_rating() {
+    use audiolib_core::ratings::Kind;
+    let f = fixture();
+    wait_for(&f.ui, |ui| ui.get_ratings_epoch() != 0);
+    let folder = f.provider.folders(None).unwrap().remove(0);
+    let album = f
+        .provider
+        .album_facets(&SearchRequest::default())
+        .unwrap()
+        .remove(0)
+        .album;
+    for (is_album, id, identity, score) in [
+        (false, folder.id, folder.path.as_str(), "0.0"),
+        (true, album.id, album.name.as_str(), "8.7"),
+        (true, album.id, album.name.as_str(), ""),
+    ] {
+        let epoch = f.ui.get_ratings_epoch();
+        let key = slint::SharedString::from(id.to_string());
+        f.ui.invoke_edit_rating(is_album, key.clone(), identity.into(), identity.into());
+        if score.is_empty() {
+            assert_eq!(f.ui.get_rating_input(), "8.7");
+        } else {
+            f.ui.set_rating_input("10.1".into());
+            f.ui.invoke_save_rating(false);
+            assert_eq!(f.ui.get_ratings_epoch(), epoch);
+            assert!(!f.ui.get_library_busy());
+            f.ui.set_rating_input(score.into());
+        }
+        f.ui.invoke_save_rating(score.is_empty());
+        wait_for(&f.ui, move |ui| {
+            !ui.get_library_busy() && ui.get_ratings_epoch() != epoch
+        });
+        assert_eq!(
+            f.ui.invoke_rating_text(is_album, key, f.ui.get_ratings_epoch()),
+            score
+        );
+    }
+    let ratings = f.provider.ratings().unwrap();
+    assert_eq!(ratings.score(Kind::Folder, folder.id), Some(0.0));
+    assert_eq!(ratings.score(Kind::Album, album.id), None);
+    // An incoming library can have the same folder ID. During the handoff the
+    // old value must disappear immediately, even before the next read completes.
+    let id = slint::SharedString::from(folder.id.to_string());
+    let epoch = f.ui.get_ratings_epoch();
+    assert_eq!(f.ui.invoke_rating_text(false, id.clone(), epoch), "0.0");
+    f.controller.reset_library_view(&f.ui, true, false);
+    assert_eq!(f.ui.get_ratings_epoch(), 0);
+    assert!(f.ui.invoke_rating_text(false, id, epoch).is_empty());
+    finish(&f);
+}
+
+#[test]
 fn desktop_agent_source_bound_actions() {
     isolated("agent_control::child_actions");
 }
@@ -56,6 +114,70 @@ fn child_actions() {
         .results
         .remove(0);
     let reference = audiolib_ipc::asset_ref(key, &file);
+    let folder = f.provider.get_folder(file.folder_id.unwrap()).unwrap();
+    // A desktop edit, an IPC overwrite and a desktop clear share the same value.
+    let edit_folder = || {
+        f.ui.invoke_edit_rating(
+            false,
+            folder.id.to_string().into(),
+            folder.path.as_str().into(),
+            folder.name.as_str().into(),
+        );
+    };
+    wait_for(&f.ui, |ui| ui.get_ratings_epoch() != 0);
+    edit_folder();
+    f.ui.set_rating_input("6.4".into());
+    f.ui.invoke_save_rating(false);
+    let id = folder.id.to_string();
+    wait_for(&f.ui, move |ui| {
+        !ui.get_library_busy()
+            && ui.invoke_rating_text(false, id.as_str().into(), ui.get_ratings_epoch()) == "6.4"
+    });
+    let change = json!({"kind":"folder","id":folder.id,"identity":folder.path,"rating":{"set":85}});
+    let mut invalid = change.clone();
+    invalid["author"] = json!("ai");
+    let denied = request(
+        &f,
+        json!({"command":"agent","action":"rate","source_key":key,"request":invalid}),
+    );
+    assert_eq!(denied["success"], false, "{denied}");
+    let waveforms = f.controller.list_waveforms.generation();
+    let accepted = request(
+        &f,
+        json!({"command":"agent","action":"rate","source_key":key,"request":change}),
+    );
+    assert_eq!(accepted["success"], true, "{accepted}");
+    let c = f.controller.clone();
+    let folder_id = folder.id.to_string();
+    wait_for(&f.ui, move |ui| {
+        !c.library_busy.load(Ordering::Acquire)
+            && !ui.get_searching()
+            && ui.invoke_rating_text(false, folder_id.as_str().into(), ui.get_ratings_epoch())
+                == "8.5"
+    });
+    let state = request(
+        &f,
+        json!({"command":"agent","action":"job","job_id":accepted["data"]["job_id"]}),
+    );
+    assert_eq!(state["data"]["result"]["changed"], true, "{state}");
+    assert_eq!(f.controller.list_waveforms.generation(), waveforms);
+    edit_folder();
+    assert_eq!(f.ui.get_rating_input(), "8.5");
+    f.ui.invoke_save_rating(true);
+    let id = folder.id.to_string();
+    wait_for(&f.ui, move |ui| {
+        !ui.get_library_busy()
+            && ui
+                .invoke_rating_text(false, id.as_str().into(), ui.get_ratings_epoch())
+                .is_empty()
+    });
+    assert_eq!(
+        f.provider
+            .ratings()
+            .unwrap()
+            .score(audiolib_core::ratings::Kind::Folder, folder.id),
+        None
+    );
     let selected = request(
         &f,
         json!({"command":"agent","action":"select","asset_ref":reference,"source_key":key}),
@@ -120,6 +242,11 @@ fn child_actions() {
             .iter()
             .any(|row| row.id == theme && row.count == "1")
     });
+    f.ui.invoke_favorite_labels_requested(id.to_string().into());
+    wait_for(&f.ui, move |ui| ui.get_hovered_label_id() == id.to_string());
+    let labels = f.ui.get_hovered_label_text();
+    assert!(labels.contains("Default") && labels.contains("Wind study"));
+    assert_eq!(f.ui.get_theme_stage(), 0);
     f.ui.invoke_theme_open(theme.into(), "Wind study".into());
     wait_for(&f.ui, move |ui| {
         ui.get_design_theme_id() == theme && !ui.get_searching() && ui.get_rows().row_count() == 1

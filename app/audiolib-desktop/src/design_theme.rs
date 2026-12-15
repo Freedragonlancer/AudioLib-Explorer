@@ -6,6 +6,7 @@ use audiolib_core::design_theme::*;
 #[derive(Default)]
 pub(super) struct Runtime {
     load: AtomicU64,
+    hover: AtomicU64,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     pending: Mutex<Option<Pending>>,
 }
@@ -89,6 +90,36 @@ fn command(exe: &Path, source: &str, id: &str, root: Option<&str>) -> String {
 
 impl Controller {
     pub(super) fn bind_design_themes(self: &Arc<Self>, ui: &AppWindow) {
+        let c = self.clone();
+        ui.on_favorite_labels_requested(move |id| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            let Ok(audio) = id.parse::<i64>() else { return };
+            // Hover reads must never replace the open picker's memberships or loading state.
+            let generation = c.themes.hover.fetch_add(1, Ordering::AcqRel) + 1;
+            ui.set_hovered_label_id("".into());
+            let provider = c.provider();
+            let c = c.clone();
+            std::thread::spawn(move || {
+                let labels = provider.favorite_labels(audio);
+                post(c.ui.clone(), move |ui| {
+                    if c.themes.hover.load(Ordering::Acquire) != generation
+                        || !Arc::ptr_eq(&provider, &c.provider())
+                    {
+                        return;
+                    }
+                    let text = match labels {
+                        Ok(labels) if !labels.is_empty() => labels
+                            .into_iter()
+                            .map(|(id, name)| c.label_name(&id, name))
+                            .collect::<Vec<_>>()
+                            .join(if ui.get_chinese() { "、" } else { ", " }),
+                        _ => c.localized("暂时无法读取", "Unavailable").to_string(),
+                    };
+                    ui.set_hovered_label_text(text.into());
+                    ui.set_hovered_label_id(id);
+                });
+            });
+        });
         let c = self.clone();
         ui.on_theme_load(move |id| {
             if let Some(ui) = c.ui.upgrade() {
@@ -213,7 +244,18 @@ impl Controller {
         self.themes.pending.lock().unwrap().take();
     }
 
+    fn label_name(&self, id: &str, name: String) -> String {
+        if id != DEFAULT_THEME && name.eq_ignore_ascii_case(DEFAULT_THEME_NAME) {
+            self.localized("Default（自定义）", "Default (custom)")
+                .to_string()
+        } else {
+            name
+        }
+    }
+
     pub(super) fn refresh_design_themes(self: &Arc<Self>, ui: &AppWindow, audio: Option<i64>) {
+        self.themes.hover.fetch_add(1, Ordering::AcqRel);
+        ui.set_hovered_label_id("".into());
         let generation = self.themes.load.fetch_add(1, Ordering::AcqRel) + 1;
         let provider = self.provider();
         // The picker only needs label memberships. Counting every starred file
@@ -259,14 +301,8 @@ impl Controller {
                             .map(|row| {
                                 let system = row.id == DEFAULT_THEME;
                                 crate::DesignThemeRow {
+                                    name: c.label_name(&row.id, row.name).into(),
                                     id: row.id.into(),
-                                    name: if !system
-                                        && row.name.eq_ignore_ascii_case(DEFAULT_THEME_NAME)
-                                    {
-                                        c.localized("Default（自定义）", "Default (custom)")
-                                    } else {
-                                        row.name.into()
-                                    },
                                     system,
                                     count: row.count.to_string().into(),
                                     member: row.contains,

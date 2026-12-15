@@ -220,6 +220,32 @@ fn owned_validation_is_cancellable_and_does_not_create_missing_files() {
 }
 
 #[test]
+fn rating_server_writer_and_owned_snapshot_preserve_directory_identity() {
+    use audiolib_core::ratings::{Change, Kind, Rating};
+    let (dir, path) = fixture();
+    let server = SqliteProvider::open_server_existing(
+        &dir.path().join("server.db"),
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    let change = Change {
+        kind: Kind::Folder,
+        id: 2,
+        identity: "root/ＳＦＸ".into(),
+        rating: Rating::Set(91),
+    };
+    assert!(server.rate(&change).unwrap());
+    let reader = SqliteProvider::open_read_only(&path).unwrap();
+    assert!(reader.rate(&change).is_err());
+    assert!(reader.ratings().unwrap().folders.is_empty());
+    SqliteProvider::apply_snapshot_rating(&path, &change, true).unwrap();
+    assert_eq!(reader.ratings().unwrap(), server.ratings().unwrap());
+    assert_eq!(reader.ratings().unwrap().score(Kind::Folder, 2), Some(9.1));
+    validate(&path).unwrap();
+}
+
+#[test]
 fn design_theme_path_scope_replays_identically_on_native_snapshot() {
     use audiolib_core::design_theme::{ThemeChange, ThemeTarget};
     use std::sync::Arc;
