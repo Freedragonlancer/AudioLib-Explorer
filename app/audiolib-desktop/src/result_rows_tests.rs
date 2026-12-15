@@ -109,6 +109,30 @@ fn row_updates_preserve_unrelated_tags_and_loaded_waveforms() {
     let mut files = (1..=200).map(make).collect::<Vec<_>>();
     controller.publish_result_records(&ui, files.clone(), false);
     let baseline = ui.get_rows();
+    let model = baseline
+        .as_any()
+        .downcast_ref::<result_rows::ResultModel>()
+        .unwrap();
+    let before = model.rendered_count();
+    assert!(before < 200);
+    ui.invoke_check_page_requested(true);
+    let cell = ListWaveformCell::Ready(
+        audiolib_core::ListWaveform::new(64, [-8192, 8192].repeat(128)).unwrap(),
+    );
+    model.set_waveform(199, 200, cell.clone());
+    assert_eq!(model.rendered_count(), before);
+    let last = baseline.row_data(199).unwrap();
+    assert!(last.checked && last.wave_state == 1);
+    model.set_waveform(199, 200, cell);
+    assert_eq!(baseline.row_data(199).unwrap().wave, last.wave);
+    model.update_scale(2.0);
+    assert_eq!(
+        baseline.row_data(199).unwrap().wave.size().width,
+        2 * last.wave.size().width
+    );
+    assert_eq!(ui.get_rows(), baseline);
+    model.update_scale(1.0);
+    ui.invoke_check_page_requested(false);
     let labels: Vec<_> = baseline.iter().map(|row| row.tag_preview).collect();
     controller.publish_result_records(&ui, files.clone(), false);
     assert!(
@@ -159,5 +183,149 @@ fn row_updates_preserve_unrelated_tags_and_loaded_waveforms() {
     );
     update_result_row(&baseline, 0, 201, |row| row.favorite = false);
     assert!(baseline.row_data(0).unwrap().favorite);
+    let mut revised = controller.records.lock().unwrap().clone();
+    revised[1].attributes = serde_json::json!({"wav_metadata":{"fields":{
+        "keywords":"Room, Chain; Foley", "category":"Metal, heavy"}}});
+    revised[1].tags = " room , Interior ".into();
+    revised[1].filename = "Updated.wav".into();
+    let expected = audiolib_core::display_tags(&revised[1].tags, &revised[1].attributes);
+    controller.publish_result_records(&ui, revised, false);
+    let row = baseline.row_data(1).unwrap();
+    assert_eq!(row.name, "Updated.wav");
+    assert_eq!(row.tags.as_str(), expected);
+    assert_eq!(row.tag_preview.row_data(2).unwrap(), "Chain");
+    assert_eq!(row.tag_extra, 2);
     controller.shutdown();
+}
+
+/// Measure publication through Slint's software frame, without OS presentation,
+/// provider I/O or audio. Run alone with --release --ignored --nocapture.
+#[test]
+#[ignore = "interactive refresh profile, not a timing assertion"]
+fn gui_refresh_profile() {
+    use slint::platform::software_renderer::{
+        MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
+    };
+    struct Platform(Rc<MinimalSoftwareWindow>);
+    impl slint::platform::Platform for Platform {
+        fn create_window_adapter(
+            &self,
+        ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    slint::platform::set_platform(Box::new(Platform(window.clone()))).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let config = AppConfig::load_in(root.path().to_path_buf()).unwrap();
+    let provider = Arc::new(SqliteProvider::open(&config.paths.database).unwrap());
+    let playback = PlaybackConfig::default();
+    let engine = audiolib_audio::AudioEngine::new(playback.clone()).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let controller = Controller::new(&ui, provider, engine.handle(), config, playback);
+    ui.on_result_window_changed(|_, _| {});
+    ui.window().set_size(slint::PhysicalSize::new(1600, 900));
+    ui.show().unwrap();
+    let files = (1..=2000)
+        .map(|id| {
+            AudioFile::from(audiolib_core::AudioFileData {
+                id,
+                filename: format!("Metal chain on concrete {id:04}.wav"),
+                file_path: format!("C:/Fixtures/Metal/Metal chain on concrete {id:04}.wav"),
+                tags: "Metal, Field recording".into(),
+                attributes: serde_json::json!({"wav_metadata":{"fields":{
+                    "keywords":"metal, Chain, Foley", "category":"Metal, heavy"}}}),
+                sample_rate: 48000,
+                channels: 2,
+                bit_depth: 24,
+                duration: id as f64 * 0.123,
+                ..Default::default()
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut buffer = vec![PremultipliedRgbaColor::default(); 1600 * 900];
+    let mut measure = |name: &str, action: &mut dyn FnMut(usize)| {
+        let mut publish = Vec::new();
+        let mut total = Vec::new();
+        let mut damage = Vec::new();
+        for i in 0..55 {
+            let start = Instant::now();
+            action(i);
+            let cpu = start.elapsed();
+            slint::platform::update_timers_and_animations();
+            let mut pixels = 0usize;
+            window.draw_if_needed(|renderer| {
+                pixels = renderer
+                    .render(&mut buffer, 1600)
+                    .iter()
+                    .map(|(_, size)| (size.width * size.height) as usize)
+                    .sum();
+            });
+            if i >= 5 {
+                publish.push(cpu.as_micros());
+                total.push(start.elapsed().as_micros());
+                damage.push(pixels);
+            }
+        }
+        publish.sort_unstable();
+        total.sort_unstable();
+        damage.sort_unstable();
+        println!(
+            "{name} publish_us={} frame_us={} p95_us={} pixels={}",
+            publish[24], total[24], total[47], damage[24]
+        );
+    };
+    for count in [200, 1000] {
+        measure(&format!("page_{count}"), &mut |i| {
+            let start = (i % 2) * count;
+            controller.publish_result_records(&ui, files[start..start + count].to_vec(), false);
+        });
+        measure(&format!("refresh_{count}"), &mut |_| {
+            controller.publish_result_records(&ui, files[..count].to_vec(), false);
+        });
+    }
+    measure("detail", &mut |i| {
+        let index = i % 8;
+        ui.set_selected_row(index as i32);
+        present_file(&ui, &files[index]);
+    });
+    measure("scroll", &mut |i| {
+        ui.invoke_restore_result_window_viewport(-(i as f32) * ui.get_task_result_row_height());
+    });
+    assert!(ui.get_task_result_scroll_y() < -500.0);
+    controller.shutdown();
+    ui.hide().unwrap();
+    let data = audiolib_audio::WaveformData {
+        sample_rate: 48000,
+        channels: 2,
+        frames: 204800,
+        samples_per_pixel: 100,
+        peaks: vec![
+            (0..2048)
+                .map(|x| {
+                    let level = 0.6 + 0.38 * (x as f32 * 0.08).sin();
+                    audiolib_audio::WaveformPeak {
+                        min: -level,
+                        max: level,
+                        rms: level * 0.5,
+                        dominant_hz: 619.0,
+                        tonality: 0.55,
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            2
+        ],
+    };
+    for studio in [true, false] {
+        measure(if studio { "wave_mask" } else { "wave" }, &mut |_| {
+            std::hint::black_box(render_waveform_layers(
+                &data,
+                2048,
+                256,
+                WaveView::default(),
+                studio,
+            ));
+        });
+    }
 }

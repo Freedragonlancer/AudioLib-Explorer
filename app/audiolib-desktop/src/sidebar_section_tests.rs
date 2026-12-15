@@ -428,7 +428,12 @@ fn switching_pages_retains_folder_and_library_selection() {
 
 #[test]
 fn folder_count_progress_is_only_shown_on_the_folders_page_while_pending() {
-    i_slint_backend_testing::init_no_event_loop();
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
     for theme in [
         audiolib_core::config::DEFAULT_THEME,
         audiolib_core::config::STUDIO_THEME,
@@ -440,6 +445,9 @@ fn folder_count_progress_is_only_shown_on_the_folders_page_while_pending() {
 
         let progress = || ElementHandle::find_by_accessible_label(&ui, "Updating…").next();
         assert!(progress().is_none());
+        let initial = sidebar_list(&ui, false).unwrap();
+        let top = initial.absolute_position().y;
+        let height = initial.size().height;
 
         ui.set_folder_counts_pending(true);
         settle();
@@ -447,6 +455,9 @@ fn folder_count_progress_is_only_shown_on_the_folders_page_while_pending() {
         let folders = sidebar_list(&ui, false).expect("folder list");
         let origin = indicator.absolute_position();
         let folder_origin = folders.absolute_position();
+        near(folder_origin.y, top);
+        near(folders.size().height, height);
+        save_sidebar_snapshot(&ui, &format!("updating-{theme}.png"));
         assert!(origin.x >= folder_origin.x - 0.6);
         assert!(origin.x + indicator.size().width <= folder_origin.x + folders.size().width + 0.6);
         assert!(origin.y + indicator.size().height <= folder_origin.y + 0.6);
@@ -463,6 +474,9 @@ fn folder_count_progress_is_only_shown_on_the_folders_page_while_pending() {
         ui.set_folder_counts_pending(false);
         settle();
         assert!(progress().is_none());
+        let settled = sidebar_list(&ui, false).unwrap();
+        near(settled.absolute_position().y, top);
+        near(settled.size().height, height);
         ui.hide().unwrap();
     }
 }

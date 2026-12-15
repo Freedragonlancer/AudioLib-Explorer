@@ -19,7 +19,9 @@ fn make_fixture() -> (
     Arc<Controller>,
 ) {
     let root = tempfile::tempdir().unwrap();
-    let config = AppConfig::load_in(root.path().join("preferences")).unwrap();
+    let mut config = AppConfig::load_in(root.path().join("preferences")).unwrap();
+    // These controls and the initial state of the language-switch test are English.
+    config.language = "en".into();
     let provider = Arc::new(SqliteProvider::open(&config.paths.database).unwrap());
     let playback = PlaybackConfig::default();
     let engine = audiolib_audio::AudioEngine::new(playback.clone()).unwrap();

@@ -518,7 +518,8 @@ fn empty_table_keeps_horizontal_extent_and_right_columns_operable_across_model_c
     // overlay still accepts its clear action over the independent viewport.
     rows.set_vec(Vec::new());
     ui.set_table_name_width(120.5);
-    ui.set_table_tags_width(160.25);
+    // Leave room for the Waveform and album columns in the 1440px fixture.
+    ui.set_table_tags_width(80.25);
     settle();
     scroll_table(&ui, "empty-result-list", -10_000.0);
     near(

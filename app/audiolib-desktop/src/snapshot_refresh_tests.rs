@@ -219,7 +219,7 @@ fn child_search_retention() {
         let mut tree = controller.tree.lock().unwrap();
         tree.selected = Some(folder.id);
         tree.expanded.insert(folder.id);
-        tree.known = Arc::new(HashMap::from([(folder.id, folder.clone())]));
+        tree.known = Arc::new(HashMap::from([(folder.id, Arc::new(folder.clone()))]));
     }
     {
         let mut request = controller.request.lock().unwrap();
