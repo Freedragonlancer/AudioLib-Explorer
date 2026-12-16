@@ -48,6 +48,7 @@ pub(crate) fn restore_panes(ui: &AppWindow, layout: &WindowLayoutPreferences) {
     if let Some(visible) = layout.folder_show_rating {
         ui.set_folder_show_rating(visible);
     }
+    ui.set_folder_auto_expand(layout.folder_auto_expand.unwrap_or(true));
     if let Some(expanded) = layout.libraries_section_expanded {
         ui.set_libraries_section_expanded(expanded);
     }
@@ -139,6 +140,7 @@ pub(crate) fn capture(
     layout.inspector_visible = Some(ui.get_inspector_visible());
     layout.folders_section_expanded = Some(ui.get_folders_section_expanded());
     layout.folder_show_rating = Some(ui.get_folder_show_rating());
+    layout.folder_auto_expand = Some(ui.get_folder_auto_expand());
     layout.libraries_section_expanded = Some(ui.get_libraries_section_expanded());
     layout.album_show_cover = Some(ui.get_album_show_cover());
     layout.album_large_cover = Some(ui.get_album_large_cover());
@@ -177,6 +179,7 @@ mod tests {
                 filters_visible: Some(true),
                 folders_section_expanded: Some(false),
                 folder_show_rating: Some(false),
+                folder_auto_expand: Some(false),
                 libraries_section_expanded: Some(true),
                 album_show_cover: Some(true),
                 album_large_cover: Some(true),
@@ -204,6 +207,7 @@ mod tests {
             assert_eq!(captured.album_show_name, Some(false));
             assert_eq!(captured.album_show_count, Some(false));
             assert_eq!(captured.folder_show_rating, Some(false));
+            assert_eq!(captured.folder_auto_expand, Some(false));
             assert_eq!(captured.folders_section_ratio, Some(0.7));
         }
     }

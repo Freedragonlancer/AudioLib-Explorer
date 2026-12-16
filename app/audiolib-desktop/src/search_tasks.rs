@@ -179,6 +179,21 @@ fn folder_ref(folder: &Folder) -> SearchFolderRef {
     }
 }
 
+/// Keep cold-restored paths until their facets arrive. Resolve known IDs in
+/// one pass so saving a deeply expanded workspace stays linear.
+fn expanded_folder_refs(tree: &TreeState, previous: &[SearchFolderRef]) -> Vec<SearchFolderRef> {
+    previous
+        .iter()
+        .filter(|item| tree.expanded.contains(&item.id) && !tree.known.contains_key(&item.id))
+        .cloned()
+        .chain(
+            tree.expanded
+                .iter()
+                .filter_map(|id| tree.known.get(id).map(|folder| folder_ref(folder))),
+        )
+        .collect()
+}
+
 fn fresh_task(
     order_by: SortOrder,
     descending: bool,
@@ -970,21 +985,12 @@ impl Controller {
             result_paging_policy: Some(paging_policy_key(&self.audio_table.lock().unwrap())),
             offset: request.offset,
             raw_inputs: raw,
-            expanded_folders: {
-                // A cold restore keeps validated expansion IDs before its facets
-                // hydrate `known`. Retain those owned path references until then.
-                let mut refs = previous
+            expanded_folders: expanded_folder_refs(
+                &tree,
+                previous
                     .as_ref()
-                    .map_or_else(Vec::new, |task| task.view.expanded_folders.clone());
-                refs.retain(|reference| tree.expanded.contains(&reference.id));
-                for id in &tree.expanded {
-                    if let Some(folder) = tree.known.get(id) {
-                        refs.retain(|reference| reference.id != *id);
-                        refs.push(folder_ref(folder));
-                    }
-                }
-                refs
-            },
+                    .map_or(&[], |task| task.view.expanded_folders.as_slice()),
+            ),
             folder_scroll_y: ui.get_task_folder_scroll_y(),
             list_scroll_y: scroll_y,
             list_scroll_x: ui.get_task_result_scroll_x(),
@@ -2154,6 +2160,7 @@ impl Controller {
             let tree = self.tree.lock().unwrap();
             (tree.visible.clone(), tree.expanded.clone())
         };
+        ui.set_folder_locatable(false);
         ui.set_folders(ModelRc::new(FolderTreeModel {
             visible,
             expanded,

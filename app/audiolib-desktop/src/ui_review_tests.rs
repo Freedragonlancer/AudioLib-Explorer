@@ -546,10 +546,12 @@ fn folder_tree_supports_keyboard_selection_and_expansion() {
     let selections = Rc::new(RefCell::new(Vec::new()));
     let observed = selections.clone();
     let weak = ui.as_weak();
-    ui.on_folder_requested(move |index| {
+    let select = move |index| {
         weak.upgrade().unwrap().set_selected_folder(index);
         observed.borrow_mut().push(index);
-    });
+    };
+    ui.on_folder_clicked(select.clone());
+    ui.on_folder_requested(select);
     let toggles = Rc::new(RefCell::new(Vec::new()));
     let observed = toggles.clone();
     ui.on_folder_toggle_requested(move |index| observed.borrow_mut().push(index));

@@ -167,6 +167,48 @@ impl ResultModel {
         }
     }
 
+    pub(super) fn mark_played(&self, index: usize, id: i64, path: &str) {
+        let mut entries = self.entries.borrow_mut();
+        let Some(entry) = entries.get_mut(index) else {
+            return;
+        };
+        if entry.file.id != id
+            || entry
+                .rendered
+                .as_ref()
+                .map_or(entry.file.file_path.as_str(), |row| row.file_path.as_str())
+                != path
+        {
+            return;
+        }
+        entry.played = true;
+        if let Some(row) = &mut entry.rendered
+            && !row.played
+        {
+            row.played = true;
+            drop(entries);
+            self.notify.row_changed(index);
+        }
+    }
+
+    /// Retain the delegates and waveform masks. An unvisited row only needs
+    /// its flag cleared, without formatting Metadata or decoding a thumbnail.
+    pub(super) fn clear_played(&self) {
+        let mut changed = Vec::new();
+        for (index, entry) in self.entries.borrow_mut().iter_mut().enumerate() {
+            entry.played = false;
+            if let Some(row) = &mut entry.rendered
+                && row.played
+            {
+                row.played = false;
+                changed.push(index);
+            }
+        }
+        for index in changed {
+            self.notify.row_changed(index);
+        }
+    }
+
     fn set_checked(&self, index: usize, id: i64, checked: bool) {
         let mut entries = self.entries.borrow_mut();
         let Some(entry) = entries.get_mut(index).filter(|entry| entry.file.id == id) else {
@@ -215,7 +257,7 @@ impl Controller {
         self.result_row_indices.lock().unwrap().get(&id).copied()
     }
 
-    fn result_entries(&self, records: &[AudioFile]) -> Vec<ResultEntry> {
+    fn result_entries(&self, ui: &AppWindow, records: &[AudioFile]) -> Vec<ResultEntry> {
         let checked = self.multi_selection.lock().unwrap();
         let mut rows: Vec<_> = records
             .iter()
@@ -229,15 +271,18 @@ impl Controller {
             })
             .collect();
         drop(checked);
-        if let Some(scope) = self.cached_history_scope() {
-            let played = self.played_this_session.lock().unwrap();
-            if !played.is_empty() {
-                for row in &mut rows {
-                    let file = &row.file;
-                    row.played = played.contains(&(scope.clone(), file.id, file.file_path.clone()));
-                }
+        let mut has_plays = false;
+        if let Some(scope) = self.cached_history_scope()
+            && let Some(round) = self.played_this_session.lock().unwrap().get(&scope)
+            && !round.files.is_empty()
+        {
+            has_plays = true;
+            for row in &mut rows {
+                let file = &row.file;
+                row.played = round.files.contains(&(file.id, file.file_path.clone()));
             }
         }
+        ui.set_has_session_plays(has_plays);
         self.list_waveforms
             .cached_page(rows.iter_mut().map(|row| (row.file.id, &mut row.wave)));
         rows
@@ -249,7 +294,7 @@ impl Controller {
         ui: &AppWindow,
         records: &[AudioFile],
     ) -> Vec<AudioRow> {
-        self.result_entries(records)
+        self.result_entries(ui, records)
             .iter_mut()
             .map(|entry| entry.render(ui.window().scale_factor()).clone())
             .collect()
@@ -272,7 +317,7 @@ impl Controller {
         } else {
             0
         };
-        let entries = self.result_entries(&records[start..]);
+        let entries = self.result_entries(ui, &records[start..]);
         self.replace_result_records(records);
         publish_entries(ui, retained, start, entries);
         let selected = ui

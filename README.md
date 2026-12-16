@@ -8,6 +8,8 @@
 
 **AI Agent** 可通过 CLI 查询音效库、分析波形、获取 WAV 原件或按帧截取的片段。配合 [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) 等端到端音频模型，可搭建覆盖选材、剪辑、分层混音和质检的[工程化声音制作管线](#ai-agent-与声音制作管线)。
 
+**[v1.6.1 更新](doc/Rust_Release_1.6.1.md)** 减少列表重绘，优化 Waveform 绘制和 Studio 缩放布局。Agent 技能补充组合检索与 DSP 示例，预混脚本支持自定义分组。
+
 **[v1.6.0 更新](doc/Rust_Release_1.6.0.md)** 支持按目录和音效库交叉检索、设置[共享评分](doc/Rust_Agent_API.md#评分)，并可一键定位正在播放的音效。共享库请先升级服务器并重新同步。
 
 **[v1.5.0 更新](doc/Rust_Release_1.5.0.md)** 用[收藏标签](doc/Rust_Library_Management.md#收藏标签)分组整理音效，一次收藏跨页搜索结果。使用共享库时，请先升级服务器并重新同步。修复拖出文件后滚轮无法滚动的问题。
