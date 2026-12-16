@@ -3354,7 +3354,7 @@ export component AppWindow inherits Window {
     changed selected-id => { root.notes-visible = false; root.source-metadata-visible = false; }
     // A native menu remains outside the in-window overlays. Guard its items and
     // shortcuts too, so modal dialogs cannot launch overlapping operations.
-    property <bool> menu-ready: root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
+    property <bool> menu-ready: !root.timbre-visible && root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
     // An AI batch may wait for its own task restore, but never bypass another blocker.
     out property <bool> ai-batch-blocked: root.theme-stage>0 || root.lu-state != 0 || root.vi-state != 0 || root.migration-visible || root.startup-busy || root.closing || root.library-busy || root.library-visible || root.confirmation-visible || root.batch-visible || root.import-visible || root.settings-visible || root.peaks-visible || root.about-visible || root.help-visible || root.debug-visible || root.update-visible || root.search-task-rename-visible;
     out property <bool> background-blocked: root.timbre-visible || root.ai-batch-blocked || root.search-workspace-loading;
@@ -4091,7 +4091,7 @@ main-scroll := ScrollView {
                         edited => { root.edit-search-entry(); } accepted => { root.submit-search-entry(); }
                     }
                     Action {text-module: 1; width: 66px * Theme.ui-scale; min-height: 23px * Theme.ui-scale; label: root.chinese ? "以声搜声" : "Similar"; enabled: !root.background-blocked && !root.ai-visible; clicked => { root.timbre-action(0,0); } }
-                AiSearchAction {
+                    AiSearchAction {
                         active: root.ai-visible; chinese: root.chinese; enabled: !root.background-blocked; busy: root.ai-busy; generating: root.ai-generating; searching: root.searching;
                         toggled => { root.ai-action(root.ai-visible ? 1 : 0,0); }
                         submitted => { root.submit-search-entry(); }
@@ -5027,7 +5027,7 @@ main-scroll := ScrollView {
                             accepted => { root.submit-search-entry(); }
                         }
                         Action {text-module: 1; width: 66px * Theme.ui-scale; min-height: 23px * Theme.ui-scale; label: root.chinese ? "以声搜声" : "Similar"; enabled: !root.background-blocked && !root.ai-visible; clicked => { root.timbre-action(0,0); } }
-                AiSearchAction {
+                        AiSearchAction {
                             active: root.ai-visible; chinese: root.chinese; enabled: !root.background-blocked; busy: root.ai-busy; generating: root.ai-generating; searching: root.searching;
                             toggled => { root.ai-action(root.ai-visible ? 1 : 0,0); }
                             submitted => { root.submit-search-entry(); }
