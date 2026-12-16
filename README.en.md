@@ -8,6 +8,8 @@
 
 **AI agents** can use the CLI to search your library, analyze waveforms and retrieve original WAVs or frame-accurate clips. Pair it with an end-to-end audio model such as [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) to build a [sound design pipeline](#ai-agents-and-sound-design) from source selection through editing, layering and quality checks.
 
+**[What's new in v1.6.1](doc/Rust_Release_1.6.1.md)** The desktop redraws fewer rows and renders Waveform images in tiles. Studio scrolling now covers the enlarged player. Agent guides include search and DSP examples, and premixes support custom groups.
+
 **[What's new in v1.6.0](doc/Rust_Release_1.6.0.md)** Narrow searches by folder and album, share ratings, and jump to the playing sound across pages. For shared ratings, upgrade the server and sync again.
 
 **[What's new in v1.5.0](doc/Rust_Release_1.5.0.md)** Organize sounds with favorite labels and save matching results across pages. For shared libraries, upgrade the server and sync again. Scrolling now resumes after dragging files out of the results list.
