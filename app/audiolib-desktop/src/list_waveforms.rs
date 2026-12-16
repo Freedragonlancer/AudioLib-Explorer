@@ -843,7 +843,12 @@ impl ListWaveforms {
     /// screen below and above). Unsent work for other ids is dropped (including server
     /// retries) and their on-demand decode cancelled; a sent request is not cancelled.
     pub(crate) fn set_window(&self, ids: Vec<i64>, visible: usize) {
-        self.update(|state| {
+        let mut state = self.lock();
+        // Pixel scrolling can report the same row window many times per row.
+        if state.window == ids && state.visible.len() == visible.min(ids.len()) {
+            return;
+        }
+        {
             let wanted: HashSet<i64> = ids.iter().copied().collect();
             state.looked_up.retain(|id| wanted.contains(id));
             state.compute.retain(|id| wanted.contains(id));
@@ -853,9 +858,22 @@ impl ListWaveforms {
             state.window = ids;
             state.in_window = wanted;
             state.cancel_current(true);
-        });
+        }
+        self.shared.wake.notify_all();
     }
 
+    /// Snapshot cached cells together. Only copy encoded peaks under this lock.
+    pub(crate) fn cached_page<'a>(
+        &self,
+        rows: impl Iterator<Item = (i64, &'a mut Option<ListWaveformCell>)>,
+    ) {
+        let state = self.lock();
+        for (id, slot) in rows {
+            *slot = state.cache.get(&id).cloned();
+        }
+    }
+
+    #[cfg(test)]
     /// Cached cell of `id`, if any (for rows being (re)published).
     pub(crate) fn cached(&self, id: i64) -> Option<ListWaveformCell> {
         self.lock().cache.get(&id).cloned()

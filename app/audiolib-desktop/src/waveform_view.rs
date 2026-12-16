@@ -266,6 +266,19 @@ fn edge_coverage(distance: f32) -> f32 {
     ((0.75 - distance) / 0.35).clamp(0.0, 1.0)
 }
 
+/// Precompute solid pixels once per column. Only fractional RMS boundaries
+/// and anti-aliased outline pixels need the full blend.
+struct Stroke {
+    first: u32,
+    last: u32,
+    high: f32,
+    low: f32,
+    rms: f32,
+    edge: slint::Rgba8Pixel,
+    core: slint::Rgba8Pixel,
+    delta: [f32; 3],
+}
+
 /// Rasterize the spectral/normal image and optional Studio coverage in one pass.
 pub(crate) fn render_waveform_layers(
     data: &WaveformData,
@@ -294,6 +307,15 @@ pub(crate) fn render_waveform_layers(
     let channels = data.peaks.len().max(1);
     let lane = height as f32 / channels as f32;
     let gain = 10.0_f32.powf(view.gain_db.clamp(-12.0, 36.0) / 20.0);
+    let line = if view.spectral {
+        [98, 111, 116, 255]
+    } else {
+        [55, 66, 72, 255]
+    };
+    // Limit the working set and write short scanlines instead of striding
+    // vertically through two large images at the display's physical resolution.
+    const TILE: usize = 64;
+    let mut strokes = Vec::with_capacity(TILE);
     for (channel, peaks) in data.peaks.iter().enumerate() {
         let center = lane * (channel as f32 + 0.5);
         let amplitude = (lane * 0.44).max(1.0);
@@ -332,50 +354,92 @@ pub(crate) fn render_waveform_layers(
                 }
             })
             .collect();
-        for (x, &column) in columns.iter().enumerate() {
-            let mid = (center as u32).min(bottom) as usize * width as usize + x;
-            let line = if view.spectral {
-                [98, 111, 116, 255]
-            } else {
-                [55, 66, 72, 255]
-            };
-            rgba[mid] = slint::Rgba8Pixel::from(line);
-            if let Some(mask) = &mut mask {
-                mask[mid].a = 45;
-            }
-            let left = columns[x.saturating_sub(1)];
-            let right = columns[(x + 1).min(columns.len() - 1)];
-            let samples = data.samples_per_pixel == 1;
-            let (high, low) = column.bounds(left, right, samples);
-            if column.strength < 0.00001 && (!samples || high == low) {
-                continue;
-            }
-            // Keep the original spectral colour at the outline. Only the
-            // darker RMS interior can mix hues with neighbouring columns.
-            let interior = if view.spectral && !samples {
-                column.color_between(left, right)
-            } else {
-                column.color
-            };
-            let first = high.floor() as u32;
-            let last = low.ceil() as u32;
-            for y in first.max(top)..=last.min(bottom) {
-                let index = y as usize * width as usize + x;
-                let pos = y as f32;
-                let alpha = edge_coverage((high - pos).max(pos - low));
-                if alpha < 1.0 / 128.0 {
+        let mid = (center as u32).min(bottom);
+        let start = mid as usize * width as usize;
+        rgba[start..start + width as usize].fill(slint::Rgba8Pixel::from(line));
+        if let Some(mask) = &mut mask {
+            mask[start..start + width as usize].fill(slint::Rgba8Pixel::new(255, 255, 255, 45));
+        }
+        for (block, tile) in columns.chunks(TILE).enumerate() {
+            strokes.clear();
+            let mut first = height;
+            let mut last = 0;
+            for (i, &column) in tile.iter().enumerate() {
+                let x = block * TILE + i;
+                let left = columns[x.saturating_sub(1)];
+                let right = columns[(x + 1).min(columns.len() - 1)];
+                let samples = data.samples_per_pixel == 1;
+                let (high, low) = column.bounds(left, right, samples);
+                if column.strength < 0.00001 && (!samples || high == low) {
+                    strokes.push(None);
                     continue;
                 }
-                let core = (column.rms - (pos - center).abs()).clamp(0.0, 1.0);
-                let base = if index == mid { line } else { background };
-                let mix = |i: usize| {
-                    let edge = f32::from(column.color[i]);
-                    let ink = edge + core * (0.78 * f32::from(interior[i]) - edge);
-                    (ink * alpha + f32::from(base[i]) * (1.0 - alpha)).round() as u8
+                // Keep the original spectral colour at the outline. Only the
+                // darker RMS interior can mix hues with neighbouring columns.
+                let interior = if view.spectral && !samples {
+                    column.color_between(left, right)
+                } else {
+                    column.color
                 };
-                rgba[index] = slint::Rgba8Pixel::new(mix(0), mix(1), mix(2), 255);
-                if let Some(mask) = &mut mask {
-                    mask[index].a = mask[index].a.max((alpha * 255.0).round().max(1.0) as u8);
+                let delta = std::array::from_fn(|j| {
+                    0.78 * f32::from(interior[j]) - f32::from(column.color[j])
+                });
+                let full = |j: usize| (f32::from(column.color[j]) + delta[j]).round() as u8;
+                let stroke = Stroke {
+                    first: (high.floor() as u32).max(top),
+                    last: (low.ceil() as u32).min(bottom),
+                    high,
+                    low,
+                    rms: column.rms,
+                    edge: slint::Rgba8Pixel::new(
+                        column.color[0],
+                        column.color[1],
+                        column.color[2],
+                        255,
+                    ),
+                    core: slint::Rgba8Pixel::new(full(0), full(1), full(2), 255),
+                    delta,
+                };
+                first = first.min(stroke.first);
+                last = last.max(stroke.last);
+                strokes.push(Some(stroke));
+            }
+            for y in first..=last {
+                let offset = y as usize * width as usize + block * TILE;
+                let pos = y as f32;
+                let distance = (pos - center).abs();
+                let base = if y == mid { line } else { background };
+                for (i, stroke) in strokes.iter().enumerate() {
+                    let Some(stroke) = stroke else { continue };
+                    if y < stroke.first || y > stroke.last {
+                        continue;
+                    }
+                    let index = offset + i;
+                    let core = (stroke.rms - distance).clamp(0.0, 1.0);
+                    if pos >= stroke.high && pos <= stroke.low && (core == 0.0 || core == 1.0) {
+                        rgba[index] = if core == 0.0 {
+                            stroke.edge
+                        } else {
+                            stroke.core
+                        };
+                        if let Some(mask) = &mut mask {
+                            mask[index].a = 255;
+                        }
+                        continue;
+                    }
+                    let alpha = edge_coverage((stroke.high - pos).max(pos - stroke.low));
+                    if alpha < 1.0 / 128.0 {
+                        continue;
+                    }
+                    let mix = |j: usize| {
+                        let edge = f32::from(tile[i].color[j]);
+                        let ink = edge + core * stroke.delta[j];
+                        (ink * alpha + f32::from(base[j]) * (1.0 - alpha)).round() as u8
+                    };
+                    rgba[index] = slint::Rgba8Pixel::new(mix(0), mix(1), mix(2), 255);
+                    if let Some(mask) = &mut mask {
+                        mask[index].a = mask[index].a.max((alpha * 255.0).round().max(1.0) as u8);
+                    }
                 }
             }
         }

@@ -64,7 +64,7 @@ pub(super) fn describe(op: &str) -> Result<Value> {
     let mut out = json!({"type":"object"});
     let keyword = json!({"type":"string","minLength":1,"maxLength":500});
     let score = json!({"type":["number","null"],"minimum":0,"maximum":10,"multipleOf":0.1,
-        "description":"Shared quality rating for this exact scope. Use it to prioritize search results. Null means unrated."});
+        "description":"Optional hint for this folder or album. For selection, treat 0.0 and null as unrated by default. Ratings do not change search order."});
     match op {
         "index" | "search" | "ai-search" | "suggest" => {
             if op != "suggest" {
@@ -84,6 +84,9 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                 "album":s,"album_id":i,"include_tags":refs,"exclude_tags":refs,"tag_contains":s,"color":s,"favorites_only":b,"tagged_only":b,
                 "visibility":{"type":"string","enum":["present","all","missing"]}}),
                 );
+                f["filters"]["description"] = json!(
+                    "favorites_only selects starred files across favorite labels. include_tags and exclude_tags match file tags. For one favorite label, use theme show and intersect asset_ref values on the same source."
+                );
                 out = json!({"type":"object","required":["source_key","results","groups","returned_count"],"properties":{
                     "results":{"type":"array","items":{"type":"object","required":["asset_ref","filename","matched_queries"],
                     "properties":{"folder_rating":score,"album_rating":score}}},
@@ -98,6 +101,9 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                     .unwrap()
                     .remove("album");
                 f["query"] = keyword.clone();
+                f["query"]["description"] = json!(
+                    "Optional keyword string intersected with directory, album and file filters. Browse without it or reuse a group's search object to retrieve files."
+                );
                 f["path"] = keyword.clone();
                 f["path"]["description"] = json!(
                     "Literal fragment of the displayed directory path. Both slash styles work."
@@ -117,6 +123,9 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                     "search":{"type":"object","description":"Pass to agent search --input - on the same source. Add a query array when browsing without keywords."}}}}}});
             } else if op == "search" {
                 f["query"] = json!({"type":"array","items":keyword,"minItems":1,"maxItems":12});
+                f["query"]["description"] = json!(
+                    "Independent keyword groups chosen by the agent. No offline dictionary or suggestion step is needed."
+                );
                 f["cursor"] = s.clone();
                 let mut group = object(
                     json!({"text":keyword,"kind":{"type":"string","enum":["main","layer"]},"layer":{"type":"string"}}),
@@ -148,6 +157,9 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                 f[name] = json!({"type":"array","items":{"type":"object"}});
             }
             f["tool"] = s.clone();
+            f["tool"]["description"] = json!(
+                "For describe, use an ID from dsp list. call.stdin is the full request including action. Only insertable tools supply an effect for a chain."
+            );
             f["project_file"] = s.clone();
             f["sample_rate"] = json!({"type":"integer","minimum":8000,"maximum":384000});
             f["probe_frames"] =
@@ -234,7 +246,7 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             f["source_key"] = s.clone();
             f["score"] = json!({"type":"number","minimum":0,"maximum":10,"multipleOf":0.1});
             f["clear"] = b.clone();
-            example = json!({"folder":42,"score":8.7});
+            example = json!({"folder":42});
             out = json!({"type":"object","required":["kind","id","identity","rating","source_key"],
                 "properties":{"rating":score}});
         }
@@ -313,9 +325,14 @@ pub(super) fn describe(op: &str) -> Result<Value> {
     let mut schema = object(f);
     schema["required"] = json!(required);
     match op {
+        "theme" => {
+            schema["description"] = json!(
+                "Library-specific favorite labels. list returns themes. show takes a label ID and returns items including missing files. Continue with next_offset until null. All other actions modify the library."
+            );
+        }
         "rate" => {
             schema["description"] = json!(
-                "Read the shared rating. Supply score to update it or clear=true to remove it. Preserve the source_key and identity returned by index."
+                "Omit score and clear to read the shared rating. score replaces it and clear=true removes it. To verify the target, pass source_key from index and set identity to the exact path or album_name."
             );
             schema["oneOf"] = json!([{"required":["folder"]},{"required":["album_id"]}]);
             schema["not"] = json!({"required":["score","clear"]});

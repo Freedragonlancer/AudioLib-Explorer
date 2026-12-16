@@ -783,8 +783,11 @@ mod tests {
             !queued.load(Ordering::Acquire),
             "closing cannot admit a new cover request"
         );
-        controller.shutdown();
+        // A worker that already took the job may be waiting for this test's
+        // cache guard. Cancel it first, then let it exit before shutdown joins it.
+        controller.cancel_artwork();
         drop(cache_guard);
+        controller.shutdown();
         drop(controller);
         drop(ui);
         drop(engine);
