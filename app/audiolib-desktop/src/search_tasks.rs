@@ -2154,6 +2154,7 @@ impl Controller {
             let tree = self.tree.lock().unwrap();
             (tree.visible.clone(), tree.expanded.clone())
         };
+        ui.set_folder_locatable(false);
         ui.set_folders(ModelRc::new(FolderTreeModel {
             visible,
             expanded,

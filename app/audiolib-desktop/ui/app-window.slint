@@ -788,6 +788,7 @@ component PaneDivider inherits Rectangle {
 }
 
 component FolderDisplayButton inherits Rectangle {
+    in-out property <bool> auto-expand;
     in property <bool> chinese;
     in property <bool> enabled;
     in-out property <bool> show-rating;
@@ -802,15 +803,19 @@ component FolderDisplayButton inherits Rectangle {
     }
     fields := PopupWindow {
         x: parent.width - self.width; y: parent.height + 3px;
-        width: 166px * Theme.ui-scale; height: 46px * Theme.ui-scale;
+        width: 192px * Theme.ui-scale; height: 62px * Theme.ui-scale;
         close-policy: close-on-click-outside;
         Rectangle {
             background: Theme.panel; border-radius: 5px * Theme.ui-scale;
             border-color: Theme.strong-border; border-width: 1px;
-            VerticalLayout { padding: 7px * Theme.ui-scale;
+            VerticalLayout { padding: 9px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
                 CheckBox { text: root.chinese ? "显示评分" : "Show ratings";
                     checked: root.show-rating; surface: Theme.panel;
                     toggled => { root.show-rating = !root.show-rating; }
+                }
+                CheckBox { text: root.chinese ? "单击目录时自动展开" : "Expand folders on click";
+                    checked: root.auto-expand; surface: Theme.panel;
+                    toggled => { root.auto-expand = !root.auto-expand; }
                 }
             }
         }
@@ -2113,6 +2118,29 @@ export component AppWindow inherits Window {
     in-out property <int> selected-folder: -1;
     in property <string> selected-folder-id: "";
     in property <string> selected-folder-path: "";
+    in property <bool> folder-locatable: false;
+    out property <bool> can-locate-folder: root.folder-locatable && root.selected-folder-id != ""
+        && root.library-sidebar-page == 0 && !root.background-blocked && !root.library-busy
+        && !root.searching && !root.folder-counts-pending && !root.task-restoring && !root.task-viewport-pending;
+    private property <length> folder-row-height: 34px * Theme.ui-scale;
+    // Use the new row count directly. ListView's measured extent may still
+    // describe the folded tree in the turn that publishes its replacement.
+    public function reveal-current-folder() {
+        let index = root.selected-folder;
+        if !root.can-locate-folder || index < 0 || index >= root.folders.length
+            || root.folders[index].id != root.selected-folder-id { return; }
+        let height = Theme.modern-style ? studio-folder-list.visible-height : folder-list.visible-height;
+        let top = index * root.folder-row-height + root.task-folder-scroll-y * 1px;
+        if top < 0px || top + root.folder-row-height > height {
+            let y = clamp((height - root.folder-row-height) / 2 - index * root.folder-row-height,
+                min(0px, height - root.folders.length * root.folder-row-height), 0px);
+            if Theme.modern-style { studio-folder-list.viewport-y = y; } else { folder-list.viewport-y = y; }
+        }
+        folder-highlight.running = true;
+        folder-highlight.restart();
+    }
+    folder-highlight := Timer { running: false; interval: 600ms; triggered => { self.running = false; } }
+    changed selected-folder-id => { folder-highlight.running = false; }
     in property <[AudioRow]> rows;
     // Keep menu dependencies independent of result-model identity changes.
     // The controller updates this stored value only on empty/nonempty transitions.
@@ -2185,6 +2213,16 @@ export component AppWindow inherits Window {
     // client is available). Rust reports the visible row window for on-demand loading.
     in-out property <bool> list-waveforms-enabled: true;
     in-out property <bool> list-waveform-seek-enabled: true;
+    in-out property <bool> tint-played-waveforms: true;
+    in property <bool> has-session-plays: false;
+    callback clear-session-plays();
+    // Tint only ready previews. The waveform mask, seek geometry, selection
+    // and unavailable/offline colors remain independent of listening history.
+    pure function preview-ink(played: bool, selected: bool) -> color {
+        if selected { return Theme.modern-style || Theme.classic-v2 ? Theme.accent : Theme.ink; }
+        let normal = Theme.modern-style ? Theme.dim : Theme.muted;
+        return root.tint-played-waveforms && played ? normal.mix(Theme.text(2, 11, Theme.played-ink), 0.5) : normal;
+    }
     callback list-waveform-seek-requested(string, float);
     // Server mode: the server offers usable list Waveforms (`/capabilities`).
     in property <bool> list-waveforms-server: false;
@@ -2628,6 +2666,8 @@ export component AppWindow inherits Window {
     callback select-requested(int);
     callback audition-requested(int);
     callback folder-requested(int);
+    callback folder-clicked(int);
+    callback locate-folder-requested();
     callback folder-toggle-requested(int);
     callback crumb-requested(int);
     callback all-library-requested();
@@ -3232,6 +3272,7 @@ export component AppWindow inherits Window {
     // The saved ratio survives collapsing a section and temporary window constraints.
     in-out property <bool> folders-section-expanded: true;
     in-out property <bool> folder-show-rating: true;
+    in-out property <bool> folder-auto-expand: true;
     in-out property <bool> libraries-section-expanded: true;
     in-out property <bool> album-show-cover: true;
     in-out property <bool> album-large-cover: false;
@@ -4151,11 +4192,21 @@ main-scroll := ScrollView {
                         Action { text-module: 1; horizontal-stretch: 1; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
                         // Share the toolbar row so progress never moves the folder viewport.
                         if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
-                            text-module: 1; text: root.folder-progress; font-size: Theme.font(9);
-                            max-width: parent.width * 0.35; overflow: elide; color: Theme.text(1, 6, Theme.accent);
-                            accessible-role: text; accessible-label: self.text;
+                            text-module: 1; text: root.sidebar-width < 220px * Theme.ui-scale ? "…" : root.folder-progress; font-size: Theme.font(9);
+                            max-width: parent.width * 0.28; overflow: elide; color: Theme.text(1, 6, Theme.accent);
+                            accessible-role: text; accessible-label: root.folder-progress;
                         }
-                        if root.library-sidebar-page == 0: FolderDisplayButton { chinese: root.chinese; enabled: !root.background-blocked; show-rating <=> root.folder-show-rating; }
+                        if root.library-sidebar-page == 0: Action {
+                            width: 28px * Theme.ui-scale; subtle: true; enabled: root.can-locate-folder;
+                            icon: @image-url("icons/locate.svg");
+                            action-label: root.chinese ? "定位当前目录" : "Locate current folder";
+                            clicked => { root.locate-folder-requested(); }
+                            Tooltip { text: @markdown("\{parent.action-label}"); }
+                        }
+                        if root.library-sidebar-page == 0: FolderDisplayButton {
+                            chinese: root.chinese; enabled: !root.background-blocked;
+                            show-rating <=> root.folder-show-rating; auto-expand <=> root.folder-auto-expand;
+                        }
                     }
                     if root.library-sidebar-page == 1: DesignThemePanel {
                         pane-width: root.sidebar-width;
@@ -4229,8 +4280,8 @@ main-scroll := ScrollView {
                         folder-list := ListView { viewport-width: self.visible-width; accessible-role: list; accessible-label: root.chinese ? "音效文件夹" : "Sound folders";
                             for folder[index] in root.folders: Rectangle {
                                 x: 0px; width: max(0px, folder-list.visible-width - root.vertical-scrollbar-inset);
-                                height: 34px * Theme.ui-scale; border-radius: 4px * Theme.ui-scale; accessible-role: list-item; accessible-label: (root.chinese ? "文件夹：" : "Folder: ") + folder.name;
-                                border-width: folder-focus.has-focus && root.selected-folder == index ? 1px : 0px; border-color: Theme.accent;
+                                height: root.folder-row-height; border-radius: 4px * Theme.ui-scale; accessible-role: list-item; accessible-label: (root.chinese ? "文件夹：" : "Folder: ") + folder.name;
+                                border-width: root.selected-folder == index ? (folder-highlight.running ? 2px : folder-focus.has-focus ? 1px : 0px) : 0px; border-color: Theme.accent;
                                 background: Theme.interactive-fill(root.selected-folder == index, folder-hit.has-hover || disclosure-hit.has-hover, folder-hit.pressed || disclosure-hit.pressed, transparent);
                                 if Theme.classic-v2 && root.selected-folder == index: Rectangle { x: 0px; y: 4px * Theme.ui-scale; width: 3px * Theme.ui-scale; height: parent.height - 8px * Theme.ui-scale; border-radius: 1.5px * Theme.ui-scale; background: Theme.accent; accessible-role: none; }
                                 HorizontalLayout { spacing: 4px * Theme.ui-scale; padding-right: root.folder-row-right-padding;
@@ -4241,7 +4292,7 @@ main-scroll := ScrollView {
                                             source: folder.has-children ? (folder.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg")) : @image-url("icons/folder.svg");
                                             colorize: disclosure-hit.has-hover || root.selected-folder == index ? Theme.accent : Theme.dim; accessible-role: none;
                                         }
-                                        disclosure-hit := TouchArea { mouse-cursor: pointer; clicked => { folder-focus.focus(); if folder.has-children { root.folder-toggle-requested(index); } else { root.folder-requested(index); } } }
+                                        disclosure-hit := TouchArea { mouse-cursor: pointer; clicked => { folder-focus.focus(); if folder.has-children { root.folder-toggle-requested(index); } else { root.folder-clicked(index); } } }
                                     }
                                     RatedFolderName { name: folder.name;
                                         ink: Theme.text(1, root.selected-folder == index ? 5 : folder-hit.has-hover ? 4 : 0, Theme.text(1,0,Theme.ink));
@@ -4250,7 +4301,7 @@ main-scroll := ScrollView {
                                     folder-count := Label { text-module: 1; min-width: 28px * Theme.ui-scale; horizontal-stretch: 0; text: folder.count; horizontal-alignment: right; }
                                 }
                                 folder-hit := TouchArea { x: folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - root.folder-row-right-padding - self.x); mouse-cursor: pointer;
-                                    clicked => { folder-focus.focus(); root.folder-requested(index); }
+                                    clicked => { folder-focus.focus(); root.folder-clicked(index); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
                                 }
                                 accessible-description: root.rating-tip(false,folder.id,folder.path);
@@ -4526,7 +4577,7 @@ main-scroll := ScrollView {
                                         if row.wave-state == 1: Image {
                                             width: parent.width; height: parent.height - 4px * Theme.ui-scale;
                                             source: row.wave; image-fit: fill; image-rendering: pixelated;
-                                            colorize: root.selected-row == index ? (Theme.classic-v2 ? Theme.accent : Theme.ink) : Theme.muted;
+                                            colorize: root.preview-ink(row.played && !row.missing, root.selected-row == index);
                                         }
                                         // Root offline: the stale copy dimmed under a warning tint.
                                         if row.wave-state == 4: Rectangle {
@@ -5012,11 +5063,21 @@ main-scroll := ScrollView {
                         StudioAction { text-module: 1; horizontal-stretch: 1; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
                         // Share the toolbar row so progress never moves the folder viewport.
                         if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
-                            text-module: 1; text: root.folder-progress; font-size: Theme.font(9);
-                            max-width: parent.width * 0.35; overflow: elide; color: Theme.text(1, 6, Theme.accent);
-                            accessible-role: text; accessible-label: self.text;
+                            text-module: 1; text: root.sidebar-width < 220px * Theme.ui-scale ? "…" : root.folder-progress; font-size: Theme.font(9);
+                            max-width: parent.width * 0.28; overflow: elide; color: Theme.text(1, 6, Theme.accent);
+                            accessible-role: text; accessible-label: root.folder-progress;
                         }
-                        if root.library-sidebar-page == 0: FolderDisplayButton { chinese: root.chinese; enabled: !root.background-blocked; show-rating <=> root.folder-show-rating; }
+                        if root.library-sidebar-page == 0: Action {
+                            width: 28px * Theme.ui-scale; subtle: true; enabled: root.can-locate-folder;
+                            icon: @image-url("icons/locate.svg");
+                            action-label: root.chinese ? "定位当前目录" : "Locate current folder";
+                            clicked => { root.locate-folder-requested(); }
+                            Tooltip { text: @markdown("\{parent.action-label}"); }
+                        }
+                        if root.library-sidebar-page == 0: FolderDisplayButton {
+                            chinese: root.chinese; enabled: !root.background-blocked;
+                            show-rating <=> root.folder-show-rating; auto-expand <=> root.folder-auto-expand;
+                        }
                     }
                     StudioAction {
                         text-module: 1; height: self.min-height; navigation: true; subtle: true;
@@ -5096,8 +5157,8 @@ main-scroll := ScrollView {
                         studio-folder-list := ListView { viewport-width: self.visible-width; accessible-role: list; accessible-label: root.chinese ? "音效文件夹" : "Sound folders";
                             for folder[index] in root.folders: Rectangle {
                                 x: 0px; width: max(0px, studio-folder-list.visible-width - root.vertical-scrollbar-inset);
-                                height: 34px * Theme.ui-scale; border-radius: 4px * Theme.ui-scale; accessible-role: list-item; accessible-label: (root.chinese ? "文件夹：" : "Folder: ") + folder.name;
-                                border-width: studio-folder-focus.has-focus && root.selected-folder == index ? 1px : 0px; border-color: Theme.accent;
+                                height: root.folder-row-height; border-radius: 4px * Theme.ui-scale; accessible-role: list-item; accessible-label: (root.chinese ? "文件夹：" : "Folder: ") + folder.name;
+                                border-width: root.selected-folder == index ? (folder-highlight.running ? 2px : studio-folder-focus.has-focus ? 1px : 0px) : 0px; border-color: Theme.accent;
                                 background: root.selected-folder == index ? Theme.selected : (studio-folder-hit.has-hover ? Theme.raised : transparent);
                                 if root.selected-folder == index: Rectangle { x: 0px; width: 2px * Theme.ui-scale; background: Theme.accent; }
                                 HorizontalLayout { spacing: 4px * Theme.ui-scale; padding-right: root.folder-row-right-padding;
@@ -5105,7 +5166,7 @@ main-scroll := ScrollView {
                                     studio-folder-indent := Rectangle { width: clamp(folder.depth * 10px * Theme.ui-scale, 0px, max(0px, parent.width - max(28px * Theme.ui-scale, studio-folder-count.preferred-width) - root.folder-row-right-padding - 17px * Theme.ui-scale - 30px * Theme.ui-scale - 40px * Theme.ui-scale)); }
                                     Rectangle { width: 17px * Theme.ui-scale;
                                         Image { visible: folder.has-children; source: folder.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg"); colorize: Theme.dim; x: 5px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 7px * Theme.ui-scale; height: 7px * Theme.ui-scale; image-fit: contain; accessible-role: none; }
-                                        TouchArea { mouse-cursor: pointer; clicked => { studio-folder-focus.focus(); root.folder-toggle-requested(index); } }
+                                        TouchArea { mouse-cursor: pointer; clicked => { studio-folder-focus.focus(); if folder.has-children { root.folder-toggle-requested(index); } else { root.folder-clicked(index); } } }
                                     }
                                     Image { width: 14px * Theme.ui-scale; source: @image-url("icons/folder.svg"); colorize: root.selected-folder == index ? Theme.accent : Theme.dim; image-fit: contain; accessible-role: none; }
                                     RatedFolderName { name: folder.name;
@@ -5115,7 +5176,7 @@ main-scroll := ScrollView {
                                     studio-folder-count := Label { text-module: 1; min-width: 28px * Theme.ui-scale; horizontal-stretch: 0; text: folder.count; horizontal-alignment: right; }
                                 }
                                 studio-folder-hit := TouchArea { x: studio-folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - root.folder-row-right-padding - self.x); mouse-cursor: pointer;
-                                    clicked => { studio-folder-focus.focus(); root.folder-requested(index); }
+                                    clicked => { studio-folder-focus.focus(); root.folder-clicked(index); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
                                 }
                                 accessible-description: root.rating-tip(false,folder.id,folder.path);
@@ -5432,7 +5493,7 @@ main-scroll := ScrollView {
                                     if root.list-waveforms-visible: studio-table-wave-cell := Rectangle { x: root.table-wave-x + 12px * Theme.ui-scale; width: root.table-wave-size - 24px * Theme.ui-scale; height: root.studio-result-row-height;
                                         if row.wave-state == 0 || row.wave-state == 3: Rectangle { y: (parent.height - self.height) / 2; width: row.wave-state == 0 ? parent.width : parent.width * 0.4; height: 2px * Theme.ui-scale; background: Theme.strong-border; opacity: row.wave-state == 0 ? 0.7 : 0.35; }
                                         if row.wave-state == 2: Rectangle { y: parent.height / 2; width: parent.width; height: 1px; background: Theme.dim; opacity: 0.6; }
-                                        if row.wave-state == 1: Image { y: 5px * Theme.ui-scale; width: parent.width; height: parent.height - 10px * Theme.ui-scale; source: row.wave; colorize: root.selected-row == index ? Theme.accent : Theme.dim; image-fit: fill; image-rendering: pixelated; }
+                                        if row.wave-state == 1: Image { y: 5px * Theme.ui-scale; width: parent.width; height: parent.height - 10px * Theme.ui-scale; source: row.wave; colorize: root.preview-ink(row.played && !row.missing, root.selected-row == index); image-fit: fill; image-rendering: pixelated; }
                                         if row.wave-state == 4: Rectangle { y: 5px * Theme.ui-scale; height: parent.height - 10px * Theme.ui-scale; width: parent.width; background: Theme.warning.with-alpha(0.1); Image { width: parent.width; height: parent.height; source: row.wave; colorize: Theme.warning; image-fit: fill; opacity: 0.45; } }
                                     }
                                     studio-table-duration-cell := Text { x: root.table-duration-x + 12px * Theme.ui-scale; width: root.table-duration-size - 24px * Theme.ui-scale; height: root.studio-result-row-height; text: row.duration; color: root.selected-row == index ? Theme.text(2, 5, Theme.accent) : Theme.text(2, 0, Theme.ink); vertical-alignment: center; font-family: Theme.font-family == "" ? "Consolas" : Theme.font-family; font-size: Theme.list-font(11); overflow: elide; }
@@ -5872,6 +5933,8 @@ main-scroll := ScrollView {
             MenuSeparator { }
             MenuItem { title: root.chinese ? "单击播放" : "Single-click play"; enabled: !root.background-blocked; checkable: true; checked <=> root.audition-play-on-single-click; icon: root.audition-play-on-single-click ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); activated => { root.single-click-play-requested(self.checked); } }
             MenuItem { title: root.chinese ? "波形定位试听" : "Click Waveform to seek and play"; enabled: !root.background-blocked && root.list-waveforms-visible; checkable: true; checked <=> root.list-waveform-seek-enabled; icon: root.list-waveform-seek-enabled ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); activated => { root.table-layout-changed(); } }
+            MenuItem { title: root.chinese ? "已听波形变色" : "Tint played waveforms"; enabled: !root.background-blocked && root.list-waveforms-visible; checkable: true; checked <=> root.tint-played-waveforms; icon: root.tint-played-waveforms ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); activated => { root.table-layout-changed(); } }
+            MenuItem { title: root.chinese ? "重置当前库的已听状态" : "Reset played colors for this library"; enabled: !root.background-blocked && !root.library-busy && root.has-session-plays; activated => { root.clear-session-plays(); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "全选" : "Select all"; icon: @image-url("icons/menu-select-all.svg"); enabled: !root.background-blocked && root.rows.length > 0; activated => { root.check-current-page(); } }
             MenuSeparator { }

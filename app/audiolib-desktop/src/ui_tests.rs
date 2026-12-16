@@ -779,6 +779,29 @@ fn list_options_control_selection_and_both_audition_modes() {
             choose_list_option(&ui, if chinese { "全选" } else { "Select all" });
             assert!(selected.get());
             ui.set_sort_index(2);
+            assert!(ui.get_tint_played_waveforms());
+            choose_list_option(
+                &ui,
+                if chinese {
+                    "已听波形变色"
+                } else {
+                    "Tint played waveforms"
+                },
+            );
+            assert!(!ui.get_tint_played_waveforms());
+            let reset = Rc::new(std::cell::Cell::new(false));
+            let observed = reset.clone();
+            ui.on_clear_session_plays(move || observed.set(true));
+            ui.set_has_session_plays(true);
+            choose_list_option(
+                &ui,
+                if chinese {
+                    "重置当前库的已听状态"
+                } else {
+                    "Reset played colors for this library"
+                },
+            );
+            assert!(reset.get());
             for (descending, label) in [
                 (
                     true,
@@ -859,6 +882,130 @@ pub(crate) fn choose_list_option(ui: &AppWindow, label: &str) {
         ui,
         slint::LogicalPosition::new(x + pos.x + size.width / 2.0, y + pos.y + size.height / 2.0),
     );
+}
+
+#[test]
+fn folder_locator_and_played_preview_repaint_only_their_own_views() {
+    crate::ui_scale_tests::init_software_backend();
+    let peaks = (0..128)
+        .flat_map(|i| {
+            let envelope = (-(i % 43) as f32 / 17.0).exp();
+            let amplitude = 1500 + (envelope * (6800 + (i * 7193 % 21800)) as f32) as i16;
+            [-amplitude, amplitude]
+        })
+        .collect();
+    let waveform = audiolib_core::ListWaveform::new(512, peaks).unwrap();
+    let wave = slint::Image::from_rgba8(
+        crate::list_waveforms::render_list_waveform(&waveform, 1.0).unwrap(),
+    );
+    for (theme, chinese, cell_id) in [
+        ("default", true, "AppWindow::table-wave-cell"),
+        ("studio", false, "AppWindow::studio-table-wave-cell"),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        crate::theme::apply_theme(&ui, theme);
+        ui.set_chinese(chinese);
+        ui.window().set_size(slint::LogicalSize::new(1440.0, 860.0));
+        ui.set_sidebar_preferred_width(170.0);
+        ui.set_rows(crate::ui_scale_tests::synthetic_rows());
+        for (index, mut row) in ui.get_rows().iter().enumerate() {
+            row.wave = wave.clone();
+            row.wave_state = if index == 3 { 4 } else { 1 };
+            row.played = matches!(index, 1..=3);
+            ui.get_rows().set_row_data(index, row);
+        }
+        ui.set_selected_row(2);
+        let folders = (0..100)
+            .map(|i| FolderRow {
+                id: i.to_string().into(),
+                name: format!("Ambience {i}").into(),
+                count: "12".into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        ui.set_folders(ModelRc::new(VecModel::from(folders)));
+        ui.set_selected_folder(80);
+        ui.set_selected_folder_id("80".into());
+        ui.set_selected_folder_path("Ambience 80".into());
+        ui.set_folder_locatable(true);
+        let weak = ui.as_weak();
+        ui.on_locate_folder_requested(move || weak.unwrap().invoke_reveal_current_folder());
+        ui.show().unwrap();
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+            ui.window().take_snapshot().unwrap();
+        }
+        let locate = if chinese {
+            "定位当前目录"
+        } else {
+            "Locate current folder"
+        };
+        assert!(ui.get_can_locate_folder());
+        click_label(&ui, locate);
+        ui.window().take_snapshot().unwrap();
+        let y = ui.get_task_folder_scroll_y();
+        assert!(y < 0.0);
+        let visible = if chinese {
+            "文件夹：Ambience 80"
+        } else {
+            "Folder: Ambience 80"
+        };
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, visible)
+                .next()
+                .is_some()
+        );
+        click_label(&ui, locate);
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        assert_eq!(ui.get_task_result_scroll_y(), 0.0);
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("audition-{theme}.png"));
+        let preview = |index| {
+            let cell = ElementHandle::find_by_element_id(&ui, cell_id)
+                .nth(index)
+                .unwrap();
+            let origin = cell.absolute_position();
+            let size = cell.size();
+            let snap = ui.window().take_snapshot().unwrap();
+            let stride = snap.width() as usize;
+            let left = origin.x.ceil() as usize;
+            let right = (origin.x + size.width).floor() as usize;
+            (origin.y.ceil() as usize..(origin.y + size.height).floor() as usize)
+                .flat_map(|row| &snap.as_slice()[row * stride + left..row * stride + right])
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        let tinted = [0, 1, 2, 3].map(preview);
+        ui.set_tint_played_waveforms(false);
+        let original = [0, 1, 2, 3].map(preview);
+        for i in 0..4 {
+            assert_eq!(tinted[i] != original[i], i == 1, "preview {i} in {theme}");
+        }
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        click_label(
+            &ui,
+            if chinese {
+                "目录树选项"
+            } else {
+                "Folder tree options"
+            },
+        );
+        let toggle = ElementHandle::find_by_accessible_label(
+            &ui,
+            if chinese {
+                "单击目录时自动展开"
+            } else {
+                "Expand folders on click"
+            },
+        )
+        .next()
+        .unwrap();
+        assert!(ui.get_folder_auto_expand());
+        toggle.invoke_accessible_default_action();
+        assert!(!ui.get_folder_auto_expand());
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("folder-options-{theme}.png"));
+        ui.hide().unwrap();
+    }
 }
 
 #[test]

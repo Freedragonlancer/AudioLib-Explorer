@@ -648,6 +648,7 @@ fn child_table_controller_preferences() {
     config.pregenerate_list_waveforms = false;
     config.audio_table = AudioTablePreferences {
         waveform_seek_enabled: false,
+        tint_played_waveforms: false,
         name_width: 280.0,
         duration_width: 70.0,
         format_width: 90.0,
@@ -684,6 +685,7 @@ fn child_table_controller_preferences() {
     assert!(ui.get_chinese());
     assert!(ui.get_audition_play_on_single_click());
     assert!(!ui.get_list_waveform_seek_enabled());
+    assert!(!ui.get_tint_played_waveforms());
     near(ui.get_table_name_width(), 280.0);
     near(ui.get_table_duration_width(), 70.0);
     assert_eq!(ui.get_sort_index(), 1);

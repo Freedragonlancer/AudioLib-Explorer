@@ -3,6 +3,25 @@
 use super::*;
 use audiolib_db::local_play_history::{LocalPlayHistory, LocalPlayRecord, local_library_id};
 
+/// A reset is a boundary in the audio engine's ordered (load, session) stream.
+/// It applies to pending starts and queued UI notifications, never to history writes.
+#[derive(Default)]
+pub(super) struct ListeningRound {
+    cleared_through: (u64, u64),
+    pub(super) files: HashSet<(i64, String)>,
+}
+
+impl ListeningRound {
+    fn record(&mut self, start: (u64, u64), id: i64, path: &str) -> bool {
+        start > self.cleared_through && self.files.insert((id, path.to_owned()))
+    }
+
+    fn clear(&mut self, status: &audiolib_audio::PlaybackStatus) {
+        self.cleared_through = (status.generation, status.play_session_id);
+        self.files.clear();
+    }
+}
+
 /// An owned source key that is safe to inspect on the event loop. A local
 /// provider already owns its opened path; resolving that path stays on workers.
 #[derive(Clone)]
@@ -249,12 +268,38 @@ impl Controller {
         })
     }
 
-    /// Called only by the status worker after a successful playback-session start.
-    /// A failure is diagnostic; the caller consumes the event without affecting audio.
+    pub(super) fn clear_session_plays(&self) {
+        let Some(ui) = self.ui.upgrade().filter(|_| self.available()) else {
+            return;
+        };
+        let Some(scope) = self.cached_history_scope() else {
+            return;
+        };
+        {
+            let mut rounds = self.played_this_session.lock().unwrap();
+            let Some(round) = rounds.get_mut(&scope) else {
+                return;
+            };
+            round.clear(&self.audio.status());
+        }
+        ui.set_has_session_plays(false);
+        if let Some(model) = ui
+            .get_rows()
+            .as_any()
+            .downcast_ref::<result_rows::ResultModel>()
+        {
+            model.clear_played();
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn record_local_history(self: &Arc<Self>, path: &Path) -> audiolib_core::Result<()> {
         self.record_history_for_generation(
-            path,
+            &PendingPlay {
+                generation: 0,
+                play_session_id: 1,
+                file_path: path.to_path_buf(),
+            },
             self.library_generation.load(Ordering::Acquire),
             self.source_generation.load(Ordering::Acquire),
         )
@@ -262,12 +307,12 @@ impl Controller {
 
     pub(super) fn record_history_best_effort(
         self: &Arc<Self>,
-        path: &Path,
+        play: &PendingPlay,
         library_generation: u64,
         source_generation: u64,
     ) {
         if let Err(error) =
-            self.record_history_for_generation(path, library_generation, source_generation)
+            self.record_history_for_generation(play, library_generation, source_generation)
         {
             crate::diagnostics::record(crate::diagnostics::Event::PlaybackHistoryFailed);
             tracing::warn!(%error, "Could not save client-local playback history");
@@ -276,10 +321,12 @@ impl Controller {
 
     pub(super) fn record_history_for_generation(
         self: &Arc<Self>,
-        path: &Path,
+        play: &PendingPlay,
         library_generation: u64,
         source_generation: u64,
     ) -> audiolib_core::Result<()> {
+        let path = play.file_path.as_path();
+        let start = (play.generation, play.play_session_id);
         let target = self.history_target()?;
         let file = if self.remote_read_only() {
             self.remote_wave_file(path)
@@ -310,28 +357,38 @@ impl Controller {
             return Err(audiolib_core::Error::Cancelled);
         }
         if let Some(id) = audio_id
-            && self.played_this_session.lock().unwrap().insert((
-                target.library_id.clone(),
-                id,
-                file_path.clone(),
-            ))
+            && self
+                .played_this_session
+                .lock()
+                .unwrap()
+                .entry(target.library_id.clone())
+                .or_default()
+                .record(start, id, &file_path)
         {
             let controller = self.clone();
             let scope = target.library_id.clone();
-            let played_path = file_path.clone();
+            let played_file = (id, file_path.clone());
             post(self.ui.clone(), move |ui| {
                 if controller.library_generation.load(Ordering::Acquire) != library_generation
                     || controller.source_generation.load(Ordering::Acquire) != source_generation
-                    || controller.cached_history_scope() != Some(scope)
+                    || controller.cached_history_scope().as_ref() != Some(&scope)
+                    || !controller
+                        .played_this_session
+                        .lock()
+                        .unwrap()
+                        .get(&scope)
+                        .is_some_and(|round| round.files.contains(&played_file))
                 {
                     return;
                 }
-                if let Some(index) = controller.result_row_index(id) {
-                    update_result_row(&ui.get_rows(), index, id, |row| {
-                        if row.file_path.as_str() == played_path {
-                            row.played = true;
-                        }
-                    });
+                ui.set_has_session_plays(true);
+                if let Some(index) = controller.result_row_index(id)
+                    && let Some(model) = ui
+                        .get_rows()
+                        .as_any()
+                        .downcast_ref::<result_rows::ResultModel>()
+                {
+                    model.mark_played(index, id, &played_file.1);
                 }
             });
         }
@@ -612,6 +669,22 @@ impl Controller {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn clearing_played_colors_skips_queued_starts_but_accepts_replay_and_new_media() {
+        let mut round = ListeningRound::default();
+        assert!(round.record((2, 1), 1, "a.wav"));
+        round.clear(&audiolib_audio::PlaybackStatus {
+            generation: 2,
+            play_session_id: 2,
+            ..Default::default()
+        });
+        assert!(!round.record((1, 8), 2, "older.wav"));
+        assert!(!round.record((2, 2), 1, "a.wav"));
+        assert!(round.files.is_empty());
+        assert!(round.record((2, 3), 1, "a.wav"));
+        assert!(round.record((3, 1), 2, "b.wav"));
+    }
 
     #[test]
     fn identity_cache_reads_remain_responsive_during_worker_resolution() {
