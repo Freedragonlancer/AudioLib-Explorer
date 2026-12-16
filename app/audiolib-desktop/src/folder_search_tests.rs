@@ -360,8 +360,19 @@ fn child_search_navigation() {
             }
             let step = check_stage.get();
             match step {
-                0 if expected(&[("sounds", "4")]) => ui.invoke_folder_toggle_requested(0),
+                0 if expected(&[("sounds", "4")]) => ui.invoke_folder_clicked(0),
                 1 if expected(&[("sounds", "4"), ("gore", "3"), ("wind", "1")]) => {
+                    assert_eq!(ui.get_selected_folder(), 0);
+                    let generation = c.search_generation.load(Ordering::Acquire);
+                    ui.invoke_folder_clicked(0);
+                    assert_eq!(generation, c.search_generation.load(Ordering::Acquire));
+                    assert!(
+                        c.tree
+                            .lock()
+                            .unwrap()
+                            .expanded
+                            .contains(&ui.get_selected_folder_id().parse().unwrap())
+                    );
                     ui.invoke_folder_requested(2);
                     ui.set_query("gore".into());
                     ui.invoke_search_requested(false);
@@ -380,6 +391,10 @@ fn child_search_navigation() {
                         slint::quit_event_loop().ok();
                         return;
                     }
+                    assert!(!ui.get_folder_locatable());
+                    let generation = c.tree_generation.load(Ordering::Acquire);
+                    ui.invoke_locate_folder_requested();
+                    assert_eq!(generation, c.tree_generation.load(Ordering::Acquire));
                     ui.invoke_folder_toggle_requested(1);
                 }
                 3 if expected(&[("sounds", "3"), ("gore", "3"), ("deep", "1")]) => {

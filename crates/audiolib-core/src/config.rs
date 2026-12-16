@@ -282,6 +282,8 @@ pub struct AudioTablePreferences {
     pub tags_width: f32,
     /// Clicking the result Waveform auditions from the pointer's relative position.
     pub waveform_seek_enabled: bool,
+    /// Tint played previews using the filename’s played color.
+    pub tint_played_waveforms: bool,
     /// Search ordering; this includes the existing Modified ordering.
     pub order_by: SortOrder,
     /// Reverse the selected ordering when true.
@@ -304,6 +306,7 @@ impl Default for AudioTablePreferences {
             channels_width: 64.0,
             tags_width: 160.0,
             waveform_seek_enabled: true,
+            tint_played_waveforms: true,
             order_by: SortOrder::Relevance,
             descending: false,
             pagination_enabled: false,
@@ -332,6 +335,7 @@ impl AudioTablePreferences {
             ),
             tags_width: normalize_table_width(self.tags_width, 80.0, defaults.tags_width),
             waveform_seek_enabled: self.waveform_seek_enabled,
+            tint_played_waveforms: self.tint_played_waveforms,
             order_by: self.order_by,
             descending: self.descending,
             pagination_enabled: self.pagination_enabled,
@@ -1657,6 +1661,7 @@ mod tests {
             channels_width: 72.0,
             tags_width: 245.0,
             waveform_seek_enabled: false,
+            tint_played_waveforms: false,
             order_by: SortOrder::Modified,
             descending: true,
             pagination_enabled: true,
@@ -1794,6 +1799,7 @@ mod tests {
             filters_visible: Some(true),
             folders_section_expanded: Some(false),
             folder_show_rating: Some(false),
+            folder_auto_expand: Some(false),
             libraries_section_expanded: Some(true),
             album_show_cover: Some(true),
             album_large_cover: Some(true),

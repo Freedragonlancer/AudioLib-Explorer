@@ -25,6 +25,43 @@ mod waveform_review;
 
 const ROOT_ENV: &str = "AUDIOLIB_SEARCH_TASK_TEST_ROOT";
 
+#[test]
+fn folder_capture_retains_cold_paths_updates_known_paths_and_drops_collapsed_ids() {
+    use audiolib_core::search_workspace::SearchFolderRef;
+    let tree = TreeState {
+        expanded: HashSet::from([1, 2, 3]),
+        known: Arc::new(
+            [2, 3]
+                .into_iter()
+                .map(|id| {
+                    (
+                        id,
+                        Arc::new(Folder {
+                            id,
+                            path: format!("current/{id}"),
+                            ..Default::default()
+                        }),
+                    )
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    let previous = [1, 2, 4].map(|id| SearchFolderRef {
+        id,
+        path: format!("saved/{id}"),
+    });
+    let mut saved = super::expanded_folder_refs(&tree, &previous);
+    saved.sort_by_key(|item| item.id);
+    assert_eq!(
+        saved
+            .iter()
+            .map(|item| (item.id, item.path.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "saved/1"), (2, "current/2"), (3, "current/3")]
+    );
+}
+
 fn isolated(child: &str) {
     // SystemTime may repeat across concurrent test threads on Windows. Keep
     // every child library distinct even within one clock tick.
