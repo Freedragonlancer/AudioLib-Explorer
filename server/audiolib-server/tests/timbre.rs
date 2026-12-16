@@ -1,0 +1,341 @@
+// server/audiolib-server/tests/timbre.rs
+//! End-to-end identity-bound search against a temporary migrated server and its snapshot.
+mod support;
+use audiolib_core::{
+    DataProvider,
+    timbre::{self, Action, Options, Query, Range, Reference},
+};
+use audiolib_db::{ScanCancellation, ScanOptions, ScanService, SqliteProvider, timbre::stamp};
+use audiolib_remote::{RemoteCache, RemoteClient, sync_library};
+use audiolib_server::{
+    AppState, ConnectionInfo, Listener, ServeOptions, ServerConfig, router, serve,
+};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use std::{
+    fs,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
+use tower::ServiceExt;
+const TEST_TOKEN: &str = "isolated-timbre-fixture-000000000000000000000000";
+
+fn setup(manage: &str) -> (tempfile::TempDir, ServerConfig, AppState) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("samples");
+    fs::create_dir_all(&path).unwrap();
+    for (i, freq) in [220., 222., 900.].iter().enumerate() {
+        let samples: Vec<_> = (0..16000)
+            .flat_map(|k| {
+                ((6000. * (k as f32 * std::f32::consts::TAU * freq / 16000.).sin()) as i16)
+                    .to_le_bytes()
+            })
+            .collect();
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + samples.len() as u32).to_le_bytes());
+        b.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        b.extend(16000u32.to_le_bytes());
+        b.extend(32000u32.to_le_bytes());
+        b.extend(b"\x02\0\x10\0data");
+        b.extend((samples.len() as u32).to_le_bytes());
+        b.extend(samples);
+        fs::write(path.join(format!("{i}.wav")), b).unwrap();
+    }
+    let db = root.path().join("library.db");
+    let writer = Arc::new(SqliteProvider::open(&db).unwrap());
+    ScanService::new(writer)
+        .scan(
+            &path,
+            &ScanOptions::default(),
+            &ScanCancellation::default(),
+            |_| {},
+        )
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+    let server = SqliteProvider::open_server_existing(&db, &cancel, |_| {})
+        .unwrap()
+        .upgrade_server_on_startup(&cancel, |_| {})
+        .unwrap();
+    drop(server);
+    let path = path.canonicalize().unwrap();
+    let display = path.to_string_lossy();
+    let cfg=ServerConfig::from_toml_str(&format!("bind='127.0.0.1:0'\nlibrary_db='library.db'\nsnapshot_dir='snapshots'\nmanage_mode='{manage}'\n[[roots]]\nname='samples'\nserver_path='{}'\n",display.strip_prefix(r"\\?\").unwrap_or(&display)),root.path()).unwrap();
+    let state =
+        AppState::open(&cfg, audiolib_server::BearerToken::new(TEST_TOKEN).unwrap()).unwrap();
+    (root, cfg, state)
+}
+async fn request(state: &AppState, url: &str, id: Option<&str>, body: &str) -> StatusCode {
+    let mut builder = support::modern(Request::post(format!("/api/v1/timbre/{url}")))
+        .header("content-type", "application/json")
+        .header("host", "localhost")
+        .header("authorization", format!("Bearer {TEST_TOKEN}"));
+    if let Some(id) = id {
+        builder = builder.header("x-audiolib-library-id", id)
+    }
+    let mut req = builder.body(Body::from(body.to_string())).unwrap();
+    req.extensions_mut().insert(ConnectionInfo {
+        peer: "127.0.0.1:5514".parse().unwrap(),
+        listener: Listener::Http,
+        local: None,
+    });
+    router(state.clone()).oneshot(req).await.unwrap().status()
+}
+#[tokio::test]
+async fn timbre_management_identity_and_rejection() {
+    let (_root, _cfg, state) = setup("off");
+    let id = Some(state.library_id());
+    assert_eq!(
+        request(&state, "jobs", id, r#"{"action":"build"}"#).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(&state, "search", None, "{}").await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(&state, "search", Some("not-this-library"), "{}").await,
+        StatusCode::CONFLICT
+    );
+    for write in ["style/claim", "style/submit"] {
+        assert_eq!(
+            request(&state, write, id, "{}").await,
+            StatusCode::FORBIDDEN
+        );
+    }
+    for read in ["style/seed", "style/search", "map"] {
+        assert_eq!(
+            request(&state, read, None, "{}").await,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(&state, read, Some("other"), "{}").await,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            request(&state, read, id, "{}").await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    for bad in [
+        r#"{"version":4,"paths":["outside.wav"]}"#,
+        r#"{"version":4,"features":[]}"#,
+        r#"{"version":999}"#,
+    ] {
+        assert_eq!(
+            request(&state, "search", id, bad).await,
+            StatusCode::BAD_REQUEST
+        )
+    }
+    state.shutdown(Duration::from_secs(4)).unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timbre_http_real_snapshot_job_query_and_reopen() {
+    roundtrip(false).await
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires local Style 128 model pack"]
+async fn style_client_inference_over_http() {
+    roundtrip(true).await
+}
+async fn roundtrip(real: bool) {
+    let (root, cfg, state) = setup("all");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(serve(
+        listener,
+        router(state.clone()),
+        async {
+            let _ = stopped.await;
+        },
+        ServeOptions {
+            shutdown_grace: Duration::from_secs(2),
+            ..Default::default()
+        },
+    ));
+    let cache = RemoteCache::new(&root.path().join("client"));
+    let result = tokio::task::spawn_blocking(move || {
+        let client = RemoteClient::new(&url, TEST_TOKEN).unwrap();
+        let cancel = AtomicBool::new(false);
+        let snapshot = sync_library(&client, &cache, &mut |_| {}, &cancel, false)
+            .unwrap()
+            .state;
+        let db = SqliteProvider::open_read_only(&cache.database_path(&snapshot)).unwrap();
+        let client = client.with_library_id(&snapshot.library_id).unwrap();
+        assert_eq!(client.timbre_control(Action::Status).unwrap().indexed, 0);
+        let mut p = client.timbre_control(Action::Build).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while p.running {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(30));
+            p = client.timbre_control(Action::Status).unwrap();
+        }
+        assert_eq!((p.indexed, p.events, p.failed), (3, 3, 0));
+        let source = db
+            .timbre_sources(None)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.path.ends_with("0.wav"))
+            .unwrap();
+        let mut q = Query::new(Options::default());
+        q.refs.push(Reference {
+            id: source.id,
+            stamp: stamp(&source),
+            range: Range {
+                start: 1600,
+                end: 13200,
+            },
+        });
+        let hits = client.timbre_search(&q).unwrap();
+        assert_eq!(hits.len(), 2);
+        let f = audiolib_db::timbre::resolve(&db, &hits[0]).unwrap();
+        assert_eq!(f.filename, "1.wav");
+        assert_eq!(hits[0].matches[0].range.end, 16000);
+        q.options.mode = timbre::Mode::Custom;
+        q.options.transpose = true;
+        q.options.weights.timbre = 72;
+        assert_eq!(client.timbre_search(&q).unwrap()[0].matches[0].semitones, 0);
+        q.options.explore = true;
+        let expanded = client.timbre_search(&q).unwrap();
+        assert_eq!(expanded.len(), 1);
+        assert!(expanded.iter().all(|h| h.id != source.id));
+        q.options = Options::default();
+        use audiolib_core::style::{MODEL, Submit, Vector};
+        let worker = audiolib_remote::style::Target::Server(&client);
+        assert_eq!(worker.map(&hits, false, &cancel).unwrap().nodes.len(), 2);
+        assert_eq!(worker.status().unwrap().total, 3);
+        if real {
+            let work = worker.build(&cancel, &false.into(), |_| {}).unwrap();
+            println!("Remote inference {work:?}");
+            assert_eq!(work.processed, 3);
+            assert_eq!(
+                worker
+                    .build(&cancel, &false.into(), |_| {})
+                    .unwrap()
+                    .processed,
+                0
+            );
+            let custom = worker.search(&q, &[], Range::default(), &cancel).unwrap();
+            assert_eq!(custom.len(), 2);
+            let external = worker
+                .search(
+                    &Query::new(Options::default()),
+                    &[source.path.clone().into()],
+                    Range::default(),
+                    &cancel,
+                )
+                .unwrap();
+            assert_eq!(external[0].id, source.id);
+        } else {
+            let batch = client.style_claim(0).unwrap();
+            assert_eq!(batch.spectra.len(), 3);
+            assert_eq!(client.style_status().unwrap().leased, 3);
+            assert!(client.style_claim(0).unwrap().done);
+            let mut job = Submit {
+                model: "other".into(),
+                token: batch.token,
+                vectors: vec![Vector(vec![127; 128]); 3],
+            };
+            assert!(client.style_submit(&job).is_err());
+            job.model = MODEL.into();
+            assert_eq!(client.style_submit(&job).unwrap(), 3);
+            assert!(client.style_submit(&job).is_err());
+        }
+        q.refs[0].range = Range::default();
+        let style = worker.search(&q, &[], Range::default(), &cancel).unwrap();
+        assert_eq!(style.len(), 2);
+        assert!(style.iter().all(|h| h.id != source.id));
+        assert_eq!(worker.map(&style, true, &cancel).unwrap().nodes.len(), 2);
+        assert_eq!(worker.status().unwrap().indexed, 3);
+        q.refs.clear();
+        audiolib_audio::timbre::add_references(
+            &mut q,
+            &[source.path.into()],
+            Range::default(),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(q.version, timbre::VERSION);
+        assert_eq!(client.timbre_search(&q).unwrap()[0].id, source.id);
+        assert_eq!(client.library().unwrap().revision, snapshot.revision);
+        assert!(db.migrate_timbre(None).unwrap().is_none());
+    })
+    .await;
+    let _ = stop.send(());
+    serving.await.unwrap();
+    state.shutdown(Duration::from_secs(5)).unwrap();
+    drop(state);
+    result.unwrap();
+    let next =
+        AppState::open(&cfg, audiolib_server::BearerToken::new(TEST_TOKEN).unwrap()).unwrap();
+    assert_eq!(
+        next.provider()
+            .migrate_timbre(Some(next.library_id()))
+            .unwrap()
+            .unwrap()
+            .control(Action::Status)
+            .unwrap()
+            .indexed,
+        3
+    );
+    assert_eq!(
+        next.provider()
+            .timbre(Some(next.library_id()))
+            .unwrap()
+            .style_status()
+            .unwrap()
+            .indexed,
+        3
+    );
+    next.shutdown(Duration::from_secs(5)).unwrap();
+    drop(next);
+
+    // Only mutate the test's disposable derived store. The next boot must upgrade it and
+    // re-index all three files without a status request or another user-initiated job.
+    let mut stores = fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|p| p.to_string_lossy().ends_with(".timbre.db"));
+    let path = stores.next().unwrap();
+    assert!(stores.next().is_none());
+    let side = rusqlite::Connection::open(&path).unwrap();
+    side.execute_batch(
+        "ALTER TABLE timbre_meta DROP COLUMN enabled;
+         ALTER TABLE timbre_meta DROP COLUMN files;
+         ALTER TABLE timbre_meta DROP COLUMN head_bytes;
+         ALTER TABLE timbre_meta DROP COLUMN tail_bytes;
+         UPDATE timbre_meta SET feature=1;
+         DELETE FROM sounds WHERE id=(SELECT min(id) FROM sounds);
+         PRAGMA user_version=2;",
+    )
+    .unwrap();
+    drop(side);
+    let boot =
+        AppState::open(&cfg, audiolib_server::BearerToken::new(TEST_TOKEN).unwrap()).unwrap();
+    let side =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let info: (u32, u32, u32, u32) = side
+            .query_row(
+                "SELECT (SELECT user_version FROM pragma_user_version),feature,files,
+                 (SELECT count(*) FROM sounds) FROM timbre_meta",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        if info == (3, timbre::VERSION, 3, 3) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Index did not recover: {info:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    drop(side);
+    boot.shutdown(Duration::from_secs(5)).unwrap();
+}

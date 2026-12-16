@@ -965,6 +965,8 @@ impl crate::SqliteProvider {
             read_gate: RwLock::new(()),
             derived_tags: AtomicBool::new(true),
             list_waveform_memory: Default::default(),
+            #[cfg(feature = "scanner")]
+            timbre_index: Default::default(),
             dir_index: Default::default(),
             pending_main: Default::default(),
             scoped_folders: Default::default(),

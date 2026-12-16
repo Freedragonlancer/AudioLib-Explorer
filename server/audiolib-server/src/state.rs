@@ -919,8 +919,31 @@ impl AppState {
                 roots_db: Mutex::new(roots_db),
             }),
         };
+        // A derived-index failure must not block existing library clients.
+        state.refresh_timbre_if_enabled();
         crate::list_waveform::spawn_workers(&state);
         Ok(state)
+    }
+
+    /// Upgrade existing sidecars and resume interrupted work after startup or a completed scan.
+    pub(crate) fn refresh_timbre_if_enabled(&self) {
+        if self.inner.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let index = match self.provider().migrate_timbre(Some(self.library_id())) {
+            Ok(Some(i)) => i,
+            Ok(None) => return,
+            Err(_) => {
+                tracing::warn!("Audio index migration deferred; library remains available");
+                return;
+            }
+        };
+        if index.enabled().unwrap_or(false) && !self.inner.stopping.load(Ordering::Acquire) {
+            let state = self.clone();
+            let _ = index.follow_scan(self.provider().clone(), move |s| {
+                crate::routes::timbre_open(&state, s)
+            });
+        }
     }
 
     /// List thumbnail waveforms of this library (§9.1–§9.2).
@@ -1020,6 +1043,7 @@ impl AppState {
         self.inner.stopping.store(true, Ordering::Release);
         self.inner.snapshot_registry.close();
         self.inner.list.shutdown();
+        self.provider().stop_timbre();
         if let Some(wfdb) = self.inner.list.wfdb() {
             wfdb.close_bundles();
         }
@@ -1036,7 +1060,8 @@ impl AppState {
             .flatten()
             .filter_map(std::sync::Weak::upgrade)
             .collect();
-        while jobs.iter().any(|job| job.finished().is_none())
+        while self.provider().stop_timbre()
+            || jobs.iter().any(|job| job.finished().is_none())
             || self.inner.stats.refreshing.load(Ordering::Acquire)
         {
             if started.elapsed() >= timeout {

@@ -580,3 +580,42 @@ fn tiny_range_repeated_automatic_loops_stop_without_restarting_or_new_sessions()
         assert_eq!(settled.play_session_id, stopped.play_session_id);
     }
 }
+
+#[test]
+fn timbre_preview_does_not_change_persistent_pitch_rate_or_loop() {
+    let root = tempfile::tempdir().unwrap();
+    let mut worker = loaded_worker(&root.path().join("preview.wav"));
+    let prefs = AuditionSettings {
+        pitch_semitones: 3.,
+        rate: 1.5,
+        loop_enabled: true,
+        ..Default::default()
+    };
+    worker
+        .execute_command(AudioCommand::SetAudition(prefs))
+        .unwrap();
+    let g = worker.snapshot().generation;
+    for (semitones, expected_generation, ok) in [
+        (12, g, true),
+        (0, g, true),
+        (-3, g + 1, false),
+        (2, g, false),
+    ] {
+        let result = worker.execute_command(AudioCommand::TimbrePreview {
+            range: range(),
+            expected_generation,
+            semitones,
+        });
+        assert_eq!(result.is_ok(), ok);
+        assert_eq!(worker.snapshot().audition, prefs);
+        assert_eq!(worker.config.audition, prefs);
+        assert_eq!(worker.snapshot().playback_range, Some(range()));
+    }
+    worker
+        .execute_command(AudioCommand::PlayRange {
+            range: range(),
+            expected_generation: g,
+        })
+        .unwrap();
+    assert!(worker.timbre_session.is_none());
+}

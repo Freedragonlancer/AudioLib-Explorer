@@ -30,7 +30,9 @@ pub mod ratings;
 pub mod search_workspace;
 pub mod server_upgrade;
 pub mod server_url;
+pub mod style;
 pub mod tag_filter;
+pub mod timbre;
 pub mod vendor_import;
 pub mod waveform_cache;
 pub mod waveform_rate;
@@ -917,6 +919,11 @@ pub trait DataProvider: Send + Sync {
         result
     }
     fn get_audio(&self, id: i64) -> Result<AudioFile>;
+
+    /// Keyset traversal for derived acoustic indexes. No text matching or annotation reads.
+    fn timbre_sources(&self, _after: Option<i64>) -> Result<Vec<timbre::Source>> {
+        Err(Error::Validation("Audio indexing unavailable".into()))
+    }
     /// Search-scoped album counts; clear both album filters for cross-navigation.
     fn album_facets(&self, _request: &SearchRequest) -> Result<Vec<AlbumFacet>> {
         Err(Error::Validation(

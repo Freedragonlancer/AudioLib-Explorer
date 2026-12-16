@@ -3,11 +3,17 @@
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 
 /// Install once, before the first show, on the event-loop-owned desktop window.
-pub(crate) fn install(window: &slint::Window) {
+pub(crate) fn install(window: &slint::Window, ui: slint::Weak<crate::AppWindow>) {
     let mut keyboard = crate::window_keyboard::NativeKeyRepeatAdapter::default();
     window.on_winit_window_event(move |window, event| {
         crate::gui_search_benchmark::window_event(window, event);
         handle_event(window, event);
+        if let WindowEvent::DroppedFile(path) = event
+            && let Some(app) = ui.upgrade()
+            && let Some(name) = path.to_str()
+        {
+            app.invoke_timbre_drop(name.into());
+        }
         if keyboard.handle_event(window, event) {
             EventResult::PreventDefault
         } else {

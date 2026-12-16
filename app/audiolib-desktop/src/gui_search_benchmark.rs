@@ -1636,7 +1636,7 @@ fn measure(options: &Options) -> Result<Value> {
     let engine =
         AudioEngine::new(playback.clone()).context("Initialize isolated GUI audio engine")?;
     let ui = AppWindow::new().context("Create actual benchmark window")?;
-    crate::window_repaint::install(ui.window());
+    crate::window_repaint::install(ui.window(), ui.as_weak());
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     ui.set_perf_marker_enabled(true);
     let nonce =

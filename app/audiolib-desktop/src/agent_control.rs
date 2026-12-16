@@ -239,6 +239,17 @@ impl Controller {
                     return Ok(json!({"accepted":true,"id":id,"action":action}));
                 }
                 match action.as_str() {
+                    "timbre" => {
+                        let query: audiolib_core::timbre::Query =
+                            serde_json::from_value(value["request"].clone())
+                                .map_err(|_| "Invalid audio reference")?;
+                        query.validate().map_err(|e| e.to_string())?;
+                        if !query.refs.is_empty() || query.features.is_empty() {
+                            return Err("Expected audio features".into());
+                        }
+                        c.timbre_import(&ui, query.features)?;
+                        Ok(json!({"accepted":true,"action":"timbre"}))
+                    }
                     "show" => {
                         let queries: Vec<String> = serde_json::from_value(value["query"].clone())
                             .map_err(|_| "Invalid queries")?;

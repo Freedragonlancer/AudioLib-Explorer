@@ -138,6 +138,21 @@ pub fn router_with_request_timeout(service: impl Into<Service>, timeout: Duratio
             .route("/roots/{name}/check", post(check_root))
             .route("/audio/{id}", get(audio))
             .route("/search", post(search_library).get(search_query))
+            .route("/timbre/style/status", get(style_status))
+            .route(
+                "/timbre/style/claim",
+                post(style_claim).route_layer(manage()),
+            )
+            .route(
+                "/timbre/style/submit",
+                post(style_submit).route_layer(manage()),
+            )
+            .route("/timbre/style/seed", post(style_seed))
+            .route("/timbre/style/search", post(style_search))
+            .route("/timbre/map", post(timbre_map))
+            .route("/timbre/status", get(timbre_status))
+            .route("/timbre/search", post(timbre_search))
+            .route("/timbre/jobs", post(timbre_job).route_layer(manage()))
             .route("/audio/{id}/metadata", patch(update_metadata))
             .route("/audio/metadata/batch", post(update_metadata_batch))
             .route("/audio/{id}/plays", post(record_play))
@@ -492,6 +507,9 @@ fn managed_route(method: &Method, path: &str) -> bool {
         Method::POST => [
             "/roots",
             "/audio/remove",
+            "/timbre/jobs",
+            "/timbre/style/claim",
+            "/timbre/style/submit",
             "/scans",
             "/scans/{session_id}/pause",
             "/scans/{session_id}/resume",
@@ -546,6 +564,9 @@ fn library_mutation(request: &Request) -> bool {
             "/ratings",
             "/audio/{id}/plays",
             "/audio/remove",
+            "/timbre/jobs",
+            "/timbre/style/claim",
+            "/timbre/style/submit",
             "/scans",
             "/scans/{session_id}/pause",
             "/scans/{session_id}/resume",
@@ -1098,6 +1119,246 @@ where
         .await
         .map_err(|error| ApiError::internal(format!("Library task failed: {error}")))?
         .map_err(ApiError::from)
+}
+
+fn require_timbre_binding(headers: &HeaderMap) -> Result<(), ApiError> {
+    if !headers.contains_key(LIBRARY_ID_HEADER) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "LIBRARY_ID_REQUIRED",
+            "Bind audio search to a library",
+        ));
+    }
+    Ok(())
+}
+pub(crate) fn timbre_open(
+    state: &AppState,
+    s: &audiolib_core::timbre::Source,
+) -> audiolib_core::Result<std::fs::File> {
+    let record = state
+        .open_audio(s.id)
+        .map_err(|_| audiolib_core::Error::NotFound("Audio unavailable".into()))?;
+    if audiolib_core::timbre::Source::from(&record.record) != *s {
+        return Err(audiolib_core::Error::Validation(
+            "Source changed during audio search".into(),
+        ));
+    }
+    Ok(record.file)
+}
+async fn timbre_status(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<audiolib_core::timbre::Progress>, ApiError> {
+    require_timbre_binding(&headers)?;
+    blocking(move || {
+        state
+            .provider()
+            .timbre(Some(state.library_id()))?
+            .control(audiolib_core::timbre::Action::Status)
+    })
+    .await
+    .map(Json)
+}
+async fn timbre_job(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<audiolib_core::timbre::Progress>, ApiError> {
+    use audiolib_core::timbre::Action;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Control {
+        action: Action,
+    }
+    let Control { action } = json_body(&headers, body)?;
+    blocking(move || {
+        let db = state.provider().clone();
+        let index = db.timbre(Some(state.library_id()))?;
+        if action == Action::Build {
+            index.start(db, move |s| timbre_open(&state, s))
+        } else {
+            index.control(action)
+        }
+    })
+    .await
+    .map(Json)
+}
+static TIMBRE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+use audiolib_core::style as style_api;
+
+async fn style_status(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<style_api::Coverage>, ApiError> {
+    require_timbre_binding(&headers)?;
+    let permit = TIMBRE_SLOTS
+        .try_acquire()
+        .map_err(|_| ApiError::from(audiolib_core::Error::Busy("Audio search busy".into())))?;
+    blocking(move || {
+        let _permit = permit;
+        state
+            .provider()
+            .timbre(Some(state.library_id()))?
+            .style_status()
+    })
+    .await
+    .map(Json)
+}
+
+async fn style_request<I: DeserializeOwned + Send + 'static, O: Send + 'static>(
+    state: AppState,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+    run: impl FnOnce(&AppState, &audiolib_db::timbre::Index, I, &AtomicBool) -> audiolib_core::Result<O>
+    + Send
+    + 'static,
+) -> Result<Json<O>, ApiError> {
+    require_timbre_binding(&headers)?;
+    let permit = TIMBRE_SLOTS
+        .try_acquire()
+        .map_err(|_| ApiError::from(audiolib_core::Error::Busy("Audio search busy".into())))?;
+    let body = body.map_err(|_| ApiError::validation("Invalid audio query body"))?;
+    if body.len() > 65536 {
+        return Err(ApiError::validation("Audio query exceeds 64 KiB"));
+    }
+    let input: I = json_body(&headers, Ok(body))?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _guard = CancelOnDrop(cancel.clone());
+    blocking(move || {
+        let _permit = permit;
+        let index = state.provider().timbre(Some(state.library_id()))?;
+        run(&state, &index, input, &cancel)
+    })
+    .await
+    .map(Json)
+}
+
+async fn style_claim(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<style_api::Batch>, ApiError> {
+    style_request(
+        state,
+        headers,
+        body,
+        |state, index, q: style_api::Claim, cancel| {
+            style_api::check_model(&q.model)?;
+            index.style_claim(
+                state.provider().as_ref(),
+                q.after,
+                |s| timbre_open(state, s),
+                cancel,
+            )
+        },
+    )
+    .await
+}
+async fn style_submit(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<usize>, ApiError> {
+    style_request(
+        state,
+        headers,
+        body,
+        |state, index, q: style_api::Submit, _| {
+            index.style_submit(state.provider().as_ref(), &q, |s| timbre_open(state, s))
+        },
+    )
+    .await
+}
+async fn style_seed(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<style_api::Seed>, ApiError> {
+    style_request(
+        state,
+        headers,
+        body,
+        |state, index, q: style_api::Input, cancel| {
+            style_api::check_model(&q.model)?;
+            index.style_seed(
+                state.provider().as_ref(),
+                &q.reference,
+                |s| timbre_open(state, s),
+                cancel,
+            )
+        },
+    )
+    .await
+}
+async fn style_search(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Vec<audiolib_core::timbre::Hit>>, ApiError> {
+    style_request(
+        state,
+        headers,
+        body,
+        |state, index, q: style_api::Search, cancel| {
+            index.style_search(
+                state.provider().as_ref(),
+                &q,
+                |s| timbre_open(state, s),
+                cancel,
+            )
+        },
+    )
+    .await
+}
+async fn timbre_map(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<style_api::Map>, ApiError> {
+    style_request(
+        state,
+        headers,
+        body,
+        |state, index, q: style_api::MapRequest, cancel| {
+            index.timbre_map(
+                state.provider().as_ref(),
+                &q,
+                |s| timbre_open(state, s),
+                cancel,
+            )
+        },
+    )
+    .await
+}
+async fn timbre_search(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Vec<audiolib_core::timbre::Hit>>, ApiError> {
+    require_timbre_binding(&headers)?;
+    let permit = TIMBRE_SLOTS
+        .try_acquire()
+        .map_err(|_| ApiError::from(audiolib_core::Error::Busy("Audio search busy".into())))?;
+    let body = body.map_err(|_| ApiError::validation("Invalid audio query body"))?;
+    if body.len() > 65536 {
+        return Err(ApiError::validation("Audio query exceeds 64 KiB"));
+    }
+    let query: audiolib_core::timbre::Query = json_body(&headers, Ok(body))?;
+    query.validate()?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _guard = CancelOnDrop(cancel.clone());
+    blocking(move || {
+        let _permit = permit;
+        let db = state.provider();
+        db.timbre(Some(state.library_id()))?.search(
+            db.as_ref(),
+            &query,
+            |s| timbre_open(&state, s),
+            &cancel,
+        )
+    })
+    .await
+    .map(Json)
 }
 
 async fn health(
@@ -3248,6 +3509,9 @@ mod tests {
             (Method::PATCH, "/roots/{name}"),
             (Method::DELETE, "/roots/{name}"),
             (Method::POST, "/audio/remove"),
+            (Method::POST, "/timbre/style/claim"),
+            (Method::POST, "/timbre/style/submit"),
+            (Method::POST, "/timbre/jobs"),
             (Method::DELETE, "/folders/{id}"),
             (Method::POST, "/scans"),
             (Method::POST, "/scans/{session_id}/pause"),
@@ -3281,6 +3545,13 @@ mod tests {
             (Method::POST, "/audio/{id}/plays"),
             (Method::GET, "/history/scans"),
             (Method::GET, "/history/plays"),
+            (Method::GET, "/timbre/style/status"),
+            (Method::POST, "/timbre/style/seed"),
+            (Method::POST, "/timbre/style/search"),
+            (Method::POST, "/timbre/map"),
+            (Method::GET, "/timbre/status"),
+            (Method::POST, "/timbre/search"),
+            (Method::GET, "/timbre/jobs"),
             (Method::GET, "/scans/current"),
             (Method::GET, "/scans/{session_id}"),
             (Method::GET, "/scans/{session_id}/pause"),

@@ -111,7 +111,7 @@ AudioLibCli agent rate --album-id 7 --clear
 
 返回字段为 `rating`。省略分数和清除标志时只查询。检索不会自动修改评分。提供 `--source-key` 和 `--identity` 可以校验来源和目标，值分别取自索引的 `source_key` 及目标的完整 `path` 或 `album_name`。批处理建议用 UTF-8 JSON 标准输入传递这些值。切换来源后重新获取 ID。评分随库保存，桌面打开时使用当前桌面的写入队列，服务器模式经过权限与版本检查。
 
-## 三种查找方式
+## 三种文字查找方式
 
 1. Agent 自主构词，直接向 `search` 提交相互独立的短关键词组。可以同时查成品与分层素材，无需离线词表或额外模型。
 2. 直接向 `ai-search` 提交描述。默认 `offline` 用软件内置的词表、UCS 和场景配方生成候选，再按当前筛选条件通过 FTS5 验证。离线词表的覆盖有限，可改用多组同义词查询。
@@ -136,6 +136,51 @@ AudioLibCli agent rate --album-id 7 --clear
 文件格式默认只取在库且后缀为 .wav 或 .bwf 的记录，大小写不敏感，筛选在计数和分页前完成。用 `--type all` 放宽格式。可限定目录、专辑、时长、采样率、位深、声道、收藏、颜色、标签及可见性，字段见 `describe search`。
 
 `groups` 保留各组查询、引用列表、计数及游标。`total_count_exact=false` 表示下界。`results` 按组轮流取样并去重，`matched_queries` 为匹配组的零基下标。`truncated_merge=true` 时还有组内候选可用。分页按组计算，续查时保留原筛选，单独提交该组并使用 `next_cursor` 或增加 `offset`。把返回的 next_cursor 交给单组 search 的 `--cursor`，保持原查询和页大小。CLI 复核上页末条记录，遇到 `STALE_CURSOR` 时从头查询。多次调用之间的本地库仍可能更新。没有完整计数时不要推测跨组总量。
+
+## 按参考音查找
+
+`agent timbre` 用音频查找相似片段。先在已有库执行一次 `build`，用 `status` 确认覆盖情况。与 `search` 的关键词条件及排序独立。用 `agent describe timbre` 读取请求结构。下例的库、文件与引用均需换成本机的有效值。
+
+```powershell
+AudioLibCli --database D:\Library\audio.db agent timbre build
+AudioLibCli --database D:\Library\audio.db agent timbre status
+AudioLibCli --database D:\Library\audio.db agent timbre search --paths D:\Ref\a.wav --paths D:\Ref\b.wav --mode timbre --bias tonal --limit 12
+AudioLibCli --database D:\Library\audio.db agent timbre search --refs $assetRef --start-frame 24000 --end-frame 72000 --group-files false
+```
+
+- 省略 `--database` 使用当前来源。也可以按本页的来源规则指定 `--source`。远程来源需要已同步的快照及支持[音色接口](api/README.md)的服务端。外部文件在客户端提取特征。
+- `paths` 和 `refs` 合计 1–16 条，可以混合。重复开关追加一条。起止帧一起指定，作用于所有输入，按各自原采样率解释，左闭右开。库内引用排除自身，外部文件允许命中内容相同的库内文件。
+- `mode` 可选 `overall`、`timbre`、`envelope`、`movement`、`pitch`、`custom`，`bias` 可选 `auto`、`tonal`、`noise`。默认综合、自动。布尔参数 `strict_pitch`、`strict_duration` 默认关闭，`group_files` 默认开启。命令行用连字符加 `true` 或 `false`。默认返回 30 条，最多 100 条。
+- `data.results[]` 提供 `asset_ref`、`sample_rate`、`events`、`representatives` 与按分数排列的 `matches`。取同一结果的 `asset_ref` 和某个匹配的 `range.start`、`range.end`，分别作为下文 `agent export` 的 `asset_ref`、`start_frame`、`end_frame`，模式用 `slice`。分数是排序线索。
+- 本地 CLI 构建在本进程执行，Ctrl+C 中止，再次 `build` 复用已提交文件。跨进程只共享已落盘的计数与锁。本地桌面可操作本窗口的任务。远程 `build` 提交后台任务，`pause`、`resume`、`cancel` 操作服务端的活动任务，需要管理权限。
+
+用 `--transpose` 打开变调检索，`matches[].semitones` 是候选的建议试听半音数。`--dtw false` 关闭默认的动态对齐，`--explore` 用第一轮最佳片段再查一次，优先显示新文件。选择 `custom` 后可传 `weights` 对象，五项数值分别为 0–100 的整数，未给出的项取默认值。以下示例使用 PowerShell。
+
+```powershell
+'{"action":"search","paths":["D:/Ref/a.wav"],"mode":"custom","weights":{"overall":20,"timbre":40,"movement":15,"envelope":10,"pitch":15},"transpose":true,"dtw":true}' | AudioLibCli agent timbre --input -
+AudioLibCli agent timbre search --paths D:\Ref\a.wav --explore
+AudioLibCli agent timbre send --paths D:\Ref\take.wav
+```
+
+`send` 仅接收一个外部 WAV，将特征交给已启动桌面当前库，并沿用界面参数。成功回执表示桌面已接收，结果在面板内异步更新。此操作不接受 `--database` 或 `--source`。可用 [REAPER 脚本](../tools/reaper/AudioLib%20-%20Find%20similar%20sounds.lua)自动发送所选 Take。
+
+分段规则、容量与派生库升级详见[音色检索实现](Rust_Timbre_Search.md)。
+
+### Style 128 和三维坐标
+
+同一套命令可用于本地库和绑定快照的远程库。先用 `build` 准备 DSP 代表段。按[使用说明](Rust_Timbre_Search.md)在承担推理的机器配置模型。远程 `style-build` 需要管理权限，执行命令的客户端持续领取并编码片段，已完成的批次在中断后保留。
+
+```powershell
+AudioLibCli --database D:\Library\audio.db agent timbre style-status
+AudioLibCli --database D:\Library\audio.db agent timbre style-build
+AudioLibCli --database D:\Library\audio.db agent timbre search --refs $assetRef --style --map --limit 50
+AudioLibCli --database D:\Library\audio.db agent timbre search --paths D:\Ref\voice.wav --style --explore --limit 10
+AudioLibCli --database D:\Library\audio.db agent timbre search --refs $assetRef --map
+```
+
+- `style-status` 返回 `model`、`indexed`、`leased` 和 `total`。后三项以代表片段计。`style-build` 返回 `coverage`、`processed`、`skipped`、`backend` 及 `spectrum_bytes`。最后一项是本次处理的 Base64 频谱字节总数，本地模式下也会统计。
+- `--style` 只使用 Style 128 相似度。支持音频、帧范围、引用、分组及探索。不要同时传 DSP 专用的模式、权重、偏好、严格筛选、变调或 DTW。
+- `--map` 在任一通道增加 `data.map.nodes`，顺序与 `data.results` 相同。每个节点带三个浮点数 `xyz` 和近邻行号 `neighbors`（从 0 开始）。没有匹配时数组为空。省略这两个参数保留原 DSP 返回格式。
 
 ## Agent DSP
 

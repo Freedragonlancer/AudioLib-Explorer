@@ -188,6 +188,7 @@ impl WaveSource {
 
 #[derive(Clone)]
 struct Selection {
+    timbre_pitch: Option<i8>,
     source: WaveSource,
     range: AudioFrameRange,
     revision: u64,
@@ -591,7 +592,30 @@ impl Controller {
         });
     }
 
-    fn commit_wave_selection(self: &Arc<Self>, start: f64, end: f64) {
+    pub(super) fn timbre_wave_reference(
+        &self,
+    ) -> Option<(AudioFile, audiolib_core::timbre::Range)> {
+        let s = self.slice.lock().unwrap().selection.clone()?;
+        self.selection_current(&s).then(|| {
+            (
+                s.source.file.clone(),
+                audiolib_core::timbre::Range {
+                    start: s.range.start_frame,
+                    end: s.range.end_frame,
+                },
+            )
+        })
+    }
+
+    pub(super) fn commit_wave_selection(self: &Arc<Self>, start: f64, end: f64) {
+        self.commit_range_preview(start, end, None);
+    }
+    pub(super) fn commit_range_preview(
+        self: &Arc<Self>,
+        start: f64,
+        end: f64,
+        timbre_pitch: Option<i8>,
+    ) {
         if !self.available() {
             return;
         }
@@ -647,6 +671,7 @@ impl Controller {
             state.published = None;
             state.drag_requested = false;
             let selection = Selection {
+                timbre_pitch,
                 source,
                 range,
                 revision: state.revision,
@@ -758,10 +783,18 @@ impl Controller {
                         return Err(audiolib_core::Error::Cancelled);
                     }
                     let status = c.audio.status();
-                    c.audio.enqueue_with_ack(AudioCommand::PlayRange {
-                        range: selection.range,
-                        expected_generation: status.generation,
-                    })?
+                    let command = match selection.timbre_pitch {
+                        Some(semitones) => AudioCommand::TimbrePreview {
+                            range: selection.range,
+                            expected_generation: status.generation,
+                            semitones,
+                        },
+                        None => AudioCommand::PlayRange {
+                            range: selection.range,
+                            expected_generation: status.generation,
+                        },
+                    };
+                    c.audio.enqueue_with_ack(command)?
                 };
                 c.wait_audio_confirmation(
                     &completion,

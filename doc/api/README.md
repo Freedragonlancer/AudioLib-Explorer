@@ -385,6 +385,13 @@ audiolib.example.com:8443 {
 |---|---|---|---|---|---|
 | ✅ | GET | `/health` | — | 免鉴权 | `{ "status": "ok" \| "starting" \| "error", "version": "0.6.0-dev.1", "api_version": "v1", "schema_version": 6, "commit": "abc1234" \| "unknown", "message"?: "…", "public_url": "…" \| null }`，见 §6.2 |
 | ✅ | GET | `/library` | `library_info` | — | `LibraryInfo` 字段（含 `database`（仅文件名，如 `library.db`，不暴露服务端完整路径）、`schema_version`、`stats`、`database_bytes`、`wal_bytes`）+ `library_id`、`revision`；`stats` 按 revision 缓存（内存 + 库旁 `<库文件>.stats.json`，重启后立即可用）：revision 变化后若上次计算耗时 >250 ms，先返回上一份统计并在后台重算（计数只可能滞后最近几次写入），否则同步重算；播放记录与元数据修改不影响这些统计，写入后缓存直接沿用到新 revision（不整表重算）；启动时后台预热（库旁缓存已是当前 revision 时跳过）；`database_bytes` = 主库文件 + `-wal` 文件的字节数（库实际占用），`wal_bytes` 为其中 WAL 部分 |
+| ✅ | GET | `/timbre/status` | 派生索引 | 绑定库 | 构建状态和计数，见 §6.12 |
+| ✅ | POST | `/timbre/jobs` | 派生索引 | 绑定库、管理权限 | 构建、暂停、恢复或取消，见 §6.12 |
+| ✅ | POST | `/timbre/search` | 派生索引 | 绑定库、音频特征或引用 | 相似片段，见 §6.12 |
+| ✅ | GET | `/timbre/style/status` | 派生索引 | 绑定库 | Style 128 覆盖情况 |
+| ✅ | POST | `/timbre/style/claim`、`/timbre/style/submit` | 派生索引 | 绑定库、管理权限 | 客户端推理租约与提交 |
+| ✅ | POST | `/timbre/style/seed`、`/timbre/style/search` | 派生索引 | 绑定库 | Style 参考及独立检索 |
+| ✅ | POST | `/timbre/map` | 派生索引 | 绑定库 | DSP 或 Style 三维投影 |
 | ✅ | GET | `/library/snapshot` | `backup_library`（只读导出） | — | SQLite 快照字节，见 §6.1 |
 | ✅ | GET | `/roots` | `folders`（求 `file_count`）+ 根状态缓存 + 扫描历史 | — | `[{ "name", "server_path", "webdav_url": "…" \| null（功能未完善，见 §7）, "file_count": n \| null, "missing_count": n, "online": bool, "status": "checking" \| "online" \| "waking" \| "offline", "status_message": "…" \| null, "checked_at": unix秒 \| null, "last_scan": { … } \| null, "scanning": bool }]`，见 §6.4 |
 | ✅ | POST | `/roots/{name}/check` | 根状态 | 无请求体 | 立即重查该根（最多约 2 秒），返回该根的 `/roots` 条目；未知根名 404 `NOT_FOUND`，见 §6.4 |
@@ -907,6 +914,47 @@ X-AudioLib-Library-Id: <当前库身份>
   修改库另走 `POST /api/vendor-import/{id}/commit`，要求 `Idempotency-Key`。
 - 两种来源均先检查鉴权、`manage_mode`、当前 `X-AudioLib-Library-Id` 和实际库格式的 peer 准入，
   再解析正文/枚举来源；浏览器修改请求仍要求同源。JSON 未知字段、无效正文或超出 1 MiB 返回 400 `VALIDATION`。
+
+### 6.12 音色检索（已实现）
+
+在 `/api/v1` 下使用，须通过既有鉴权并携带当前快照的 `X-AudioLib-Library-Id`。身份缺失或不匹配返回 409。查询与状态需要读权限。任务管理沿用 §6.9 的管理权限和写入兼容性校验。音色索引只存在音频所在端，不出现在库快照中，也不改变业务库 revision。旧服务端没有这三个接口，客户端的常规浏览、文字查找和同步仍走原接口。
+
+- `GET /timbre/status` 返回 `indexed`、`events`、`representatives` 三个已提交计数，以及当前进程的 `checked`、`updated`、`failed`、`running`、`paused`、`cancelled`、`error`。查询状态可初始化空派生库。只查询状态不会启用后台扫描。
+- `POST /timbre/jobs` 接受 JSON 对象 `{"action":"build"}`。其他控制值为 `pause`、`resume`、`cancel`。返回与状态接口相同的结构。首次构建异步读取现有录音，后续构建增量更新。
+- `POST /timbre/search` 请求体最多 65,536 字节，服务端同时处理最多两次音色查询。请求使用 `version: 4`。可组合 `features` 和 `refs`，合计 1–16 项。未知字段和无效版本拒绝处理。禁止提交文件系统路径或 PCM。以下展示引用查询结构，示意的 ID 和 stamp 应由实际记录生成。
+
+```json
+{
+  "version": 4,
+  "refs": [{
+    "id": 83,
+    "stamp": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "range": {"start": 24000, "end": 72000}
+  }],
+  "options": {"mode": "overall", "bias": "auto", "limit": 10, "group_files": true}
+}
+```
+
+引用的 `stamp` 按 [stamp 实现](../../crates/audiolib-db/src/timbre.rs)生成，省略 `range` 取完整音频。外部参考用客户端解码生成的 `features[]`，每项包含长度 384 的无符号字节数组 `values`、长度 8 的字节数组 `tone`、`duration_ms` 和 `peak_hz`。`options` 增加 `dtw`、`transpose`、`explore` 和 `weights`。可用 `mode: "custom"` 启用权重，`mode: "pitch"` 只查音高。选项见 [Agent API](../Rust_Agent_API.md)。结构定义和输入限制见 [DTO](../../crates/audiolib-core/src/timbre.rs)。
+
+响应为数组，每项携带 `id`、`stamp`、`rate`、`events`、`representatives` 和 `matches`。每个匹配的 `ordinal` 和 `representative` 是从 1 开始的原片段编号，`range` 是原始帧区间，`score` 在 0 到 1 之间，`tone` 为八个时间区域的音色比例。每条匹配的 `semitones` 给出候选试听的有符号变调值，限定 0 或 ±3、±5、±7、±12。未开启变调时只接受 0。二次探索由同一服务器完成，先返回新的文件，再返回首轮已见文件，每组内部按分数排序。服务端先检查真实文件访问权限和版本，客户端再次对照快照验证引用和范围。快照已过期时重新同步后查询。试听仍使用既有音频访问协议。
+
+#### 6.12.1 Style 128 与三维星图
+
+[请求结构及校验](../../crates/audiolib-core/src/style.rs)和 [DSP 引用](../../crates/audiolib-core/src/timbre.rs)由服务端和客户端共用。所有请求必须携带当前快照的 `X-AudioLib-Library-Id`。POST 请求为 JSON，正文最多 65,536 字节，读取类 POST 也遵循现有客户端兼容头规则。客户端只传 ID、版本戳、区间或特征。六个新增接口与 DSP 查询共用并发额度。服务端不从 HTTP 接收模型文件或运行库位置。
+
+| 路由 | 输入 | 返回 |
+|---|---|---|
+| GET `/timbre/style/status` | 无正文 | `model` 为固定模型 SHA256。按有效代表段计数，返回 `indexed`、`total`、`leased` |
+| POST `/timbre/style/claim` | `model` 及从 0 开始的 `after` | `token`、`next`、`spectra`、`skipped`、`done`。按顺序返回最多 8 段，下一次原样传回 `next`。单文件未处理完时游标可不变 |
+| POST `/timbre/style/submit` | `model`、`token` 和等长有序 `vectors` | 本批提交的向量数。空数组释放租约。模型、数量、有效期、源版本、访问权限和 DSP 代表数均须匹配 |
+| POST `/timbre/style/seed` | `model` 和一个 `reference`，字段同 DSP 的单个 `refs` 项 | 已建区间返回 `{"Indexed":[...]}`，需要推理的区间返回 `{"Spectra":[...]}`，最多 16 项 |
+| POST `/timbre/style/search` | `model`、1–16 个 `vectors`、0–16 个 `exclude` 引用、`limit`（1–100）、`explore`、`group_files` | 与 DSP 相同的命中数组，`semitones` 为 0 |
+| POST `/timbre/map` | DSP 省略 `model`，Style 提交同一模型哈希。`points` 为 1–100 个命中引用，保留精确帧范围 | `nodes` 按请求顺序返回归一化 `xyz` 和最多四个从 0 开始的近邻行号 |
+
+每个向量为 128 个 JSON 有符号整数，范围 −127 到 127，至少一个值的绝对值为 127。频谱为 1001 × 64 个字节，按时间行优先排列，解码后每格为 `byte * 0.5 - 100` dB。传输顺序为 zlib 再标准 Base64。频谱可能携带可识别的音频内容，应按原有素材访问策略保护。
+
+租约为一次性随机 UUID，有效期 180 秒，作用域为同一个库。任务完成或暂停前按批提交。客户端丢失响应时重新从 0 领取，已提交的部分跳过，过期租约可重新分配。`done` 表示本轮当前游标后没有可领取的批次，其他客户端可能仍持有任务，应使用状态计数确认覆盖。服务器检查格式及归属，无法证明客户端确实按指定权重推理，因此只有可信管理端应获准领取和回传。
 
 ## 7. WebDAV 与音频访问
 
