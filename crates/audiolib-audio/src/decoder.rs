@@ -139,11 +139,24 @@ impl Decoder {
     /// Decode only the consumed, already authorized local file; never consult the
     /// playback registry or reopen an untrusted path. `info` must describe this handle.
     pub(crate) fn open_local_file(file: std::fs::File, info: WavInfo) -> Result<Self> {
+        Self::open_file_with_buffer(file, info, 0)
+    }
+
+    /// Coalesce small decoder reads over SMB. Keep playback and other users unchanged.
+    pub(crate) fn open_analysis(file: std::fs::File, info: WavInfo) -> Result<Self> {
+        Self::open_file_with_buffer(file, info, 512 * 1024)
+    }
+
+    fn open_file_with_buffer(file: std::fs::File, info: WavInfo, capacity: usize) -> Result<Self> {
         let len = file.metadata()?.len();
         Self::open_prepared(info, None, || {
             let mut reader = file.try_clone()?;
             reader.seek(SeekFrom::Start(0))?;
-            Ok((Box::new(reader), len))
+            if capacity > 0 {
+                Ok((Box::new(BufReader::with_capacity(capacity, reader)), len))
+            } else {
+                Ok((Box::new(reader), len))
+            }
         })
     }
 

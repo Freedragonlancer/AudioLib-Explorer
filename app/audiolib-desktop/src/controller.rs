@@ -1567,7 +1567,7 @@ impl Controller {
         controller.reload_tree();
         controller.request_search(ui, true, true);
         controller.init_remote(remote);
-        controller.maintain_timbre();
+
         controller.refresh_library_info();
         controller.init_search_workspace();
         controller.start_artwork_precache();
@@ -3383,7 +3383,7 @@ impl Controller {
                 }
                 c2.refresh_library_info();
                 c2.reload_tree();
-                c2.maintain_timbre();
+
                 if let Some(error) = metadata_warning.filter(|_| succeeded) {
                     let notice = if c2.chinese.load(Ordering::Acquire) {
                         format!("操作已完成，但部分标注尚未保存（未包含在结果中）：{error}")
@@ -7663,6 +7663,14 @@ impl Controller {
         let cancel = ScanCancellation::default();
         *current = Some(cancel.clone());
         let scan_generation = self.scan_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        *self.timbre.scan.lock().unwrap() = self.ui.upgrade().and_then(|ui| {
+            let choice = ui
+                .get_scan_dsp()
+                .then_some((scan_generation, ui.get_scan_style()));
+            ui.set_scan_dsp(false);
+            ui.set_scan_style(false);
+            choice
+        });
         self.scan_validating.store(true, Ordering::Release);
         *self.scan_presentation.lock().unwrap() = None;
         drop(current);
@@ -7949,7 +7957,15 @@ impl Controller {
         ui.set_scan_current_path("".into());
         match result {
             Ok(progress) => {
-                self.maintain_timbre();
+                let choice = self.timbre.scan.lock().unwrap().take();
+                if let Some((id, style)) = choice
+                    && id == scan_generation
+                    && admitted
+                    && progress.state == audiolib_core::ScanState::Completed
+                    && !self.remote_read_only()
+                {
+                    self.index_scanned(ui, progress.session_id, style);
+                }
                 *self.scan_presentation.lock().unwrap() =
                     Some(ScanPresentation::Complete(progress.clone(), full));
                 let message =

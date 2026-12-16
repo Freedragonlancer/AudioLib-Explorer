@@ -54,6 +54,29 @@ pub fn spectrum(mut file: File, range: Range, cancel: &AtomicBool) -> Result<Str
     file.rewind()?;
     let len = file.metadata()?.len();
     let info = crate::wav::read_info_reader(&mut file, len, false, false)?;
+    spectrum_with_info(file, info, range, cancel)
+}
+
+/// Read the WAV header only once per leased file. Cloned handles have a shared cursor,
+/// so intervals from the same file are consumed in order.
+pub fn spectra(mut file: File, ranges: &[Range], cancel: &AtomicBool) -> Result<Vec<String>> {
+    if ranges.is_empty() || ranges.len() > audiolib_core::style::BATCH {
+        return Err(Error::Validation("Invalid Style batch".into()));
+    }
+    file.rewind()?;
+    let len = file.metadata()?.len();
+    let info = crate::wav::read_info_reader(&mut file, len, false, false)?;
+    ranges
+        .iter()
+        .map(|&range| spectrum_with_info(file.try_clone()?, info.clone(), range, cancel))
+        .collect()
+}
+fn spectrum_with_info(
+    file: File,
+    info: crate::wav::WavInfo,
+    range: Range,
+    cancel: &AtomicBool,
+) -> Result<String> {
     let rate = info.metadata.sample_rate;
     let channels = usize::from(info.metadata.channels);
     let end = if range.end == 0 {
@@ -70,7 +93,7 @@ pub fn spectrum(mut file: File, range: Range, cancel: &AtomicBool) -> Result<Str
             "Invalid Style 128 source interval".into(),
         ));
     }
-    let decoder = Decoder::open_local_file(file, info)?;
+    let decoder = Decoder::open_analysis(file, info)?;
     let end = end.min(range.start.saturating_add(u64::from(rate) * 10));
     let mut reader = ResampledDecoder::new_bounded(decoder, RATE48 as u32, range.start, end)?;
     let mut samples = Vec::with_capacity(WINDOW48);

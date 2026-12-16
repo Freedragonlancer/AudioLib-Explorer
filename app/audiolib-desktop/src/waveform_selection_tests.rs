@@ -884,3 +884,154 @@ fn child_timbre_search() {
     assert!(f.ui.get_timbre_references().is_empty());
     assert!(!f.ui.get_timbre_visible());
 }
+
+#[test]
+#[ignore = "requires an explicitly configured local Style 128 encoder"]
+fn joint_timbre_build_pauses_and_resumes_the_selected_folder() {
+    isolated("child_joint_timbre_build");
+}
+
+#[test]
+#[ignore = "isolated child, CUDA/CPU style pack required"]
+fn child_joint_timbre_build() {
+    let f = fixture();
+    let db = f.c.provider();
+    let folder = f.root.join("sounds").join("joint");
+    std::fs::create_dir_all(&folder).unwrap();
+    let wave = wav(
+        &(0..48000)
+            .map(|i| (2000. * (i as f32 * 0.17).sin()) as i16)
+            .collect::<Vec<_>>(),
+        16000,
+    );
+    for i in 0..4 {
+        std::fs::write(folder.join(format!("test-{i}.wav")), &wave).unwrap();
+    }
+    ScanService::new(db.clone())
+        .scan(
+            &folder,
+            &ScanOptions::default(),
+            &ScanCancellation::default(),
+            |_| {},
+        )
+        .unwrap();
+    let id = db.find_folder_by_path(&folder).unwrap().unwrap().id;
+    f.ui.invoke_timbre_action(0, 0);
+    f.ui.set_selected_folder_id(id.to_string().into());
+    f.ui.set_selected_folder_path(folder.display().to_string().into());
+    f.ui.set_timbre_scoped(true);
+    f.ui.invoke_timbre_action(32, 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || weak.unwrap().get_style_indexing());
+    f.ui.invoke_timbre_action(12, 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || {
+        let ui = weak.unwrap();
+        ui.get_style_paused() && !ui.get_index_command_pending()
+    });
+    f.ui.invoke_timbre_action(1, 0);
+    f.ui.invoke_timbre_action(0, 0);
+    assert!(f.ui.get_style_paused());
+    f.ui.invoke_timbre_action(13, 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || {
+        let ui = weak.unwrap();
+        !ui.get_style_indexing() && !ui.get_timbre_indexing()
+    });
+    let index = db.timbre(None).unwrap();
+    let p = index
+        .control(audiolib_core::timbre::Action::Status)
+        .unwrap();
+    assert_eq!(p.folder_id, Some(id));
+    assert_eq!((p.total, p.checked, p.indexed), (4, 4, 4));
+    assert_eq!(
+        index.style_status().unwrap().indexed,
+        4,
+        "{}",
+        f.ui.get_style_coverage()
+    );
+    assert_eq!(f.ui.get_timbre_fraction(), 1.);
+    assert_eq!(f.ui.get_style_fraction(), 1.);
+    f.c.reset_timbre();
+}
+
+#[test]
+fn timbre_scan_opt_in_hybrid_album_and_feedback() {
+    isolated("child_assisted_timbre");
+}
+#[test]
+#[ignore = "isolated child"]
+fn child_assisted_timbre() {
+    let f = fixture();
+    let dir = f.root.join("sounds").join("opt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let signal = wav(
+        &(0..16000)
+            .map(|i| (5000. * (i as f32 * 0.15).sin()) as i16)
+            .collect::<Vec<_>>(),
+        16000,
+    );
+    for name in ["water", "tone", "sound"] {
+        std::fs::write(dir.join(format!("{name}.wav")), &signal).unwrap();
+    }
+    let db = f.c.provider();
+    f.ui.invoke_prepare_scan(0, dir.display().to_string().into());
+    assert!(!f.ui.get_scan_dsp() && !f.ui.get_scan_style());
+    f.ui.invoke_scan_requested(f.ui.get_scan_path());
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_scanning());
+    assert!(db.migrate_timbre(None).unwrap().is_none());
+    f.ui.invoke_prepare_scan(0, dir.display().to_string().into());
+    f.ui.set_scan_dsp(true);
+    f.ui.invoke_scan_requested(f.ui.get_scan_path());
+    let db2 = db.clone();
+    wait_for(&f.ui, move || {
+        db2.migrate_timbre(None).unwrap().is_some_and(|idx| {
+            idx.control(audiolib_core::timbre::Action::Status)
+                .unwrap()
+                .indexed
+                == 3
+        })
+    });
+    assert!(f.ui.get_timbre_visible() && !f.ui.get_scan_dsp());
+    let file = db
+        .timbre_sources(None)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.path.ends_with("water.wav"))
+        .unwrap();
+    let album = db.get_audio(file.id).unwrap().album_id.unwrap();
+    f.ui.set_album_filter_id(album.to_string().into());
+    f.ui.set_album_filter(db.get_album(album).unwrap().name.into());
+    f.ui.set_timbre_album_scope(true);
+    f.ui.set_timbre_only(true);
+    f.ui.set_timbre_keyword("water".into());
+    f.ui.invoke_timbre_action(30, 2);
+    f.ui.invoke_timbre_drop(dir.join("tone.wav").display().to_string().into());
+    f.ui.invoke_timbre_action(6, 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_timbre_busy());
+    assert_eq!(
+        f.ui.get_timbre_rows().row_count(),
+        3,
+        "{}",
+        f.ui.get_timbre_message()
+    );
+    assert_eq!(
+        f.ui.get_timbre_rows().row_data(0).unwrap().name,
+        "water.wav"
+    );
+    f.ui.set_timbre_selected(0);
+    f.ui.invoke_timbre_action(36, 0);
+    assert!(!f.ui.get_timbre_feedback().is_empty());
+    f.ui.invoke_timbre_action(6, 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_timbre_busy());
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 2);
+    f.ui.invoke_timbre_action(37, 0);
+    assert!(f.ui.get_timbre_feedback().is_empty());
+    f.ui.invoke_timbre_action(1, 0);
+    f.ui.invoke_prepare_scan(0, dir.display().to_string().into());
+    assert!(!f.ui.get_scan_dsp() && !f.ui.get_scan_style());
+    f.c.reset_timbre();
+}

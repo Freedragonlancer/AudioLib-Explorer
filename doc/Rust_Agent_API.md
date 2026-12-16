@@ -139,6 +139,35 @@ AudioLibCli agent rate --album-id 7 --clear
 
 ## 按参考音查找
 
+### 相似音频 Agent 工具
+
+优先检查 `agent capabilities` 返回的 `operations`。API v1 保持原有信封。执行 `agent audio_tools` 获取 `tools[]`，各项提供 `name`、`description`、`inputSchema`、`annotations.readOnlyHint`。宿主按名称白名单分派给 `agent <name> --input -`，输入是单个 UTF-8 对象。也可使用下列参数。此入口提供工具描述与处理器，未自动向外部服务注册。固定可信 CLI、数据目录和允许的媒体路径，勿把模型产出的字符串拼接为命令。声音、频谱和短试听均需按敏感素材处理。P3.3 仅有 [AudioReviewer 接口](../crates/audiolib-core/src/similarity.rs)，默认无提供方，不会外发录音或计费。
+
+| 操作名 | 输入与行为 |
+|---|---|
+| `audio_find_similar` | `asset_ref`、`refs` 或 `paths`。默认返回 3 个不同文件。可用 `channel=auto`、`dsp384`、`style128`、`both`。自动模式优先使用可用的两路，检查 `warnings` 中的 `DSP_ONLY` 或 `STYLE_NO_HITS`。两路强制模式需要 Style。支持 `keyword`、库范围、帧选区和原有 DSP 参数。Style 单路不能带 DSP 调节选项。 |
+| `audio_refine` | 保留原查询和范围，附加 `positive_refs` 或 `negative_refs` 完整引用，也可用 `positive`、`negative` 对象数组选择精确片段。正负反馈各最多 8 条，正例和原参考合计不超过 16。 |
+| `audio_analyze` | `asset_ref`、`refs`、`items` 或 `paths`，共 1–12 项。按库内 items、refs 和本地路径的顺序处理，单个 asset_ref 放在最前面。每个输入给出最长有效事件的 `summary` 和原始帧范围。 |
+| `audio_compare` | 至少两个输入，相对于首条返回 `versus_first`。时长、调性及噪声为差值，音高按谱峰比值换算半音，四类轮廓使用平均绝对字节差除以 255。 |
+| `audio_preview_batch` | 库内引用或 `items`，1–12 条。每项 `wav_base64` 解码为 16 kHz 单声道 PCM16 WAV。默认 2000 ms，`preview_ms` 允许 100–5000。以源帧参数限定试听，不足时按原区间结束。 |
+| `audio_index_status` | 同时返回 DSP 和 Style 覆盖。没有建库时为零，不启动任务。 |
+| `audio_index_control` | 写操作，需要用户主动选择。支持 `build`、`joint-build`、`style-build`、`pause`、`resume`、`cancel`。本地 CLI 在当前进程执行，跨进程控制仅适用于服务端 DSP。联合模式本地先 DSP 后 Style，远程由本机跟随服务端任务，客户端退出后不再领取，已提交数据可复用。 |
+
+`folder_id`、`folder_path`、`album_id` 三选一。路径按已有库或当前只读快照中的目录解析，跨机器仅发送 ID。建库只处理指定范围，子目录也包含在内。省略表示所有可访问目录。限定 Style 工作范围时用 `joint-build`，已有 DSP 可复用。限定查询时默认严格过滤，`prefer=true` 时额外允许同一来源的其他候选。关键词只对声学候选加权。旧端不认识范围或融合时不自动发送扩大范围的请求。
+
+```powershell
+AudioLibCli agent audio_tools
+AudioLibCli agent audio_index_status
+AudioLibCli agent audio_find_similar --paths D:\Ref\A0.wav --album-id 18 --prefer --keyword "liquid bubbles" --limit 6
+AudioLibCli agent audio_refine --asset-ref $a0 --positive-refs $like --negative-refs $avoid --channel auto
+AudioLibCli agent audio_compare --refs $a0 --refs $like
+@{items=@(@{asset_ref=$like;start_frame=12000;end_frame=48000});preview_ms=1000} | ConvertTo-Json -Depth 5 | AudioLibCli agent audio_preview_batch --input -
+```
+
+音频查询结果保留 `asset_ref` 和 `matches`，增强结果另含首选区间的 `start_frame`、`end_frame`、`rank_score`、`summary` 和 `evidence`。证据中的各通道提供原始名次与分数，另列范围命中、关键词比例和正负例相似度。源帧范围左闭右开，每个 `items` 或反馈对象需要 `asset_ref`，可选起止帧必须同时给出。不可跨来源复用引用。详情见[以声搜声](Rust_Timbre_Search.md)。
+
+### 兼容命令
+
 `agent timbre` 用音频查找相似片段。先在已有库执行一次 `build`，用 `status` 确认覆盖情况。与 `search` 的关键词条件及排序独立。用 `agent describe timbre` 读取请求结构。下例的库、文件与引用均需换成本机的有效值。
 
 ```powershell

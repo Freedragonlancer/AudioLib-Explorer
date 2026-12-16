@@ -1,6 +1,6 @@
 // app/audiolib-desktop/ui/timbre-panel.slint
 import { ComboBox, ListView } from "std-widgets.slint";
-import { Theme, ThemedCheckBox as CheckBox, ThemedSlider as Slider } from "theme.slint";
+import { Theme, ThemedLineEdit as LineEdit, ThemedCheckBox as CheckBox, ThemedSlider as Slider } from "theme.slint";
 
 export struct TimbreStar { row:int, px:float, py:float, depth:float, kind:int }
 export struct TimbreLink { a:int, b:int, x1:float, y1:float, x2:float, y2:float, near:bool }
@@ -126,7 +126,38 @@ component StarView inherits Rectangle {
     }
 }
 
+component IndexMeter inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> detail;
+    in property <float> ratio;
+    in property <color> tint;
+    spacing:10px * Theme.ui-scale;
+    height:20px * Theme.ui-scale;
+    Text {text:root.title; color:Theme.ink; width:70px * Theme.ui-scale; font-size:Theme.font(12);font-weight:600;vertical-alignment:center;}
+    Rectangle {
+        width:132px * Theme.ui-scale; height:6px * Theme.ui-scale; y:(parent.height - self.height)/2;
+        background:Theme.trough; border-radius:3px * Theme.ui-scale; clip:true;
+        Rectangle {x:0px; width:parent.width * clamp(root.ratio,0,1);background:root.tint; border-radius:parent.border-radius;}
+    }
+    Text {text:root.detail; color:Theme.dim; horizontal-stretch:1; font-size:Theme.font(12);overflow:elide; vertical-alignment:center;}
+}
 export component TimbrePanel inherits Rectangle {
+    in property <bool> dsp-running;
+    in property <bool> style-running;
+    in property <bool> command-pending;
+    in-out property <bool> scoped;
+    in-out property <bool> album-scope;
+    in-out property <bool> only;
+    in property <string> album;
+    in property <bool> hybrid;
+    in-out property <string> keyword;
+    in property <string> feedback;
+    in property <string> folder;
+    in property <string> job-scope;
+    in property <string> speed;
+    in property <float> dsp-fraction;
+    in property <float> style-fraction;
+    in property <string> style-coverage;
     in property <bool> style-mode;
     in property <bool> show-map;
     in property <[TimbreStar]> stars;
@@ -163,10 +194,10 @@ export component TimbrePanel inherits Rectangle {
     callback act(int,int);
     background: Theme.overlay;
     TouchArea { clicked => {root.act(1,0);} }
-    Timer { running: root.visible && root.indexing && !root.style-mode; interval: 1800ms; triggered => {root.act(10,0);} }
+    Timer { running: root.visible && root.dsp-running && !root.command-pending; interval: 1500ms; triggered => {root.act(33,0);} }
     box := Rectangle {
         width: min(parent.width - 24px, (root.show-map ? 1120px : 890px) * Theme.ui-scale);
-        height: min(parent.height - 24px, (root.show-map ? 780px : 710px) * Theme.ui-scale);
+        height: min(parent.height - 24px, (root.show-map ? 860px : 815px) * Theme.ui-scale);
         x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
         clip: true; background: Theme.panel; border-radius: 10px * Theme.ui-scale;
         border-width: 1px; border-color: Theme.strong-border;
@@ -176,19 +207,37 @@ export component TimbrePanel inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px * Theme.ui-scale;
                 Text { text: root.chinese ? "以声搜声" : "Find similar sounds"; color: Theme.ink; font-size: Theme.font(19); font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                Tool { label: "DSP 384"; width: 88px * Theme.ui-scale; primary: !root.style-mode; enabled: !root.busy; clicked => {root.act(30,0);} }
+                Tool { label: "DSP 384"; width: 88px * Theme.ui-scale; primary: !root.style-mode && !root.hybrid; enabled: !root.busy; clicked => {root.act(30,0);} }
                 Tool { label: "Style 128"; width: 88px * Theme.ui-scale; primary: root.style-mode; enabled: !root.busy; clicked => {root.act(30,1);} }
+                Tool { label:root.chinese ? "融合" : "Hybrid"; width:82px * Theme.ui-scale; primary:root.hybrid;enabled:!root.busy;clicked=>{root.act(30,2);} }
                 Tool { label: root.show-map ? (root.chinese ? "列表视图" : "List view") : (root.chinese ? "三维星图" : "3D map"); width: 95px * Theme.ui-scale; enabled: !root.busy; clicked => {root.act(31,0);} }
                 Tool { label: root.chinese ? "关闭" : "Close"; width: 70px * Theme.ui-scale; clicked => {root.act(1,0);} }
             }
             HorizontalLayout {
                 spacing: 6px * Theme.ui-scale;
-                Text {text:root.coverage; color:Theme.dim; font-size:Theme.font(12); vertical-alignment: center; horizontal-stretch:1; overflow:elide;}
-                Tool {label:root.chinese ? "刷新状态" : "Refresh";width:83px * Theme.ui-scale; clicked => {root.act(10,0);} }
-                if !root.indexing: Tool {label:root.style-mode ? (root.chinese ? "本机推理 / 续建" : "Encode / resume") : (root.chinese ? "建立 / 更新索引" : "Build / update");width:124px * Theme.ui-scale;clicked => {root.act(11,0);} }
-                if root.indexing: Tool {label:root.paused ? (root.chinese ? "继续" : "Resume") : (root.chinese ? "暂停" : "Pause");width:76px * Theme.ui-scale;clicked => {root.act(root.paused ? 13 : 12,0);} }
-                if root.indexing: Tool {label:root.chinese ? "停止构建" : "Stop build";width:88px * Theme.ui-scale;clicked => {root.act(14,0);} }
+                Text {text: root.indexing ? (root.paused ? (root.chinese ? "已暂停" : "Paused") : (root.chinese ? "正在建库" : "Indexing")) + "  ·  " + root.job-scope
+                       : root.scoped ? root.folder : root.album-scope ? root.album : (root.chinese ? "全部可访问目录" : "All available folders");
+                    color:Theme.ink; font-size:Theme.font(12); horizontal-stretch:1; vertical-alignment:center;overflow:elide; }
+                if root.speed != "": Text {text: root.speed; color:Theme.dim; font-size:Theme.font(11);vertical-alignment:center;}
+                if root.dsp-running && !root.style-running: Tool { label:root.chinese ? "接入 Style" : "Join Style"; enabled:!root.command-pending; width:96px * Theme.ui-scale; clicked=>{root.act(34,0);} }
+                Tool {label:root.chinese ? "刷新" : "Refresh";width:76px * Theme.ui-scale; enabled:!root.command-pending; clicked => {root.act(10,0);} }
+                if !root.indexing: Tool {label:root.style-mode && !root.scoped && !root.album-scope ? (root.chinese ? "仅补建 Style" : "Style only") : (root.chinese ? "仅建 DSP" : "DSP only");width:112px * Theme.ui-scale;enabled:!root.command-pending; clicked => {root.act(11,0);} }
+                if !root.indexing: Tool {label:root.chinese ? "联合建库 / 续建" : "Build / resume both";primary:true; width:154px * Theme.ui-scale;enabled:!root.command-pending;clicked => {root.act(32,0);} }
+                if root.indexing: Tool {label:root.paused ? (root.chinese ? "继续" : "Resume") : (root.chinese ? "暂停" : "Pause");primary:true;enabled:!root.command-pending; width:86px * Theme.ui-scale;clicked => {root.act(root.paused ? 13 : 12,0);} }
+                if root.indexing: Tool {label:root.chinese ? "停止建库" : "Stop build";width:96px * Theme.ui-scale;enabled:!root.command-pending;clicked => {root.act(14,0);} }
             }
+            HorizontalLayout {spacing:10px * Theme.ui-scale;height:24px * Theme.ui-scale;
+                if root.folder!="" || root.scoped: CheckBox {text:root.chinese ? "选定目录" : "Folder"; checked <=> root.scoped;enabled:!root.busy && !root.command-pending;
+                    toggled=>{if self.checked {root.album-scope=false;}} }
+                if root.album!="" || root.album-scope: CheckBox {text:root.chinese ? "选定专辑" : "Album";checked <=> root.album-scope;enabled:!root.busy && !root.command-pending;
+                    toggled=>{if self.checked {root.scoped=false;}} }
+                if root.scoped || root.album-scope: CheckBox {text:root.chinese ? "检索仅限此范围" : "Restrict results";checked <=> root.only;enabled:!root.busy;}
+                Text {text: root.scoped || root.album-scope ? (root.chinese ? "建库仅此范围 · " : "Build only here · ") + (root.only ? "" : (root.chinese ? "检索优先 " : "Prefer ")) + (root.scoped ? root.folder : root.album)
+                    : (root.chinese ? "可在主界面选中目录或专辑来限定范围。首次建库可能耗时数小时。" : "Select a folder or album in the main window to narrow the scope. Indexing may take hours.");
+                    color:Theme.dim; font-size:Theme.font(11); horizontal-stretch:1;overflow:elide;vertical-alignment:center; }
+            }
+            IndexMeter {title:"DSP 384";detail:root.coverage;ratio:root.dsp-fraction; tint: Theme.accent;}
+            IndexMeter {title:"Style 128";detail:root.style-coverage;ratio:root.style-fraction;tint:#38b7ad;}
             Rectangle { height: 1px; background: Theme.border; }
             HorizontalLayout { spacing: 6px * Theme.ui-scale;
                 Tool {label:root.chinese ? "添加音频…" : "Add audio…";enabled:!root.busy; clicked => {root.act(2,0);} }
@@ -197,7 +246,16 @@ export component TimbrePanel inherits Rectangle {
                 Tool {label:root.chinese ? "清空参考" : "Clear";enabled:root.has-references && !root.busy;clicked => {root.act(5,0);} }
                 Tool {label:root.busy ? (root.chinese ? "取消检索" : "Cancel") : (root.chinese ? "查找相似" : "Search");primary:true;enabled:root.has-references||root.busy;clicked => {root.act(root.busy ? 7 : 6,0);} }
             }
-            Text { text:root.has-references ? root.references : (root.chinese ? "拖入 WAV 或添加参考音。可组合最多 16 条参考，按声音匹配。" : "Drop WAV files or add up to 16 references. Matching uses audio only.");color:root.has-references ? Theme.accent : Theme.dim;font-size:Theme.font(12);height:22px * Theme.ui-scale;overflow:elide;vertical-alignment:center; }
+            Text { text:root.has-references ? root.references : (root.chinese ? "拖入 WAV 或添加参考音。可组合最多 16 条参考，按声音匹配。" : "Drop WAV files or add up to 16 references.");color:root.has-references ? Theme.accent : Theme.dim;font-size:Theme.font(12);height:22px * Theme.ui-scale;overflow:elide;vertical-alignment:center; }
+            HorizontalLayout {spacing:6px * Theme.ui-scale;height:30px * Theme.ui-scale;
+                LineEdit {input-label:root.chinese ? "辅助关键词" : "Keywords";text <=> root.keyword;enabled:!root.busy;
+                    placeholder-text:root.chinese ? "辅助关键词（可选，命中加分）" : "Optional keyword boost";
+                    accepted=>{if root.has-references && !root.busy {root.act(6,0);}} }
+                Tool {label:root.chinese ? "像这条 +" : "More like";width:90px * Theme.ui-scale;enabled:root.selected>=0 && !root.busy;clicked=>{root.act(35,0);}}
+                Tool {label:root.chinese ? "不像这条 −" : "Less like";width:94px * Theme.ui-scale;enabled:root.selected>=0 && !root.busy;clicked=>{root.act(36,0);}}
+                Tool {label:(root.chinese ? "清反馈 " : "Reset ") + root.feedback; width:125px * Theme.ui-scale;enabled:root.feedback!="" && !root.busy;clicked=>{root.act(37,0);}}
+                Tool {label:root.chinese ? "连听前 12 条" : "Play top 12";width:108px * Theme.ui-scale;enabled:root.results.length>0 && !root.busy;clicked=>{root.act(38,0);}}
+            }
             HorizontalLayout {spacing:10px * Theme.ui-scale;
                 if !root.style-mode: ComboBox { model: root.chinese ? ["综合相似","音色","包络","频谱变化","音高","自定权重"] : ["Overall","Timbre","Envelope","Movement","Pitch","Custom mix"];current-index <=> root.mode; width:130px * Theme.ui-scale; }
                 if !root.style-mode: ComboBox { model: root.chinese ? ["自动","偏音调","偏噪声"] : ["Auto","Tonal","Noise"];current-index <=> root.bias; width:108px * Theme.ui-scale; }

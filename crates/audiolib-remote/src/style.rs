@@ -196,15 +196,25 @@ fn alive(cancel: &AtomicBool) -> Result<()> {
 impl Target<'_> {
     /// Coverage is available without inference libraries.
     pub fn status(self) -> Result<Coverage> {
+        self.coverage(None)
+    }
+    fn coverage(self, scope: Option<&str>) -> Result<Coverage> {
         match self {
-            Self::Local(db, _) => db.timbre(None)?.style_status(),
-            Self::Server(client) => client.style_status().map_err(fail),
+            Self::Local(db, _) => match db.migrate_timbre(None)? {
+                Some(index) => index.style_status_in(scope),
+                None if scope.is_none() => Ok(Coverage {
+                    model: MODEL.into(),
+                    ..Default::default()
+                }),
+                None => Err(fail("Unknown audio job")),
+            },
+            Self::Server(client) => client.style_status_in(scope).map_err(fail),
         }
     }
     fn submit(self, job: &Submit) -> Result<usize> {
         match self {
             Self::Local(db, roots) => db
-                .timbre(None)?
+                .existing_timbre(None)?
                 .style_submit(db, job, |s| local_file(s, roots)),
             Self::Server(client) => client.style_submit(job).map_err(fail),
         }
@@ -216,9 +226,57 @@ impl Target<'_> {
         paused: &AtomicBool,
         progress: impl Fn(&Work),
     ) -> Result<Work> {
+        self.encode_missing(None, cancel, paused, progress)
+    }
+
+    /// Consume new DSP publications until the selected job has finished. The encoder stays
+    /// warm while the slower side catches up. No automatic work is scheduled after cancel.
+    pub fn follow(
+        self,
+        job: &str,
+        cancel: &AtomicBool,
+        paused: &AtomicBool,
+        progress: impl Fn(&Work),
+    ) -> Result<Work> {
+        self.encode_missing(Some(job), cancel, paused, progress)
+    }
+
+    fn job_state(self, job: &str) -> Result<audiolib_core::timbre::Progress> {
+        use audiolib_core::timbre::Action;
+        let p = match self {
+            Self::Local(db, _) => db.existing_timbre(None)?.control(Action::Status)?,
+            Self::Server(c) => c.timbre_control(Action::Status).map_err(fail)?,
+        };
+        if p.job.as_deref() != Some(job) || p.cancelled {
+            return Err(Error::Cancelled);
+        }
+        if let Some(err) = p.error {
+            return Err(fail(err));
+        }
+        Ok(p)
+    }
+
+    fn encode_missing(
+        self,
+        scope: Option<&str>,
+        cancel: &AtomicBool,
+        paused: &AtomicBool,
+        progress: impl Fn(&Work),
+    ) -> Result<Work> {
+        use std::time::{Duration, Instant};
         alive(cancel)?;
-        let coverage = self.status()?;
-        if coverage.total == 0 {
+        if let Some(job) = scope {
+            loop {
+                alive(cancel)?;
+                let p = self.job_state(job)?;
+                if !p.running || p.total > 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(350));
+            }
+        }
+        let coverage = self.coverage(scope)?;
+        if scope.is_none() && coverage.total == 0 {
             return Err(fail("build DSP 384 first / 请先建立 DSP 384 索引"));
         }
         let mut work = Work {
@@ -228,26 +286,83 @@ impl Target<'_> {
             spectrum_bytes: 0,
             backend: "idle",
         };
-        if work.coverage.indexed == work.coverage.total {
+        if scope.is_none() && work.coverage.indexed == work.coverage.total {
             return Ok(work);
         }
         progress(&work);
-        let mut encoder = Encoder::open()?;
+        let mut encoder: Option<Encoder> = None;
         let mut after = 0;
+        let mut checked = None;
+        let mut last_coverage = Instant::now();
+        let mut drained = false;
+        let mut waiting = false;
+        let mut published = 0;
         loop {
             alive(cancel)?;
-            while paused.load(Ordering::Acquire) {
-                alive(cancel)?;
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            if paused.load(Ordering::Acquire) {
+                // Finish the in-flight ticket, then take a fresh denominator exactly once.
+                // The DSP job may have published many more clips since the last poll.
+                work.coverage = self.coverage(scope)?;
+                progress(&work);
+                while paused.load(Ordering::Acquire) {
+                    alive(cancel)?;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                checked = None;
+            }
+            if let Some(job) = scope
+                && checked.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(2))
+            {
+                let p = self.job_state(job)?;
+                if p.paused {
+                    std::thread::sleep(Duration::from_millis(750));
+                    continue;
+                }
+                let refresh_total = p.updated != published
+                    && (work.coverage.indexed >= work.coverage.total
+                        || work.coverage.total < 10000);
+                if p.updated != published {
+                    waiting = false;
+                    published = p.updated;
+                }
+                let just_finished = !p.running && !drained;
+                if just_finished {
+                    // Revisit the prefix once: earlier missing IDs can be committed after later cached IDs.
+                    drained = true;
+                    after = 0;
+                }
+                checked = Some(Instant::now());
+                if refresh_total
+                    || last_coverage.elapsed() >= Duration::from_secs(6)
+                    || just_finished
+                {
+                    waiting = false;
+                    work.coverage = self.coverage(scope)?;
+                    last_coverage = Instant::now();
+                    progress(&work);
+                }
+            }
+            if waiting && !drained {
+                // A caught-up worker only needs another claim after publication or a periodic
+                // retry, e.g. for an expired lease. Do not repeatedly scan a cached suffix.
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
             }
             let batch = match self {
-                Self::Local(db, roots) => {
-                    db.timbre(None)?
-                        .style_claim(db, after, |s| local_file(s, roots), cancel)?
-                }
-                Self::Server(client) => client.style_claim(after).map_err(fail)?,
+                Self::Local(db, roots) => db.existing_timbre(None)?.style_claim_in(
+                    db,
+                    after,
+                    scope,
+                    |s| local_file(s, roots),
+                    cancel,
+                )?,
+                Self::Server(client) => client.style_claim_in(after, scope).map_err(fail)?,
             };
             if batch.done {
+                if scope.is_some() && !drained {
+                    waiting = true;
+                    continue;
+                }
                 break;
             }
             after = batch.next;
@@ -259,6 +374,10 @@ impl Target<'_> {
                     vectors: vec![],
                 };
                 let result = (|| {
+                    if encoder.is_none() {
+                        encoder = Some(Encoder::open()?);
+                    }
+                    let encoder = encoder.as_mut().unwrap();
                     for s in batch.spectra {
                         alive(cancel)?;
                         work.spectrum_bytes += s.len() as u64;
@@ -273,11 +392,12 @@ impl Target<'_> {
                 })? as u64;
                 work.processed += n;
                 work.coverage.indexed += n;
-                work.backend = encoder.backend();
+                work.coverage.total = work.coverage.total.max(work.coverage.indexed);
+                work.backend = encoder.as_ref().unwrap().backend();
             }
             progress(&work);
         }
-        work.coverage = self.status()?;
+        work.coverage = self.coverage(scope)?;
         Ok(work)
     }
     /// Use stored library references directly. External WAVs and new selections stay on the client for inference.
@@ -288,6 +408,24 @@ impl Target<'_> {
         range: Range,
         cancel: &AtomicBool,
     ) -> Result<Vec<Hit>> {
+        let request = self.prepare_search(q, paths, range, cancel)?;
+        match self {
+            Self::Local(db, roots) => db.existing_timbre(None)?.style_search(
+                db,
+                &request,
+                |s| local_file(s, roots),
+                cancel,
+            ),
+            Self::Server(client) => client.style_search(&request).map_err(fail),
+        }
+    }
+    fn prepare_search(
+        self,
+        q: &Query,
+        paths: &[PathBuf],
+        range: Range,
+        cancel: &AtomicBool,
+    ) -> Result<Search> {
         let n = paths.len() + q.refs.len();
         if !q.features.is_empty() {
             return Err(fail("DSP reference only / 请切换到 DSP 384 或重新导入 WAV"));
@@ -308,7 +446,7 @@ impl Target<'_> {
             } else {
                 let reference = &q.refs[i - paths.len()];
                 match self {
-                    Self::Local(db, roots) => db.timbre(None)?.style_seed(
+                    Self::Local(db, roots) => db.existing_timbre(None)?.style_seed(
                         db,
                         reference,
                         |s| local_file(s, roots),
@@ -339,12 +477,76 @@ impl Target<'_> {
             explore: q.options.explore,
             group_files: q.options.group_files,
         };
+        Ok(request)
+    }
+    /// Both tracks share one source identity. Inference stays on this client.
+    pub fn assist(
+        self,
+        q: &Query,
+        paths: &[PathBuf],
+        range: Range,
+        hints: audiolib_core::similarity::Hints,
+        cancel: &AtomicBool,
+    ) -> Result<audiolib_core::similarity::Response> {
+        use audiolib_core::similarity::{Channel, Request};
+        hints.validate()?;
+        let mut query = q.clone();
+        for r in &hints.positive {
+            if !query.refs.contains(r) {
+                query.refs.push(r.clone());
+            }
+        }
+        if query.refs.len() + query.features.len() + paths.len() > MAX_REFERENCES {
+            return Err(fail("Too many reference sounds"));
+        }
+        let style = if hints.channel == Channel::Dsp384
+            || (hints.channel == Channel::Auto
+                && (!query.features.is_empty() || self.status()?.indexed == 0))
+        {
+            None
+        } else {
+            match self.prepare_search(&query, paths, range, cancel) {
+                Ok(s) => Some(s),
+                Err(Error::Validation(msg))
+                    if hints.channel == Channel::Auto
+                        && msg.contains("client model pack not configured") =>
+                {
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        alive(cancel)?;
+        audiolib_audio::timbre::add_references(&mut query, paths, range, cancel)?;
+        let req = Request {
+            query,
+            style,
+            hints,
+        };
         match self {
             Self::Local(db, roots) => {
-                db.timbre(None)?
-                    .style_search(db, &request, |s| local_file(s, roots), cancel)
+                db.existing_timbre(None)?
+                    .assist(db, &req, |s| local_file(s, roots), cancel)
             }
-            Self::Server(client) => client.style_search(&request).map_err(fail),
+            Self::Server(c) => c
+                .audio_assist(&req)
+                .map_err(|e| Error::Validation(e.to_string())),
+        }
+    }
+    /// Fetch explicit previews or acoustic summaries, without downloading whole remote files.
+    pub fn clips(
+        self,
+        req: &audiolib_core::similarity::Clips,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<audiolib_core::similarity::Clip>> {
+        alive(cancel)?;
+        match self {
+            Self::Local(db, roots) => {
+                audiolib_db::timbre::clips(db, req, |s| local_file(s, roots), cancel)
+            }
+            Self::Server(c) => c
+                .audio_clips(req)
+                .map_err(|e| Error::Validation(e.to_string())),
         }
     }
     /// Compute a result-local 3D map in the selected channel without downloading the index.
@@ -365,7 +567,7 @@ impl Target<'_> {
         };
         match self {
             Self::Local(db, roots) => {
-                db.timbre(None)?
+                db.existing_timbre(None)?
                     .timbre_map(db, &request, |s| local_file(s, roots), cancel)
             }
             Self::Server(client) => client.timbre_map(&request).map_err(fail),

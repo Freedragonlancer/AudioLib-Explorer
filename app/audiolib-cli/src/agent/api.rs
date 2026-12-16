@@ -7,6 +7,14 @@ pub(super) const OPS: &[&str] = &[
     "dsp",
     "capabilities",
     "timbre",
+    "audio_tools",
+    "audio_analyze",
+    "audio_compare",
+    "audio_find_similar",
+    "audio_refine",
+    "audio_preview_batch",
+    "audio_index_status",
+    "audio_index_control",
     "describe",
     "libraries",
     "stats",
@@ -56,7 +64,13 @@ pub(super) fn describe(op: &str) -> Result<Value> {
     let mut f = json!({});
     if !matches!(
         op,
-        "capabilities" | "describe" | "libraries" | "skill" | "suggest" | "reapeaks"
+        "capabilities"
+            | "describe"
+            | "libraries"
+            | "skill"
+            | "suggest"
+            | "reapeaks"
+            | "audio_tools"
     ) {
         f["source"] = s.clone();
     }
@@ -67,9 +81,12 @@ pub(super) fn describe(op: &str) -> Result<Value> {
     let score = json!({"type":["number","null"],"minimum":0,"maximum":10,"multipleOf":0.1,
         "description":"Optional hint for this folder or album. For selection, treat 0.0 and null as unrated by default. Ratings do not change search order."});
     match op {
-        "timbre" => {
-            f["action"] = json!({"type":"string","enum":["status","build","pause","resume","cancel","search","send","style-status","style-build"]});
-            required.push("action");
+        "timbre" | "audio_find_similar" | "audio_refine" => {
+            if op == "timbre" {
+                f["action"] = json!({"type":"string","enum":["status","build","pause","resume","cancel","search","send","style-status","style-build","joint-build"]});
+                required.push("action");
+            }
+            super::similarity::search_schema(&mut f);
             f["paths"] = json!({"type":"array","items":s,"maxItems":16});
             f["refs"] = json!({"type":"array","items":s,"maxItems":16});
             f["start_frame"] = json!({"type":"integer","minimum":0});
@@ -91,7 +108,32 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             ] {
                 f[key] = b.clone();
             }
-            example = json!({"action":"search","paths":["example.wav"],"limit":10});
+            example = if op == "timbre" {
+                json!({"action":"search","paths":["example.wav"],"limit":10})
+            } else if op == "audio_refine" {
+                json!({"asset_ref":"<reference>","positive_refs":["<example>"],"limit":3})
+            } else {
+                json!({"asset_ref":"<reference>","channel":"auto","limit":3})
+            };
+            out["properties"] = json!({"results":{"type":"array","items":{"type":"object"}},"returned_count":{"type":"integer"},"source_key":{"type":"string"}});
+        }
+        "audio_index_control" => {
+            super::similarity::scope_schema(&mut f);
+            f["action"] = json!({"type":"string","enum":["build","joint-build","style-build","pause","resume","cancel"]});
+            required.push("action");
+            example = json!({"action":"build","album_id":1});
+        }
+        "audio_analyze" | "audio_compare" | "audio_preview_batch" => {
+            super::similarity::clip_schema(&mut f, op);
+            example = if op == "audio_compare" {
+                json!({"refs":["<A0>","<A1>"]})
+            } else {
+                json!({"asset_ref":"<reference>"})
+            };
+            out["properties"] = json!({"items":{"type":"array","items":{"type":"object"}},"source_key":{"type":"string"}});
+        }
+        "audio_tools" => {
+            out["properties"] = json!({"tools":{"type":"array"}});
         }
         "index" | "search" | "ai-search" | "suggest" => {
             if op != "suggest" {

@@ -52,6 +52,7 @@ mod snapshot_schema9;
 mod space;
 pub mod sqlite_engine;
 mod sqlite_mmap;
+mod timbre_plan;
 pub mod vendor_import;
 mod wal;
 pub use wal::CheckpointStage;
@@ -3236,6 +3237,17 @@ impl DataProvider for SqliteProvider {
         .map_err(db_error)?
         .collect::<rusqlite::Result<_>>()
         .map_err(db_error)
+    }
+    fn timbre_plan(
+        &self,
+        roots: &[std::path::PathBuf],
+        scope: audiolib_core::similarity::Scope,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<i64>> {
+        timbre_plan::select(self, roots, scope, cancel)
+    }
+    fn timbre_page(&self, ids: &[i64]) -> Result<Vec<audiolib_core::timbre::Source>> {
+        timbre_plan::page(self, ids)
     }
     fn get_audio(&self, id: i64) -> Result<AudioFile> {
         let reader = self.reader()?;

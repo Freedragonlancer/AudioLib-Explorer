@@ -252,7 +252,22 @@ pub struct Hit {
 }
 /// Cancellable indexing job status and persistent coverage.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Progress {
+    /// Unique job used to bind a client's Style worker to exactly this DSP selection.
+    pub job: Option<String>,
+    /// Optional library folder including descendants.
+    pub folder_id: Option<i64>,
+    /// Library album when indexing only an album.
+    pub album_id: Option<i64>,
+    /// Eligible source count. Unknown on older servers and during planning.
+    pub total: u64,
+    /// Bounded analysis concurrency.
+    pub workers: u32,
+    /// Size of successfully analyzed inputs, excluding cache hits.
+    pub input_bytes: u64,
+    /// Time spent running, excluding explicit pauses.
+    pub elapsed_ms: u64,
     pub indexed: u64,
     pub events: u64,
     pub representatives: u64,

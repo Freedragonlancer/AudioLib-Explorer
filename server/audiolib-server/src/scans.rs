@@ -727,9 +727,6 @@ fn run_scan(
     // are released. Otherwise an immediate retry can hit the old settings lease
     // or scan slot even though the preceding request already reported failure.
     drop(cleanup);
-    if result.is_ok() && job.session_id() > 0 {
-        state.refresh_timbre_if_enabled();
-    }
     if let Some(sender) = sender.take() {
         let error = result
             .err()
