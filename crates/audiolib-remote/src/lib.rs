@@ -70,6 +70,7 @@ mod route;
 mod secrets;
 mod snapshot_transfer;
 mod stream;
+pub mod style;
 mod sync;
 #[cfg(test)]
 mod test_server;

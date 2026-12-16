@@ -102,6 +102,8 @@ mod search_tasks;
 mod search_v2_ux;
 #[path = "status_feedback.rs"]
 mod status_feedback;
+#[path = "timbre.rs"]
+mod timbre;
 #[path = "waveform_selection.rs"]
 mod waveform_selection;
 
@@ -1045,6 +1047,7 @@ impl Drop for ActiveDialogGuard {
 pub struct Controller {
     themes: design_theme::Runtime,
     ai: ai_search::Runtime,
+    timbre: timbre::Runtime,
     agent_jobs: agent_control::Jobs,
     ui: slint::Weak<AppWindow>,
     sqlite: RwLock<Arc<SqliteProvider>>,
@@ -1396,6 +1399,7 @@ impl Controller {
         let controller = Arc::new(Self {
             themes: Default::default(),
             ai: ai_search::Runtime::default(),
+            timbre: Default::default(),
             agent_jobs: agent_control::Jobs::default(),
             ui: ui.as_weak(),
             sqlite: RwLock::new(sqlite),
@@ -1563,6 +1567,7 @@ impl Controller {
         controller.reload_tree();
         controller.request_search(ui, true, true);
         controller.init_remote(remote);
+        controller.maintain_timbre();
         controller.refresh_library_info();
         controller.init_search_workspace();
         controller.start_artwork_precache();
@@ -1577,6 +1582,7 @@ impl Controller {
         self.bind_design_themes(ui);
         ui.on_valid_rating(|value| audiolib_core::ratings::Rating::parse(&value).is_some());
         self.bind_ai_search(ui);
+        self.bind_timbre(ui);
         self.bind_artwork(ui);
         self.bind_search_v2_ux(ui);
         self.bind_wave_selection(ui);
@@ -2673,6 +2679,7 @@ impl Controller {
     }
 
     fn invalidate_reads_for_operation(&self, preserve_waveforms: bool) {
+        self.reset_timbre();
         if let Some(ui) = self.ui.upgrade() {
             ui.set_folder_counts_pending(false);
         }
@@ -3376,6 +3383,7 @@ impl Controller {
                 }
                 c2.refresh_library_info();
                 c2.reload_tree();
+                c2.maintain_timbre();
                 if let Some(error) = metadata_warning.filter(|_| succeeded) {
                     let notice = if c2.chinese.load(Ordering::Acquire) {
                         format!("操作已完成，但部分标注尚未保存（未包含在结果中）：{error}")
@@ -6946,6 +6954,7 @@ impl Controller {
             }
             ui.set_waveform_ready(true);
             ui.set_waveform_info(info.into());
+            c2.apply_timbre_range(&ui, &job.source.file);
         });
     }
 
@@ -7940,6 +7949,7 @@ impl Controller {
         ui.set_scan_current_path("".into());
         match result {
             Ok(progress) => {
+                self.maintain_timbre();
                 *self.scan_presentation.lock().unwrap() =
                     Some(ScanPresentation::Complete(progress.clone(), full));
                 let message =
@@ -8966,6 +8976,7 @@ impl Controller {
 
     /// Stop background workers before the desktop event loop is dropped.
     pub fn shutdown(&self) {
+        self.reset_timbre();
         self.ai.cancel();
         if let Err(error) = self.ai.wait_saves() {
             tracing::warn!(%error, "Save AI settings during shutdown");

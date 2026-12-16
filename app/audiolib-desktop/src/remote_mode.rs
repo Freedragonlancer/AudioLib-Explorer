@@ -272,7 +272,7 @@ struct RevisionPoll {
 /// The owned server destination captured together with a drag's database provider.
 pub(super) struct RemoteDragSource {
     state: CacheState,
-    client: RemoteClient,
+    pub(super) client: RemoteClient,
     cache_directory: PathBuf,
 }
 

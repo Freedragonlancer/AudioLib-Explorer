@@ -16,6 +16,7 @@ fn main() {
     )
     .expect("compile AudioLib desktop UI");
     println!("cargo:rerun-if-changed=ui/app-window.slint");
+    println!("cargo:rerun-if-changed=ui/timbre-panel.slint");
     println!("cargo:rerun-if-changed=ui/appearance-editor.slint");
     println!("cargo:rerun-if-changed=ui/settings-widgets.slint");
     println!("cargo:rerun-if-changed=ui/folder-breadcrumbs.slint");

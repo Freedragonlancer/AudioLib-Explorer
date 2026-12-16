@@ -22,6 +22,7 @@ mod source;
 mod spectral;
 #[cfg(test)]
 mod tests;
+pub mod timbre;
 mod vorbis_metadata;
 mod wav;
 mod wav_metadata;

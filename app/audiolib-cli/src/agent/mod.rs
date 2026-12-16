@@ -9,6 +9,7 @@ mod search;
 mod skill;
 mod source;
 mod theme;
+mod timbre;
 mod waveform;
 use super::{
     AppConfig, Arc, AtomicBool, DataProvider, Instant, PathBuf, SqliteProvider, Value, json,
@@ -122,6 +123,13 @@ fn execute(
     cancel: &Arc<AtomicBool>,
 ) -> Result<Value> {
     match op {
+        "timbre" if input["action"] == "send" => {
+            ensure!(
+                database.is_none(),
+                "INVALID_INPUT: send targets the active desktop"
+            );
+            return timbre::send(input, cancel);
+        }
         "dsp" => return dsp::run(input, database, cancel),
         "reapeaks" => return reapeaks::read(input, cancel),
         "describe" => return api::describe(input["operation"].as_str().unwrap()),
@@ -215,6 +223,7 @@ fn execute(
     let offset = input["offset"].as_u64().unwrap_or_default() as usize;
     match op {
         "search" | "ai-search" => search::search(&lib, input, op == "ai-search", cancel),
+        "timbre" => timbre::run(&lib, input, cancel),
         "index" => search::catalog(&lib, input, cancel),
         "rate" => rate::run(&lib, input, cancel),
         "stats" => Ok(json!(lib.db.stats()?)),

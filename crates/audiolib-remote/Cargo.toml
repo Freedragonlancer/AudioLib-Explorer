@@ -6,10 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+# Optional local inference. No runtime download, link-time ORT or server provider.
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dynamic", "api-23", "cuda"] }
 audiolib-audio = { path = "../audiolib-audio", default-features = false }
 audiolib-ai = { path = "../audiolib-ai" }
 audiolib-core = { path = "../audiolib-core" }
-audiolib-db = { path = "../audiolib-db", default-features = false }
+audiolib-db = { path = "../audiolib-db", default-features = false, features = ["scanner"] }
 audiolib-windows = { path = "../audiolib-windows" }
 rusqlite.workspace = true
 serde.workspace = true

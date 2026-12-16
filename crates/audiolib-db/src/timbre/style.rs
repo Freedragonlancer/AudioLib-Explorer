@@ -1,0 +1,821 @@
+// crates/audiolib-db/src/timbre/style.rs
+//! Optional companion store. DSP schema 3 stays readable by clients with no style support.
+use super::*;
+use audiolib_core::style::{self as api, BATCH, MODEL, Vector, WIDTH};
+use audiolib_core::timbre::{Hit, Match, Reference};
+use rusqlite::{OpenFlags, TransactionBehavior};
+use std::time::SystemTime;
+const APP: i64 = 0x414c5331;
+const VERSION: i64 = 2;
+const SCHEMA:&str="CREATE TABLE info(owner TEXT PRIMARY KEY,model TEXT NOT NULL,dsp INTEGER NOT NULL,epoch INTEGER NOT NULL) WITHOUT ROWID;
+ CREATE TABLE embeddings(id INTEGER PRIMARY KEY,stamp TEXT NOT NULL,mtime INTEGER NOT NULL,expected INTEGER NOT NULL,data BLOB NOT NULL);";
+const UPGRADE: &str = "ALTER TABLE embeddings ADD COLUMN token TEXT;
+ ALTER TABLE embeddings ADD COLUMN expires INTEGER NOT NULL DEFAULT 0;
+ ALTER TABLE embeddings ADD COLUMN quota INTEGER NOT NULL DEFAULT 0;
+ CREATE INDEX embedding_ticket ON embeddings(token) WHERE token IS NOT NULL;";
+fn invalid() -> Error {
+    Error::Validation("Incompatible or corrupt Style 128 index".into())
+}
+fn stale() -> Error {
+    Error::Validation("Style 128 source or lease changed; refresh the library".into())
+}
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+fn check(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+fn check_schema(c: &Connection, owner: &str, v: i64) -> Result<(String, u32)> {
+    if v > VERSION {
+        return Err(Error::NewerDatabase {
+            what: "Style 128".into(),
+            found: v,
+            supported: VERSION,
+        });
+    }
+    if !(1..=VERSION).contains(&v)
+        || c.pragma_query_value(None, "application_id", |r| r.get::<_, i64>(0))
+            .map_err(db_error)?
+            != APP
+    {
+        return Err(invalid());
+    }
+    let extra:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') OR (type='table' AND name NOT IN ('info','embeddings') AND name NOT LIKE 'sqlite_%'))",[],|r|r.get(0)).map_err(db_error)?;
+    let expected = [
+        "id", "stamp", "mtime", "expected", "data", "token", "expires", "quota",
+    ];
+    if extra
+        || c.prepare("SELECT * FROM embeddings LIMIT 0")
+            .map_err(db_error)?
+            .column_names()
+            != expected[..if v == 1 { 5 } else { 8 }]
+        || c.prepare("SELECT * FROM info LIMIT 0")
+            .map_err(db_error)?
+            .column_names()
+            != ["owner", "model", "dsp", "epoch"]
+    {
+        return Err(invalid());
+    }
+    let (id, model, dsp, n): (String, String, u32, i64) = c
+        .query_row("SELECT owner,model,dsp,count(*) FROM info", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .map_err(db_error)?;
+    if n != 1 || id != owner || dsp > timbre::VERSION || model != MODEL {
+        return Err(invalid());
+    }
+    Ok((model, dsp))
+}
+impl Index {
+    fn style_path(&self) -> PathBuf {
+        self.path.with_extension("style128.db")
+    }
+    pub(super) fn upgrade_style(&self) -> Result<()> {
+        if self.style_path().try_exists()? {
+            self.style_connection()?;
+        }
+        Ok(())
+    }
+    pub(super) fn style_connection(&self) -> Result<Connection> {
+        let path = self.style_path();
+        let new = !path.try_exists()?;
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        if new {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
+        let mut c = Connection::open_with_flags(path, flags).map_err(db_error)?;
+        c.busy_timeout(Duration::from_secs(4)).map_err(db_error)?;
+        c.pragma_update(None, "trusted_schema", false)
+            .map_err(db_error)?;
+        let version = |conn: &Connection| {
+            conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .map_err(db_error)
+        };
+        let v = version(&c)?;
+        if v != VERSION || check_schema(&c, &self.owner, v)?.1 != timbre::VERSION {
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db_error)?;
+            let mut v = version(&tx)?;
+            if new && v == 0 {
+                let empty:bool=tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema) AND (SELECT application_id FROM pragma_application_id)=0",[],|r|r.get(0)).map_err(db_error)?;
+                if !empty {
+                    return Err(invalid());
+                }
+                tx.execute_batch(SCHEMA).map_err(db_error)?;
+                tx.pragma_update(None, "application_id", APP)
+                    .map_err(db_error)?;
+                tx.execute(
+                    "INSERT INTO info VALUES(?1,?2,?3,0)",
+                    params![self.owner, MODEL, timbre::VERSION],
+                )
+                .map_err(db_error)?;
+                v = 1;
+            }
+            let (_, dsp) = check_schema(&tx, &self.owner, v)?;
+            if v == 1 {
+                tx.execute_batch(UPGRADE).map_err(db_error)?;
+            }
+            if dsp < timbre::VERSION {
+                tx.execute("DELETE FROM embeddings", []).map_err(db_error)?;
+                tx.execute("UPDATE info SET dsp=?1,epoch=epoch+1", [timbre::VERSION])
+                    .map_err(db_error)?;
+            }
+            tx.pragma_update(None, "user_version", VERSION)
+                .map_err(db_error)?;
+            check_schema(&tx, &self.owner, VERSION)?;
+            tx.commit().map_err(db_error)?;
+            c.execute_batch("PRAGMA journal_mode=WAL;")
+                .map_err(db_error)?;
+        }
+        // Only attach this provider's validated DSP store. No user or HTTP path enters SQL.
+        drop(self.connection()?);
+        c.execute(
+            "ATTACH DATABASE ?1 AS dsp",
+            [self.path.to_str().ok_or_else(invalid)?],
+        )
+        .map_err(db_error)?;
+        let ok: bool = c
+            .query_row(
+                "SELECT owner=?1 AND feature=?2 FROM dsp.timbre_meta",
+                params![self.owner, timbre::VERSION],
+                |r| r.get(0),
+            )
+            .map_err(db_error)?;
+        if !ok {
+            return Err(invalid());
+        }
+        Ok(c)
+    }
+    /// Count only rows which still match an indexed, present source.
+    pub fn style_status(&self) -> Result<api::Coverage> {
+        let mut conn = self.style_connection()?;
+        let c = conn.transaction().map_err(db_error)?;
+        let (indexed,leased):(i64,i64)=c.query_row("SELECT coalesce(sum(length(e.data)/?1),0),coalesce(sum(CASE WHEN e.expires>?2 THEN e.quota ELSE 0 END),0)
+          FROM embeddings e JOIN dsp.sounds s ON s.id=e.id AND s.stamp=e.stamp AND s.mtime=e.mtime AND length(s.heads)=e.expected*?3",
+          params![WIDTH as i64,now(),codec::FULL as i64],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?;
+        let total: i64 = c
+            .query_row(
+                "SELECT head_bytes/?1 FROM dsp.timbre_meta",
+                [codec::FULL as i64],
+                |r| r.get(0),
+            )
+            .map_err(db_error)?;
+        if indexed < 0 || leased < 0 || indexed.saturating_add(leased) > total {
+            return Err(invalid());
+        }
+        Ok(api::Coverage {
+            model: MODEL.into(),
+            indexed: indexed as u64,
+            total: total as u64,
+            leased: leased as u64,
+        })
+    }
+}
+
+struct Task {
+    id: i64,
+    stamp: String,
+    mtime: i64,
+    quota: usize,
+    ranges: Vec<Range>,
+}
+
+impl Index {
+    fn reserve_style(&self, after: i64) -> Result<(String, Vec<Task>, i64)> {
+        let mut c = self.style_connection()?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let token = uuid::Uuid::new_v4().to_string();
+        let mut left = BATCH;
+        let mut cursor = after;
+        let mut tasks = vec![];
+        let mut stmt=tx.prepare("SELECT s.id,s.stamp,s.mtime,s.frames,s.heads,coalesce(length(e.data),0)
+            FROM dsp.sounds s LEFT JOIN embeddings e ON s.id=e.id AND s.stamp=e.stamp AND s.mtime=e.mtime AND length(s.heads)=e.expected*?1
+            WHERE s.id>?2 AND length(s.heads)>0 AND (e.id IS NULL OR (length(e.data)<e.expected*?3 AND e.expires<=?4))
+            ORDER BY s.id LIMIT ?5").map_err(db_error)?;
+        let mut rows = stmt
+            .query(params![
+                codec::FULL as i64,
+                after,
+                WIDTH as i64,
+                now(),
+                BATCH as i64
+            ])
+            .map_err(db_error)?;
+        while left > 0 {
+            let Some(r) = rows.next().map_err(db_error)? else {
+                break;
+            };
+            let id: i64 = r.get(0).map_err(db_error)?;
+            let key: String = r.get(1).map_err(db_error)?;
+            let mtime: i64 = r.get(2).map_err(db_error)?;
+            let frames =
+                u64::try_from(r.get::<_, i64>(3).map_err(db_error)?).map_err(|_| invalid())?;
+            let heads: Vec<u8> = r.get(4).map_err(db_error)?;
+            let used = r.get::<_, u32>(5).map_err(db_error)? as usize;
+            let count = heads.len() / codec::FULL;
+            if !used.is_multiple_of(WIDTH)
+                || !heads.len().is_multiple_of(codec::FULL)
+                || count > codec::MAX_EVENTS
+                || used / WIDTH >= count
+            {
+                return Err(invalid());
+            }
+            let quota = left.min(count - used / WIDTH);
+            let ranges = heads
+                .chunks_exact(codec::FULL)
+                .skip(used / WIDTH)
+                .take(quota)
+                .map(|h| {
+                    let start = u64::from_le_bytes(h[..8].try_into().unwrap());
+                    let end = start
+                        .checked_add(u64::from(u32::from_le_bytes(h[8..12].try_into().unwrap())))
+                        .ok_or_else(invalid)?;
+                    if end > frames || start >= end {
+                        return Err(invalid());
+                    }
+                    Ok(Range { start, end })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            cursor = if used / WIDTH + quota == count {
+                id
+            } else {
+                id - 1
+            };
+            left -= quota;
+            tasks.push((
+                Task {
+                    id,
+                    stamp: key,
+                    mtime,
+                    quota,
+                    ranges,
+                },
+                count,
+            ));
+        }
+        drop(rows);
+        drop(stmt);
+        for (task, count) in &tasks {
+            tx.execute("INSERT INTO embeddings(id,stamp,mtime,expected,data,token,expires,quota) VALUES(?1,?2,?3,?4,X'',?5,?6,?7)
+                ON CONFLICT(id) DO UPDATE SET data=CASE WHEN stamp=excluded.stamp AND mtime=excluded.mtime AND expected=excluded.expected THEN data ELSE X'' END,
+                stamp=excluded.stamp,mtime=excluded.mtime,expected=excluded.expected,token=excluded.token,expires=excluded.expires,quota=excluded.quota",
+                params![task.id,task.stamp,task.mtime,*count as i64,token,now()+180,task.quota as i64]).map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)?;
+        Ok((
+            token,
+            tasks.into_iter().map(|(task, _)| task).collect(),
+            cursor,
+        ))
+    }
+    /// Lease up to eight representatives. Decode only after releasing the SQLite writer.
+    pub fn style_claim(
+        &self,
+        db: &dyn DataProvider,
+        after: i64,
+        open: impl Fn(&Source) -> Result<File>,
+        cancel: &AtomicBool,
+    ) -> Result<api::Batch> {
+        if after < 0 {
+            return Err(invalid());
+        }
+        check(cancel)?;
+        let (token, tasks, mut next) = self.reserve_style(after)?;
+        let done = tasks.is_empty();
+        let mut skipped = 0;
+        let mut spectra = Vec::new();
+        for task in tasks {
+            let result = (|| {
+                let file = verified_file(db, task.id, &task.stamp, Some(task.mtime), &open)?;
+                let mut items = vec![];
+                for range in task.ranges {
+                    check(cancel)?;
+                    items.push(audiolib_audio::timbre::style::spectrum(
+                        file.try_clone()?,
+                        range,
+                        cancel,
+                    )?);
+                }
+                Ok(items)
+            })();
+            match result {
+                Ok(mut items) => spectra.append(&mut items),
+                Err(Error::Cancelled) => {
+                    self.release(&token, None)?;
+                    return Err(Error::Cancelled);
+                }
+                Err(_) => {
+                    self.release(&token, Some(task.id))?;
+                    skipped += 1;
+                    next = next.max(task.id);
+                }
+            }
+        }
+        Ok(api::Batch {
+            token,
+            next,
+            done,
+            skipped,
+            spectra,
+        })
+    }
+    fn release(&self, token: &str, id: Option<i64>) -> Result<()> {
+        self.style_connection()?.execute("UPDATE embeddings SET token=NULL,expires=0,quota=0 WHERE token=?1 AND (?2 IS NULL OR id=?2)",params![token,id]).map_err(db_error)?;
+        Ok(())
+    }
+    /// Commit the entire inference batch or none. Tokens, ownership and source versions are rechecked.
+    pub fn style_submit(
+        &self,
+        db: &dyn DataProvider,
+        input: &api::Submit,
+        open: impl Fn(&Source) -> Result<File>,
+    ) -> Result<usize> {
+        api::check_model(&input.model)?;
+        if uuid::Uuid::parse_str(&input.token).is_err() || input.vectors.len() > BATCH {
+            return Err(invalid());
+        }
+        if input.vectors.is_empty() {
+            self.release(&input.token, None)?;
+            return Ok(0);
+        }
+        input.vectors.iter().try_for_each(Vector::validate)?;
+        let mut c = self.style_connection()?;
+        let tasks:Vec<(i64,String,i64,usize)>=c.prepare("SELECT id,stamp,mtime,quota FROM embeddings WHERE token=?1 AND expires>?2 ORDER BY id").map_err(db_error)?
+            .query_map(params![input.token,now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,u32>(3)? as usize))).map_err(db_error)?
+            .collect::<rusqlite::Result<_>>().map_err(db_error)?;
+        if tasks.iter().map(|v| v.3).sum::<usize>() != input.vectors.len() {
+            return Err(stale());
+        }
+        for (id, key, mtime, _) in &tasks {
+            verified_file(db, *id, key, Some(*mtime), &open)?;
+        }
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let mut offset = 0;
+        for (id, key, mtime, quota) in tasks {
+            let bytes: Vec<_> = input.vectors[offset..offset + quota]
+                .iter()
+                .flat_map(|v| v.0.iter().map(|&b| b as u8))
+                .collect();
+            let inserted=tx.execute("UPDATE embeddings SET data=CAST(data || ?1 AS BLOB),token=NULL,expires=0,quota=0
+                WHERE id=?2 AND token=?3 AND expires>?4 AND quota=?5 AND stamp=?6 AND mtime=?7 AND length(data)+length(?1)<=expected*?8
+                AND EXISTS (SELECT 1 FROM dsp.sounds s WHERE s.id=?2 AND s.stamp=?6 AND s.mtime=?7 AND length(s.heads)=embeddings.expected*?9)",
+                params![bytes,id,input.token,now(),quota as i64,key,mtime,WIDTH as i64,codec::FULL as i64]).map_err(db_error)?;
+            if inserted != 1 {
+                return Err(stale());
+            }
+            offset += quota;
+        }
+        tx.execute("UPDATE info SET epoch=epoch+1", [])
+            .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        Ok(offset)
+    }
+}
+pub(super) fn verified_file(
+    db: &dyn DataProvider,
+    id: i64,
+    key: &str,
+    mtime: Option<i64>,
+    open: &impl Fn(&Source) -> Result<File>,
+) -> Result<File> {
+    let file = db.get_audio(id)?;
+    let source = Source::from(&file);
+    if file.missing || stamp(&source) != key {
+        return Err(stale());
+    }
+    let fd = open(&source)?;
+    let current = version(&fd, &source)?;
+    if mtime.is_some_and(|m| m != current) {
+        return Err(stale());
+    }
+    Ok(fd)
+}
+
+struct Row {
+    id: i64,
+    values: [i8; WIDTH],
+    inv: f32,
+}
+pub(super) struct Bank {
+    stamp: (i64, i64),
+    rows: Arc<Vec<Row>>,
+}
+fn inv(v: &[i8]) -> f32 {
+    1. / (v.iter().map(|&x| i32::from(x) * i32::from(x)).sum::<i32>() as f32)
+        .sqrt()
+        .max(1.)
+}
+fn dot(a: &[i8], b: &[i8]) -> f32 {
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| i32::from(x) * i32::from(y))
+        .sum::<i32>() as f32
+}
+fn best_files(
+    rows: &[Row],
+    vectors: &[Vector],
+    omit: &[i64],
+    n: usize,
+    cancel: &AtomicBool,
+) -> Result<Vec<usize>> {
+    let refs: Vec<_> = vectors.iter().map(|v| (&v.0, inv(&v.0))).collect();
+    let mut heap = std::collections::BinaryHeap::new();
+    let mut i = 0;
+    while i < rows.len() {
+        check(cancel)?;
+        let id = rows[i].id;
+        let mut winner = (0u32, i);
+        while i < rows.len() && rows[i].id == id {
+            let r = &rows[i];
+            for (v, mul) in &refs {
+                let value = (1. + dot(&r.values, v) * mul * r.inv)
+                    .clamp(0., 2.)
+                    .to_bits();
+                if value > winner.0 {
+                    winner = (value, i);
+                }
+            }
+            i += 1;
+        }
+        if !omit.contains(&id) {
+            if heap.len() < n {
+                heap.push(std::cmp::Reverse(winner));
+            } else if heap.peek().is_some_and(|v| v.0 < winner) {
+                *heap.peek_mut().unwrap() = std::cmp::Reverse(winner);
+            }
+        }
+    }
+    Ok(heap.into_sorted_vec().into_iter().map(|v| v.0.1).collect())
+}
+pub(super) struct Indexed {
+    pub key: String,
+    pub mtime: i64,
+    pub rate: u32,
+    pub events: Vec<codec::Candidate>,
+    pub vectors: Vec<Vector>,
+}
+impl Indexed {
+    pub fn vector(&self, range: Range) -> Option<&Vector> {
+        let rep = self
+            .events
+            .iter()
+            .find(|e| e.event.range == range)?
+            .representative;
+        self.events
+            .iter()
+            .filter(|e| e.ordinal == e.representative)
+            .position(|e| e.ordinal == rep)
+            .and_then(|i| self.vectors.get(i))
+    }
+}
+pub(super) fn indexed(c: &Connection, id: i64) -> Result<Option<Indexed>> {
+    let record=c.query_row("SELECT d.stamp,d.mtime,d.rate,d.frames,d.heads,d.tails,e.data FROM dsp.sounds d
+        JOIN embeddings e ON e.id=d.id AND e.stamp=d.stamp AND e.mtime=d.mtime AND e.expected*?2=length(d.heads)
+        WHERE d.id=?1",params![id,codec::FULL as i64],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,i64>(3)?,r.get::<_,Vec<u8>>(4)?,r.get::<_,Vec<u8>>(5)?,r.get::<_,Vec<u8>>(6)?))).optional().map_err(db_error)?;
+    let Some((key, mtime, rate, frames, h, t, data)) = record else {
+        return Ok(None);
+    };
+    if !data.len().is_multiple_of(WIDTH) || data.len() / WIDTH > h.len() / codec::FULL {
+        return Err(invalid());
+    }
+    let events = codec::decode(&h, &t, frames.try_into().map_err(|_| invalid())?)?;
+    let vectors = data
+        .chunks_exact(WIDTH)
+        .map(|chunk| {
+            let v = Vector(chunk.iter().map(|&x| x as i8).collect());
+            v.validate()?;
+            Ok(v)
+        })
+        .collect::<Result<_>>()?;
+    Ok(Some(Indexed {
+        key,
+        mtime,
+        rate,
+        events,
+        vectors,
+    }))
+}
+impl Index {
+    fn bank128(&self, c: &Connection, cancel: &AtomicBool) -> Result<Arc<Vec<Row>>> {
+        let rev = c
+            .query_row(
+                "SELECT epoch,(SELECT epoch FROM dsp.timbre_meta) FROM info",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db_error)?;
+        let mut cache = self.style_bank.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bank) = &*cache
+            && bank.stamp == rev
+        {
+            return Ok(bank.rows.clone());
+        }
+        *cache = None;
+        let mut stmt = c
+            .prepare(
+                "SELECT e.id,e.expected,e.data FROM embeddings e JOIN dsp.sounds d
+            ON e.id=d.id AND e.stamp=d.stamp AND e.mtime=d.mtime AND e.expected*?1=length(d.heads)
+            WHERE length(data)>0 ORDER BY e.id",
+            )
+            .map_err(db_error)?;
+        let mut result = stmt.query([codec::FULL as i64]).map_err(db_error)?;
+        let mut rows = Vec::new();
+        while let Some(r) = result.next().map_err(db_error)? {
+            check(cancel)?;
+            let id = r.get(0).map_err(db_error)?;
+            let expected = r.get::<_, u32>(1).map_err(db_error)? as usize;
+            let data = r
+                .get_ref(2)
+                .map_err(db_error)?
+                .as_blob()
+                .map_err(|_| invalid())?;
+            if !data.len().is_multiple_of(WIDTH)
+                || expected > codec::MAX_EVENTS
+                || data.len() / WIDTH > expected
+            {
+                return Err(invalid());
+            }
+            rows.try_reserve(data.len() / WIDTH)
+                .map_err(|_| invalid())?;
+            for chunk in data.chunks_exact(WIDTH) {
+                let values = std::array::from_fn(|i| chunk[i] as i8);
+                if !values.contains(&127) && !values.contains(&-127) || values.contains(&i8::MIN) {
+                    return Err(invalid());
+                }
+                rows.push(Row {
+                    id,
+                    inv: inv(&values),
+                    values,
+                });
+            }
+        }
+        let rows = Arc::new(rows);
+        *cache = Some(Bank {
+            stamp: rev,
+            rows: rows.clone(),
+        });
+        Ok(rows)
+    }
+    /// An indexed library seed needs no model, including on a CPU-only browsing client.
+    pub fn style_seed(
+        &self,
+        db: &dyn DataProvider,
+        item: &Reference,
+        open: impl Fn(&Source) -> Result<File>,
+        cancel: &AtomicBool,
+    ) -> Result<api::Seed> {
+        let c = self.style_connection()?;
+        let row = indexed(&c, item.id)?;
+        let fd = verified_file(
+            db,
+            item.id,
+            &item.stamp,
+            row.as_ref().map(|r| r.mtime),
+            &open,
+        )?;
+        if let Some(row) = row
+            && row.key == item.stamp
+            && !row.vectors.is_empty()
+        {
+            if item.range == Range::default() {
+                return Ok(api::Seed::Indexed(
+                    row.vectors.into_iter().take(16).collect(),
+                ));
+            }
+            if let Some(v) = row.vector(item.range) {
+                return Ok(api::Seed::Indexed(vec![v.clone()]));
+            }
+        }
+        Ok(api::Seed::Spectra(audiolib_audio::timbre::style::inputs(
+            fd, item.range, 16, cancel,
+        )?))
+    }
+    /// Independent cosine retrieval, with a bounded second hop and no DSP score mixing.
+    pub fn style_search(
+        &self,
+        db: &dyn DataProvider,
+        q: &api::Search,
+        open: impl Fn(&Source) -> Result<File>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Hit>> {
+        q.validate()?;
+        check(cancel)?;
+        let mut omit = vec![];
+        for item in &q.exclude {
+            verified_file(db, item.id, &item.stamp, None, &open)?;
+            omit.push(item.id);
+        }
+        let mut c = self.style_connection()?;
+        let tx = c.transaction().map_err(db_error)?;
+        let rows = self.bank128(&tx, cancel)?;
+        if rows.is_empty() {
+            return Err(fail_index());
+        }
+        let n = (q.limit * 2).max(50);
+        let mut features = q.vectors.clone();
+        let mut selected = best_files(&rows, &features, &omit, n, cancel)?;
+        let mut seen = vec![];
+        if q.explore && !selected.is_empty() {
+            features.clear();
+            for &i in selected.iter().take(q.limit) {
+                seen.push(rows[i].id);
+            }
+            for &i in selected
+                .iter()
+                .take(selected.len().saturating_sub(1).clamp(1, 3))
+            {
+                let r = &rows[i];
+                let Some(record) = indexed(&tx, r.id)? else {
+                    continue;
+                };
+                if verified_file(db, r.id, &record.key, Some(record.mtime), &open).is_err() {
+                    continue;
+                }
+                features.push(Vector(r.values.to_vec()));
+                omit.push(r.id);
+            }
+            if features.is_empty() {
+                return Ok(vec![]);
+            }
+            selected = best_files(&rows, &features, &omit, n, cancel)?;
+            selected.sort_by_key(|&i| seen.contains(&rows[i].id));
+        }
+        let mut hits = vec![];
+        for i in selected {
+            check(cancel)?;
+            let id = rows[i].id;
+            let Some(indexed) = indexed(&tx, id)? else {
+                continue;
+            };
+            if verified_file(db, id, &indexed.key, Some(indexed.mtime), &open).is_err() {
+                continue;
+            }
+            let mut matches = vec![];
+            let mut scores = std::collections::HashMap::new();
+            let reps = indexed
+                .events
+                .iter()
+                .filter(|e| e.ordinal == e.representative);
+            let representatives = reps.clone().count() as u32;
+            for (rep, v) in reps.zip(&indexed.vectors) {
+                let best = features
+                    .iter()
+                    .map(|q| dot(&q.0, &v.0) * inv(&q.0) * inv(&v.0))
+                    .fold(-1f32, f32::max);
+                scores.insert(rep.ordinal, ((1. + best) * 0.5).clamp(0., 1.));
+            }
+            for item in &indexed.events {
+                if let Some(&score) = scores.get(&item.representative) {
+                    matches.push(Match {
+                        ordinal: item.ordinal,
+                        representative: item.representative,
+                        range: item.event.range,
+                        score,
+                        semitones: 0,
+                        tone: item.event.feature.tone,
+                    });
+                }
+            }
+            matches.sort_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then_with(|| {
+                        (a.ordinal != a.representative).cmp(&(b.ordinal != b.representative))
+                    })
+                    .then(a.ordinal.cmp(&b.ordinal))
+            });
+            matches.truncate(timbre::MAX_HITS);
+            if matches.is_empty() {
+                continue;
+            }
+            let mut hit = Hit {
+                id,
+                stamp: indexed.key,
+                rate: indexed.rate,
+                events: indexed.events.len() as u32,
+                representatives,
+                matches,
+            };
+            if q.group_files {
+                hits.push(hit);
+                if hits.len() == q.limit {
+                    break;
+                }
+            } else {
+                for m in std::mem::take(&mut hit.matches).into_iter().take(q.limit) {
+                    hits.push(Hit {
+                        matches: vec![m],
+                        ..hit.clone()
+                    });
+                }
+            }
+        }
+        hits.sort_by(|a, b| {
+            seen.contains(&a.id)
+                .cmp(&seen.contains(&b.id))
+                .then_with(|| b.matches[0].score.total_cmp(&a.matches[0].score))
+                .then(a.id.cmp(&b.id))
+        });
+        hits.truncate(q.limit);
+        Ok(hits)
+    }
+}
+fn fail_index() -> Error {
+    Error::Validation("Build the Style 128 index first / 请先建立 Style 128 索引".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "opt-in million-vector ranking benchmark"]
+    fn style_million() {
+        let mut seed = 42u64;
+        let rows: Vec<_> = (1..=1_000_000)
+            .map(|id| {
+                let values = std::array::from_fn(|_| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    (seed >> 56) as i8
+                });
+                Row {
+                    id,
+                    inv: inv(&values),
+                    values,
+                }
+            })
+            .collect();
+        for count in [1, 3, 16] {
+            let mut timings = vec![];
+            for i in 0..30 {
+                let vectors: Vec<_> = (0..count)
+                    .map(|k| Vector(rows[i * 100 + k].values.to_vec()))
+                    .collect();
+                let start = std::time::Instant::now();
+                let winners = best_files(&rows, &vectors, &[], 60, &false.into()).unwrap();
+                timings.push(start.elapsed().as_micros());
+                assert!(winners.contains(&(i * 100)));
+            }
+            timings.sort_unstable();
+            println!(
+                "Style 128 | 1000000 rows | {} bytes/row | {count} seeds | n=30 | P50 {} us P95 {} us",
+                std::mem::size_of::<Row>(),
+                timings[14],
+                timings[28]
+            );
+        }
+    }
+    #[test]
+    fn schema_upgrade_preserves_vectors_and_rejects_unknown_versions() {
+        let root = tempfile::tempdir().unwrap();
+        let db = SqliteProvider::open(&root.path().join("library.db")).unwrap();
+        let index = db.timbre(None).unwrap();
+        let old = Connection::open(index.style_path()).unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.pragma_update(None, "application_id", APP).unwrap();
+        old.pragma_update(None, "user_version", 1).unwrap();
+        old.execute(
+            "INSERT INTO info VALUES(?1,?2,?3,7)",
+            params![index.owner, MODEL, timbre::VERSION],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO embeddings VALUES(5,'id',55,1,?1)",
+            [vec![127u8; 128]],
+        )
+        .unwrap();
+        drop(old);
+        index.upgrade_style().unwrap();
+        let c = index.style_connection().unwrap();
+        let saved: Vec<u8> = c
+            .query_row(
+                "SELECT data FROM embeddings WHERE id=5 AND token IS NULL AND quota=0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved, vec![127; 128]);
+        c.pragma_update(None, "user_version", 99).unwrap();
+        drop(c);
+        assert!(index.style_status().is_err());
+        assert!(index.control(timbre::Action::Status).is_ok());
+        assert_eq!(
+            Connection::open(index.style_path())
+                .unwrap()
+                .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            99
+        );
+    }
+}

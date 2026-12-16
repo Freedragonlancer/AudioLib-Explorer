@@ -1988,3 +1988,99 @@ fn design_theme_cli_round_trip_and_guarded_deletion() {
     assert_eq!(list["data"]["themes"].as_array().unwrap().len(), 1);
     assert_eq!(list["data"]["themes"][0]["name"], "Default");
 }
+
+#[test]
+fn timbre_agent_build_query_selection_and_original_slice() {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path();
+    let folder = fixture(p);
+    let args = ["agent", "timbre"];
+    let build = call(p, &args, Some(json!({"action":"build"})), 0);
+    assert_eq!(build["data"]["failed"], 0);
+    assert_eq!(build["data"]["indexed"], 5);
+    let status = call(p, &["agent", "timbre", "status"], None, 0);
+    assert_eq!(status["data"]["indexed"], 5);
+    let style = call(p, &["agent", "timbre", "style-status"], None, 0);
+    assert_eq!(style["data"]["indexed"], 0);
+    assert!(style["data"]["total"].as_u64().unwrap() > 0);
+    let search = call(
+        p,
+        &args,
+        Some(
+            json!({"action":"search","paths":[folder.join("metal door 开.wav"),folder.join("wood door.BWF")],"limit":3,"mode":"movement","bias":"noise","map":true}),
+        ),
+        0,
+    );
+    let hits = search["data"]["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 3);
+    assert_eq!(search["data"]["map"]["nodes"].as_array().unwrap().len(), 3);
+    let record = hits.iter().find(|h| h["sample_rate"] == 8000).unwrap();
+    let shifted = call(
+        p,
+        &args,
+        Some(
+            json!({"action":"search","paths":[folder.join("metal door 开.wav")],"transpose":true,"dtw":true,
+        "mode":"custom","weights":{"timbre":60,"movement":20,"envelope":20,"pitch":0,"overall":0}}),
+        ),
+        0,
+    );
+    assert_eq!(shifted["data"]["results"][0]["matches"][0]["semitones"], 0);
+    let expanded = call(
+        p,
+        &args,
+        Some(json!({"action":"search","refs":[record["asset_ref"]],"explore":true})),
+        0,
+    );
+    assert!(
+        expanded["data"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["id"] != record["id"])
+    );
+    let invalid = call(
+        p,
+        &args,
+        Some(json!({"action":"search","weights":{"pitch":112}})),
+        2,
+    );
+    assert_eq!(invalid["error_code"], "INVALID_INPUT");
+    let other = call(
+        p,
+        &args,
+        Some(
+            json!({"action":"search","refs":[record["asset_ref"]],"start_frame":300,"end_frame":5000,"group_files":false}),
+        ),
+        0,
+    );
+    assert!(other["data"]["returned_count"].as_u64().unwrap() > 0);
+    assert!(
+        other["data"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["id"] != record["id"])
+    );
+    let range = &record["matches"][0]["range"];
+    let slice = call(
+        p,
+        &["agent", "export"],
+        Some(
+            json!({"destination":p.join("exports"),"items":[{"asset_ref":record["asset_ref"],"mode":"slice","start_frame":range["start"],"end_frame":range["end"],"filename":"candidate.wav"}]}),
+        ),
+        0,
+    );
+    assert_eq!(slice["success"], true);
+    let rendered = audiolib_audio::probe(&p.join("exports/candidate.wav")).unwrap();
+    assert_eq!(
+        rendered.frames,
+        range["end"].as_u64().unwrap() - range["start"].as_u64().unwrap()
+    );
+    call(p, &args, Some(json!({"action":"search","limit":101})), 2);
+    call(
+        p,
+        &args,
+        Some(json!({"action":"search","query":"unrelated"})),
+        2,
+    );
+}

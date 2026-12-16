@@ -984,6 +984,26 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
                 .collect::<Vec<_>>()
         };
         let tinted = [0, 1, 2, 3].map(preview);
+        // Opening audio search must suspend folder navigation and preserve the current audition state.
+        let window = ui.as_weak();
+        ui.on_timbre_action(move |action, _| match action {
+            0 => window.unwrap().set_timbre_visible(true),
+            1 => window.unwrap().set_timbre_visible(false),
+            _ => {}
+        });
+        click_label(&ui, if chinese { "以声搜声" } else { "Similar" });
+        ui.window().take_snapshot().unwrap();
+        assert!(ui.get_timbre_visible() && ui.get_background_blocked());
+        assert!(!ui.get_can_locate_folder());
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        ui.invoke_timbre_action(1, 0);
+        ui.window().take_snapshot().unwrap();
+        assert!(ui.get_can_locate_folder());
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        assert_eq!(ui.get_selected_row(), 2);
+        assert_eq!(tinted[1], preview(1));
+        click_label(&ui, locate);
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
         ui.set_tint_played_waveforms(false);
         let original = [0, 1, 2, 3].map(preview);
         for i in 0..4 {
