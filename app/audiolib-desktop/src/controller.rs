@@ -5823,7 +5823,17 @@ impl Controller {
         {
             return;
         }
-        if ui.get_selected_folder() >= 0 {
+        // The visible model can still precede a queued collapse or expansion.
+        // Reveal against that model only if its row positions are still current.
+        if ui.get_selected_folder() >= 0
+            && ui
+                .get_folders()
+                .as_any()
+                .downcast_ref::<FolderTreeModel>()
+                .is_some_and(|model| {
+                    model.expanded == tree.expanded && Arc::ptr_eq(&model.visible, &tree.visible)
+                })
+        {
             drop(tree);
             ui.invoke_reveal_current_folder();
             return;

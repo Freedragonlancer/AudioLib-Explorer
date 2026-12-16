@@ -788,6 +788,7 @@ component PaneDivider inherits Rectangle {
 }
 
 component FolderDisplayButton inherits Rectangle {
+    callback preferences-changed();
     in-out property <bool> auto-expand;
     in property <bool> chinese;
     in property <bool> enabled;
@@ -811,11 +812,11 @@ component FolderDisplayButton inherits Rectangle {
             VerticalLayout { padding: 9px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
                 CheckBox { text: root.chinese ? "显示评分" : "Show ratings";
                     checked: root.show-rating; surface: Theme.panel;
-                    toggled => { root.show-rating = !root.show-rating; }
+                    toggled => { root.show-rating = !root.show-rating; root.preferences-changed(); }
                 }
                 CheckBox { text: root.chinese ? "单击目录时自动展开" : "Expand folders on click";
                     checked: root.auto-expand; surface: Theme.panel;
-                    toggled => { root.auto-expand = !root.auto-expand; }
+                    toggled => { root.auto-expand = !root.auto-expand; root.preferences-changed(); }
                 }
             }
         }
@@ -4206,6 +4207,7 @@ main-scroll := ScrollView {
                         if root.library-sidebar-page == 0: FolderDisplayButton {
                             chinese: root.chinese; enabled: !root.background-blocked;
                             show-rating <=> root.folder-show-rating; auto-expand <=> root.folder-auto-expand;
+                            preferences-changed => { root.pane-layout-changed(); }
                         }
                     }
                     if root.library-sidebar-page == 1: DesignThemePanel {
@@ -5077,6 +5079,7 @@ main-scroll := ScrollView {
                         if root.library-sidebar-page == 0: FolderDisplayButton {
                             chinese: root.chinese; enabled: !root.background-blocked;
                             show-rating <=> root.folder-show-rating; auto-expand <=> root.folder-auto-expand;
+                            preferences-changed => { root.pane-layout-changed(); }
                         }
                     }
                     StudioAction {

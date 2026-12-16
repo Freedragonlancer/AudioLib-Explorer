@@ -923,13 +923,22 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
                 ..Default::default()
             })
             .collect::<Vec<_>>();
-        ui.set_folders(ModelRc::new(VecModel::from(folders)));
-        ui.set_selected_folder(80);
+        ui.set_folders(ModelRc::new(VecModel::from(vec![folders[0].clone()])));
+        ui.set_selected_folder(-1);
         ui.set_selected_folder_id("80".into());
         ui.set_selected_folder_path("Ambience 80".into());
         ui.set_folder_locatable(true);
         let weak = ui.as_weak();
-        ui.on_locate_folder_requested(move || weak.unwrap().invoke_reveal_current_folder());
+        let expanded = ModelRc::new(VecModel::from(folders));
+        ui.on_locate_folder_requested(move || {
+            let ui = weak.unwrap();
+            if ui.get_selected_folder() < 0 {
+                // The controller publishes the new rows and scrolls in the same turn.
+                ui.set_selected_folder(80);
+                ui.set_folders(expanded.clone());
+            }
+            ui.invoke_reveal_current_folder();
+        });
         ui.show().unwrap();
         for _ in 0..3 {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
@@ -1000,8 +1009,15 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
         .next()
         .unwrap();
         assert!(ui.get_folder_auto_expand());
+        let captured = Rc::new(std::cell::Cell::new(None));
+        let observed = captured.clone();
+        let window = ui.as_weak();
+        ui.on_pane_layout_changed(move || {
+            observed.set(Some(window.unwrap().get_folder_auto_expand()));
+        });
         toggle.invoke_accessible_default_action();
         assert!(!ui.get_folder_auto_expand());
+        assert_eq!(captured.get(), Some(false));
         assert_eq!(ui.get_task_folder_scroll_y(), y);
         crate::ui_scale_tests::save_snapshot(&ui, &format!("folder-options-{theme}.png"));
         ui.hide().unwrap();

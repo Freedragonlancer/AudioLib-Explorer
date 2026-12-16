@@ -218,6 +218,7 @@ fn child_locate_folder() {
     let stage = Cell::new(0);
     let search = Cell::new(0);
     let results = std::cell::RefCell::new(ModelRc::<AudioRow>::default());
+    let before_collapse = std::cell::RefCell::new(ModelRc::<FolderRow>::default());
     let started = Instant::now();
     run_until(&ui, move || {
         let ui = weak.unwrap();
@@ -292,10 +293,22 @@ fn child_locate_folder() {
                 let tree = c.tree_generation.load(Ordering::Acquire);
                 ui.invoke_locate_folder_requested();
                 assert_eq!(tree, c.tree_generation.load(Ordering::Acquire));
+                before_collapse.replace(ui.get_folders());
+                // The selected row still exists until the posted collapse arrives.
+                // A newer locate must win even in that same event-loop turn.
                 ui.invoke_folder_toggle_requested(0);
+                ui.invoke_locate_folder_requested();
+                assert!(c.tree.lock().unwrap().expanded.contains(&1));
                 stage.set(3);
             }
-            3 if ui.get_folders().row_count() == 1 => {
+            3 if ui.get_folders() != *before_collapse.borrow() => {
+                assert_eq!(ui.get_selected_folder(), 19_999);
+                assert_eq!(ui.get_rows(), *results.borrow());
+                assert_eq!(search.get(), c.search_generation.load(Ordering::Acquire));
+                ui.invoke_folder_toggle_requested(0);
+                stage.set(4);
+            }
+            4 if ui.get_folders().row_count() == 1 => {
                 ui.set_folder_auto_expand(false);
                 ui.invoke_folder_clicked(0);
                 assert!(!c.tree.lock().unwrap().expanded.contains(&1));
