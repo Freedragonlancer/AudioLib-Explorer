@@ -1,6 +1,9 @@
 // crates/audiolib-db/src/timbre.rs
 //! A rebuildable acoustic index, separate from the schema 8/9 business database and snapshots.
+mod assist;
+pub use assist::{clips, scanned_folder};
 mod codec;
+use audiolib_core::similarity::Scope;
 mod constellation;
 mod ranking;
 mod search;
@@ -56,6 +59,23 @@ fn version(file: &File, source: &Source) -> Result<i64> {
     }
     Ok(m)
 }
+#[derive(Default)]
+struct Plan {
+    roots: Vec<PathBuf>,
+    scope: Scope,
+}
+
+struct Selection {
+    job: String,
+    ids: Arc<Vec<i64>>,
+}
+
+fn concurrency() -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, usize::from)
+        .clamp(1, 4)
+}
+
 /// Per-provider runtime. Clients using remote snapshots never open this store.
 pub struct Index {
     path: PathBuf,
@@ -66,6 +86,8 @@ pub struct Index {
     rescan: AtomicBool,
     bank: Mutex<Option<(i64, Arc<Vec<search::Row>>)>>,
     style_bank: Mutex<Option<style::Bank>>,
+    selection: Mutex<Option<Selection>>,
+    clock: Mutex<Option<std::time::Instant>>,
 }
 impl SqliteProvider {
     /// Prepare/upgrade the local or authoritative server index lazily. The source database is untouched.
@@ -73,7 +95,13 @@ impl SqliteProvider {
         self.open_timbre(server_id, true)?
             .ok_or_else(|| Error::Database("Audio index could not be opened".into()))
     }
-    /// Upgrade an existing derived database on startup without opting a new library into a scan.
+    /// Readers never create a vector database. Building is a separate, explicit operation.
+    pub fn existing_timbre(&self, server_id: Option<&str>) -> Result<Arc<Index>> {
+        self.migrate_timbre(server_id)?.ok_or_else(|| {
+            Error::Validation("Build DSP 384 first / 请先选择范围并建立 DSP 384".into())
+        })
+    }
+    /// Upgrade an existing derived database on demand without starting analysis.
     pub fn migrate_timbre(&self, server_id: Option<&str>) -> Result<Option<Arc<Index>>> {
         self.open_timbre(server_id, false)
     }
@@ -119,6 +147,8 @@ impl SqliteProvider {
             rescan: false.into(),
             bank: Default::default(),
             style_bank: Default::default(),
+            selection: Default::default(),
+            clock: Default::default(),
         });
         index.prepare()?;
         if index.upgrade_style().is_err() {
@@ -129,6 +159,17 @@ impl SqliteProvider {
     }
 }
 impl Index {
+    fn update_elapsed(&self, p: &mut Progress) {
+        let mut since = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(last) = since.take() {
+            p.elapsed_ms = p
+                .elapsed_ms
+                .saturating_add(last.elapsed().as_millis() as u64);
+        }
+        if p.running && !p.paused {
+            *since = Some(std::time::Instant::now());
+        }
+    }
     /// Pause, resume, cancel, or inspect the background job and persistent counts.
     pub fn control(&self, action: Action) -> Result<Progress> {
         let mut status = self.progress.lock().unwrap_or_else(|e| e.into_inner());
@@ -136,17 +177,23 @@ impl Index {
             Action::Status => {}
             Action::Build => return Err(Error::Validation("Use the build operation".into())),
             _ if !status.running => return Err(Error::Validation("No active indexing job".into())),
-            Action::Pause => self.paused.store(true, Ordering::Release),
-            Action::Resume => self.paused.store(false, Ordering::Release),
-            Action::Cancel => self.cancel.store(true, Ordering::Release),
+            Action::Pause | Action::Resume | Action::Cancel => {
+                if action == Action::Cancel {
+                    self.cancel.store(true, Ordering::Release);
+                } else {
+                    self.paused
+                        .store(action == Action::Pause, Ordering::Release);
+                }
+            }
         }
         status.paused = status.running && self.paused.load(Ordering::Acquire);
+        self.update_elapsed(&mut status);
         let mut progress = status.clone();
         drop(status);
         self.counts(&mut progress)?;
         Ok(progress)
     }
-    fn reserve(&self) -> Result<File> {
+    fn reserve(&self, scope: Scope) -> Result<File> {
         let mut status = self.progress.lock().unwrap_or_else(|e| e.into_inner());
         if status.running {
             return Err(Error::Busy("Acoustic index already building".into()));
@@ -163,8 +210,14 @@ impl Index {
         self.rescan.store(false, Ordering::Release);
         *status = Progress {
             running: true,
+            job: Some(uuid::Uuid::new_v4().to_string()),
+            folder_id: scope.folder_id,
+            album_id: scope.album_id,
+            workers: concurrency() as u32,
             ..Default::default()
         };
+        *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        *self.selection.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(lock)
     }
     /// Background job; exclusive across processes. Committed files survive cancellation or restart.
@@ -172,12 +225,59 @@ impl Index {
     where
         F: Fn(&Source) -> Result<File> + Send + 'static,
     {
-        let lease = self.reserve()?;
+        self.start_in(db, vec![], None, open)
+    }
+    /// Build the intersection of a selected folder and the service's configured roots.
+    pub fn start_in<F>(
+        self: &Arc<Self>,
+        db: Arc<SqliteProvider>,
+        roots: Vec<PathBuf>,
+        folder: Option<i64>,
+        open: F,
+    ) -> Result<Progress>
+    where
+        F: Fn(&Source) -> Result<File> + Send + 'static,
+    {
+        self.start_scoped(
+            db,
+            roots,
+            Scope {
+                folder_id: folder,
+                album_id: None,
+            },
+            open,
+        )
+    }
+    /// Start only on explicit request. A bad or unavailable scope must not widen to all files.
+    pub fn start_scoped<F>(
+        self: &Arc<Self>,
+        db: Arc<SqliteProvider>,
+        roots: Vec<PathBuf>,
+        scope: Scope,
+        open: F,
+    ) -> Result<Progress>
+    where
+        F: Fn(&Source) -> Result<File> + Send + 'static,
+    {
+        scope.validate()?;
+        if let Some(id) = scope.folder_id {
+            db.get_folder(id)?;
+        }
+        if let Some(id) = scope.album_id {
+            db.get_album(id)?;
+        }
+        let lease = self.reserve(scope)?;
         let me = self.clone();
         let started = std::thread::Builder::new()
             .name("timbre-index".into())
             .spawn(move || {
-                let _ = me.run(db.as_ref(), lease, open, &AtomicBool::new(false));
+                let _ = me.run(
+                    db.as_ref(),
+                    lease,
+                    open,
+                    &AtomicBool::new(false),
+                    &Plan { roots, scope },
+                );
             });
         if let Err(err) = started {
             self.progress
@@ -193,6 +293,18 @@ impl Index {
     where
         F: Fn(&Source) -> Result<File> + Send + 'static,
     {
+        self.follow_scan_in(db, vec![], open)
+    }
+    /// Reconcile the service's authorized roots without scheduling unavailable folders.
+    pub fn follow_scan_in<F>(
+        self: &Arc<Self>,
+        db: Arc<SqliteProvider>,
+        roots: Vec<PathBuf>,
+        open: F,
+    ) -> Result<()>
+    where
+        F: Fn(&Source) -> Result<File> + Send + 'static,
+    {
         {
             let status = self.progress.lock().unwrap_or_else(|e| e.into_inner());
             if status.running {
@@ -200,7 +312,7 @@ impl Index {
                 return Ok(());
             }
         }
-        self.start(db, open).map(|_| ())
+        self.start_in(db, roots, None, open).map(|_| ())
     }
     /// Synchronous incremental build with caller cancellation for CLI and isolated jobs.
     pub fn build(
@@ -209,7 +321,25 @@ impl Index {
         open: impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
     ) -> Result<Progress> {
-        self.run(db, self.reserve()?, open, cancel)
+        self.build_scoped(db, vec![], Scope::default(), open, cancel)
+    }
+    /// Synchronous, explicitly scoped CLI operation.
+    pub fn build_scoped(
+        &self,
+        db: &dyn DataProvider,
+        roots: Vec<PathBuf>,
+        scope: Scope,
+        open: impl Fn(&Source) -> Result<File>,
+        cancel: &AtomicBool,
+    ) -> Result<Progress> {
+        scope.validate()?;
+        self.run(
+            db,
+            self.reserve(scope)?,
+            open,
+            cancel,
+            &Plan { roots, scope },
+        )
     }
     fn run(
         &self,
@@ -217,9 +347,10 @@ impl Index {
         lease: File,
         open: impl Fn(&Source) -> Result<File>,
         external: &AtomicBool,
+        plan: &Plan,
     ) -> Result<Progress> {
         let (result, mut status) = loop {
-            let result = self.refresh(db, &open, external);
+            let result = self.refresh(db, &open, external, plan);
             let status = self.progress.lock().unwrap_or_else(|e| e.into_inner());
             if result.is_ok() && self.rescan.swap(false, Ordering::AcqRel) {
                 continue;
@@ -228,6 +359,7 @@ impl Index {
         };
         drop(lease);
         status.running = false;
+        self.update_elapsed(&mut status);
         status.paused = false;
         status.cancelled = matches!(result, Err(Error::Cancelled));
         if result.is_err() && !status.cancelled {
@@ -255,123 +387,188 @@ impl Index {
         db: &dyn DataProvider,
         open: &impl Fn(&Source) -> Result<File>,
         external: &AtomicBool,
+        plan: &Plan,
     ) -> Result<()> {
+        self.checkpoint(external)?;
+        let ids = Arc::new(db.timbre_plan(&plan.roots, plan.scope, &self.cancel)?);
         let mut conn = self.connection()?;
-        conn.execute("UPDATE timbre_meta SET enabled=1 WHERE enabled=0", [])
-            .map_err(db_error)?;
-        let mut cursor = None;
-        loop {
+        {
+            let mut status = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+
+            let job = status
+                .job
+                .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+                .clone();
+            status.total = status.checked + ids.len() as u64;
+            *self.selection.lock().unwrap_or_else(|e| e.into_inner()) = Some(Selection {
+                job,
+                ids: ids.clone(),
+            });
+        }
+        for page in ids.chunks(512) {
             self.checkpoint(external)?;
-            let sources = db.timbre_sources(cursor)?;
-            let last = sources.last().map(|s| s.id);
-            // Process small groups and never retain a SQLite transaction while reading audio.
-            let mut pending = Vec::new();
+            let sources = db.timbre_page(page)?;
             let mut known = std::collections::HashMap::with_capacity(sources.len());
-            if let Some(end) = last {
+            {
+                let marks = std::iter::repeat_n("?", page.len())
+                    .collect::<Vec<_>>()
+                    .join(",");
                 let mut stmt = conn
-                    .prepare_cached(
-                        "SELECT id,stamp,mtime FROM sounds WHERE id>?1 AND id<=?2 ORDER BY id",
-                    )
+                    .prepare_cached(&format!(
+                        "SELECT id,stamp,mtime FROM sounds WHERE id IN ({marks})"
+                    ))
                     .map_err(db_error)?;
                 let mut rows = stmt
-                    .query(params![cursor.unwrap_or(i64::MIN), end])
+                    .query(rusqlite::params_from_iter(page))
                     .map_err(db_error)?;
                 while let Some(r) = rows.next().map_err(db_error)? {
-                    let id = r.get::<_, i64>(0).map_err(db_error)?;
-                    if sources.binary_search_by_key(&id, |s| s.id).is_ok() {
-                        known.insert(
-                            id,
-                            (
-                                r.get::<_, String>(1).map_err(db_error)?,
-                                r.get::<_, i64>(2).map_err(db_error)?,
-                            ),
-                        );
-                    }
+                    known.insert(
+                        r.get::<_, i64>(0).map_err(db_error)?,
+                        (
+                            r.get::<_, String>(1).map_err(db_error)?,
+                            r.get::<_, i64>(2).map_err(db_error)?,
+                        ),
+                    );
                 }
             }
-            for source in &sources {
+            for group in sources.chunks(16) {
                 self.checkpoint(external)?;
-                let id = source.id;
-                let key = stamp(source);
-                let saved = known.remove(&id);
-                let cached = saved
-                    .as_ref()
-                    .is_some_and(|(k, m)| *k == key && Some(*m) == source.mtime);
-                let res = if cached {
-                    Ok(None)
-                } else {
-                    (|| {
-                        let file = open(source)?;
-                        let mtime = version(&file, source)?;
-                        if saved == Some((key.clone(), mtime)) {
-                            return Ok(None);
+                let mut updates = Vec::with_capacity(group.len());
+                let mut failed = 0;
+                let mut bytes = 0;
+                std::thread::scope(|scope| -> Result<()> {
+                    let mut tasks = std::collections::VecDeque::new();
+                    let mut it = group.iter();
+                    // Only this thread may open sources or write SQLite. Workers own distinct files.
+                    loop {
+                        while tasks.len() < concurrency() {
+                            let Some(source) = it.next() else {
+                                break;
+                            };
+                            self.checkpoint(external)?;
+                            let id = source.id;
+                            let key = stamp(source);
+                            let saved = known.remove(&id);
+                            if saved
+                                .as_ref()
+                                .is_some_and(|(k, t)| *k == key && Some(*t) == source.mtime)
+                            {
+                                continue;
+                            }
+                            let file =
+                                match open(source).and_then(|fd| Ok((version(&fd, source)?, fd))) {
+                                    Ok((mtime, _))
+                                        if saved
+                                            .as_ref()
+                                            .is_some_and(|(k, t)| *k == key && *t == mtime) =>
+                                    {
+                                        continue;
+                                    }
+                                    Ok(v) => v,
+                                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                                    Err(_) => {
+                                        failed += 1;
+                                        updates.push((id, key, source.rate, None));
+                                        continue;
+                                    }
+                                };
+                            let work = std::thread::Builder::new()
+                                .name("timbre-dsp".into())
+                                .spawn_scoped(scope, move || {
+                                    let (mtime, file) = file;
+                                    let guard = file.try_clone()?;
+                                    let analysis = audiolib_audio::timbre::analyze_with_checkpoint(
+                                        file,
+                                        Range::default(),
+                                        500,
+                                        &self.cancel,
+                                        || self.checkpoint(external),
+                                    )?;
+                                    if analysis.rate != source.rate
+                                        || version(&guard, source)? != mtime
+                                    {
+                                        return Err(Error::Validation(
+                                            "Audio changed during analysis".into(),
+                                        ));
+                                    }
+                                    let packed = codec::encode(&analysis.events, &self.cancel)?;
+                                    Ok((mtime, analysis.frames, packed))
+                                })?;
+                            tasks.push_back((source, key, work));
                         }
-                        let guard = file.try_clone()?;
-                        let analysis = audiolib_audio::timbre::analyze(
-                            file,
-                            Range::default(),
-                            500,
-                            &self.cancel,
-                        )?;
-                        if analysis.rate != source.rate || version(&guard, source)? != mtime {
-                            return Err(Error::Validation("Audio changed during analysis".into()));
-                        }
-                        let packed = codec::encode(&analysis.events, &self.cancel)?;
-                        Ok(Some((mtime, analysis.frames, packed)))
-                    })()
-                };
+                        let Some((source, key, work)) = tasks.pop_front() else {
+                            break;
+                        };
+                        let data = match work
+                            .join()
+                            .map_err(|_| Error::Database("Audio analysis worker failed".into()))?
+                        {
+                            Ok(v) => {
+                                bytes += source.size;
+                                Some(v)
+                            }
+                            Err(Error::Cancelled) => return Err(Error::Cancelled),
+                            Err(_) => {
+                                failed += 1;
+                                None
+                            }
+                        };
+                        updates.push((source.id, key, source.rate, data));
+                    }
+                    Ok(())
+                })?;
+                self.checkpoint(external)?;
+                if !updates.is_empty() {
+                    self.publish(&mut conn, &mut updates)?;
+                }
                 let mut status = self.progress.lock().unwrap_or_else(|e| e.into_inner());
-                status.checked += 1;
-                match res {
-                    Ok(None) => {}
-                    Ok(Some(row)) => pending.push((id, key, source.rate, Some(row))),
-                    Err(Error::Cancelled) => return Err(Error::Cancelled),
-                    Err(_) => {
-                        status.failed += 1;
-                        pending.push((id, key, source.rate, None));
-                    }
-                }
-                drop(status);
-                if pending.len() >= 32
-                    || pending
-                        .last()
-                        .and_then(|v| v.3.as_ref())
-                        .is_some_and(|v| v.2.heads.len() + v.2.tails.len() > 512 * 1024)
-                {
-                    self.publish(&mut conn, &mut pending)?;
-                }
+                status.checked += group.len() as u64;
+                status.failed += failed;
+                status.input_bytes += bytes;
             }
-            self.publish(&mut conn, &mut pending)?;
-            let tx = conn.transaction().map_err(db_error)?;
-            let mut deleted = 0;
-            {
-                let mut s = tx
-                    .prepare("SELECT id FROM sounds WHERE id>?1 AND id<=?2")
+            let vanished = (page.len() - sources.len()) as u64;
+            if vanished > 0 {
+                let mut status = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+                status.checked += vanished;
+                status.failed += vanished;
+            }
+        }
+        // A folder job must never invalidate other folders' completed descriptors.
+        if !plan.scope.selected() {
+            let mut after = i64::MIN;
+            loop {
+                self.checkpoint(external)?;
+                let batch: Vec<i64> = conn
+                    .prepare_cached("SELECT id FROM sounds WHERE id>?1 ORDER BY id LIMIT 512")
+                    .map_err(db_error)?
+                    .query_map([after], |r| r.get(0))
+                    .map_err(db_error)?
+                    .collect::<rusqlite::Result<_>>()
                     .map_err(db_error)?;
-                let ids = s
-                    .query_map(
-                        params![cursor.unwrap_or(i64::MIN), last.unwrap_or(i64::MAX)],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .map_err(db_error)?;
-                let mut stale = vec![];
-                for id in ids {
-                    let id = id.map_err(db_error)?;
-                    if sources.binary_search_by_key(&id, |s| s.id).is_err() {
-                        stale.push(id);
-                    }
+                let Some(&last) = batch.last() else {
+                    break;
+                };
+                after = last;
+                let mut stale: Vec<_> = batch
+                    .into_iter()
+                    .filter(|id| ids.binary_search(id).is_err())
+                    .collect();
+                if !plan.roots.is_empty() && !stale.is_empty() {
+                    // A configured root can be unavailable or deliberately excluded. Only
+                    // remove entries confirmed missing from the authoritative library.
+                    let present = db.timbre_page(&stale)?;
+                    stale.retain(|id| present.binary_search_by_key(id, |s| s.id).is_err());
                 }
-                drop(s);
+                if stale.is_empty() {
+                    continue;
+                }
+                let tx = conn.transaction().map_err(db_error)?;
                 for id in stale {
-                    deleted += store::remove(&tx, id)?;
+                    store::remove(&tx, id)?;
                 }
-            }
-            if deleted > 0 {
                 store::bump(&tx)?;
+                tx.commit().map_err(db_error)?;
             }
-            tx.commit().map_err(db_error)?;
-            let Some(next) = last else { break };
-            cursor = Some(next);
         }
         Ok(())
     }

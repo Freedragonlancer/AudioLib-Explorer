@@ -150,6 +150,8 @@ pub fn router_with_request_timeout(service: impl Into<Service>, timeout: Duratio
             .route("/timbre/style/seed", post(style_seed))
             .route("/timbre/style/search", post(style_search))
             .route("/timbre/map", post(timbre_map))
+            .route("/timbre/assist", post(timbre_assist))
+            .route("/timbre/clips", post(timbre_clips))
             .route("/timbre/status", get(timbre_status))
             .route("/timbre/search", post(timbre_search))
             .route("/timbre/jobs", post(timbre_job).route_layer(manage()))
@@ -1150,12 +1152,12 @@ async fn timbre_status(
     headers: HeaderMap,
 ) -> Result<Json<audiolib_core::timbre::Progress>, ApiError> {
     require_timbre_binding(&headers)?;
-    blocking(move || {
-        state
-            .provider()
-            .timbre(Some(state.library_id()))?
-            .control(audiolib_core::timbre::Action::Status)
-    })
+    blocking(
+        move || match state.provider().migrate_timbre(Some(state.library_id()))? {
+            Some(index) => index.control(audiolib_core::timbre::Action::Status),
+            None => Ok(Default::default()),
+        },
+    )
     .await
     .map(Json)
 }
@@ -1169,15 +1171,45 @@ async fn timbre_job(
     #[serde(deny_unknown_fields)]
     struct Control {
         action: Action,
+        folder_id: Option<i64>,
+        album_id: Option<i64>,
+        scan_session_id: Option<i64>,
     }
-    let Control { action } = json_body(&headers, body)?;
+    let Control {
+        action,
+        folder_id,
+        album_id,
+        scan_session_id,
+    } = json_body(&headers, body)?;
+    let mut scope = audiolib_core::similarity::Scope {
+        folder_id,
+        album_id,
+    };
+    scope.validate()?;
+    if (scope.selected() && scan_session_id.is_some())
+        || ((scope.selected() || scan_session_id.is_some()) && action != Action::Build)
+    {
+        return Err(ApiError::validation(
+            "Folder selection applies to builds only",
+        ));
+    }
     blocking(move || {
         let db = state.provider().clone();
-        let index = db.timbre(Some(state.library_id()))?;
         if action == Action::Build {
-            index.start(db, move |s| timbre_open(&state, s))
+            let roots = state.timbre_roots();
+            if roots.is_empty() {
+                return Err(audiolib_core::Error::Validation(
+                    "No configured audio roots".into(),
+                ));
+            }
+            if let Some(id) = scan_session_id {
+                scope.folder_id = Some(audiolib_db::timbre::scanned_folder(db.as_ref(), id)?);
+            }
+            db.timbre(Some(state.library_id()))?
+                .start_scoped(db, roots, scope, move |s| timbre_open(&state, s))
         } else {
-            index.control(action)
+            db.existing_timbre(Some(state.library_id()))?
+                .control(action)
         }
     })
     .await
@@ -1186,9 +1218,15 @@ async fn timbre_job(
 static TIMBRE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 use audiolib_core::style as style_api;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StyleScope {
+    job: Option<String>,
+}
 async fn style_status(
     Extension(state): Extension<AppState>,
     headers: HeaderMap,
+    Query(scope): Query<StyleScope>,
 ) -> Result<Json<style_api::Coverage>, ApiError> {
     require_timbre_binding(&headers)?;
     let permit = TIMBRE_SLOTS
@@ -1196,10 +1234,14 @@ async fn style_status(
         .map_err(|_| ApiError::from(audiolib_core::Error::Busy("Audio search busy".into())))?;
     blocking(move || {
         let _permit = permit;
-        state
-            .provider()
-            .timbre(Some(state.library_id()))?
-            .style_status()
+        match state.provider().migrate_timbre(Some(state.library_id()))? {
+            Some(index) => index.style_status_in(scope.job.as_deref()),
+            None if scope.job.is_none() => Ok(style_api::Coverage {
+                model: style_api::MODEL.into(),
+                ..Default::default()
+            }),
+            None => Err(audiolib_core::Error::Validation("Unknown audio job".into())),
+        }
     })
     .await
     .map(Json)
@@ -1226,7 +1268,7 @@ async fn style_request<I: DeserializeOwned + Send + 'static, O: Send + 'static>(
     let _guard = CancelOnDrop(cancel.clone());
     blocking(move || {
         let _permit = permit;
-        let index = state.provider().timbre(Some(state.library_id()))?;
+        let index = state.provider().existing_timbre(Some(state.library_id()))?;
         run(&state, &index, input, &cancel)
     })
     .await
@@ -1244,9 +1286,10 @@ async fn style_claim(
         body,
         |state, index, q: style_api::Claim, cancel| {
             style_api::check_model(&q.model)?;
-            index.style_claim(
+            index.style_claim_in(
                 state.provider().as_ref(),
                 q.after,
+                q.job.as_deref(),
                 |s| timbre_open(state, s),
                 cancel,
             )
@@ -1310,6 +1353,56 @@ async fn style_search(
     )
     .await
 }
+use audiolib_core::similarity as similarity_api;
+async fn timbre_assist(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<similarity_api::Response>, ApiError> {
+    style_request(
+        state,
+        headers,
+        body,
+        |state, index, q: similarity_api::Request, cancel| {
+            index.assist(
+                state.provider().as_ref(),
+                &q,
+                |s| timbre_open(state, s),
+                cancel,
+            )
+        },
+    )
+    .await
+}
+async fn timbre_clips(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Vec<similarity_api::Clip>>, ApiError> {
+    require_timbre_binding(&headers)?;
+    let permit = TIMBRE_SLOTS
+        .try_acquire()
+        .map_err(|_| ApiError::from(audiolib_core::Error::Busy("Audio search busy".into())))?;
+    let bytes = body.map_err(|_| ApiError::validation("Invalid audio query body"))?;
+    if bytes.len() > 65536 {
+        return Err(ApiError::validation("Audio query exceeds 64 KiB"));
+    }
+    let request: similarity_api::Clips = json_body(&headers, Ok(bytes))?;
+    request.validate()?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _guard = CancelOnDrop(cancel.clone());
+    blocking(move || {
+        let _permit = permit;
+        audiolib_db::timbre::clips(
+            state.provider().as_ref(),
+            &request,
+            |s| timbre_open(&state, s),
+            &cancel,
+        )
+    })
+    .await
+    .map(Json)
+}
 async fn timbre_map(
     Extension(state): Extension<AppState>,
     headers: HeaderMap,
@@ -1350,7 +1443,7 @@ async fn timbre_search(
     blocking(move || {
         let _permit = permit;
         let db = state.provider();
-        db.timbre(Some(state.library_id()))?.search(
+        db.existing_timbre(Some(state.library_id()))?.search(
             db.as_ref(),
             &query,
             |s| timbre_open(&state, s),
@@ -3549,6 +3642,8 @@ mod tests {
             (Method::POST, "/timbre/style/seed"),
             (Method::POST, "/timbre/style/search"),
             (Method::POST, "/timbre/map"),
+            (Method::POST, "/timbre/assist"),
+            (Method::POST, "/timbre/clips"),
             (Method::GET, "/timbre/status"),
             (Method::POST, "/timbre/search"),
             (Method::GET, "/timbre/jobs"),

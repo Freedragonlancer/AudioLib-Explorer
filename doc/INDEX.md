@@ -9,7 +9,7 @@ AI 智能搜索、可编辑 Skill 与设置使用见 [Rust AI Search](Rust_AI_Se
 | Document | Purpose |
 |----------|---------|
 | [README](../README.md) | Build, launch, user-data layout and release operations |
-| [Timbre search](Rust_Timbre_Search.md) | DSP 384, optional client-encoded Style 128, 3D result maps, index upgrades and [research results](Timbre_Search_Research.md) |
+| [Timbre search](Rust_Timbre_Search.md) | Opt-in folder/album indexing, DSP 384, client-encoded Style 128, keyword boosts, feedback, batch previews, [Agent tools](Rust_Agent_API.md), 3D maps and [research results](Timbre_Search_Research.md) |
 | [Timbre P2 evaluation](Timbre_P2_Evaluation.md) | CLAP, style embeddings, compact CNN and an offline three-dimensional prototype |
 | [AI search](Rust_AI_Search.md) | v1.0.3 editable AI skills, provider settings, OpenAI compatibility, Magpie, server relay and verification boundaries; historical v1.0.0 remains documented at its tag |
 | [Repository guidance](../AGENTS.md) | Engineering invariants and required checks |

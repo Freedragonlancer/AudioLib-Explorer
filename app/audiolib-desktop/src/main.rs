@@ -413,8 +413,17 @@ fn run() -> Result<()> {
             .unwrap_or_default();
         {
             match smoke_view.as_str() {
-                "timbre" | "timbre-custom" | "timbre-style" | "timbre-map" => {
+                "timbre" | "timbre-custom" | "timbre-style" | "timbre-map" | "timbre-hybrid" => {
                     ui.invoke_timbre_action(0, 0);
+                    if smoke_view == "timbre-hybrid" {
+                        ui.invoke_timbre_action(30, 2);
+                        if let Some(value) = arguments
+                            .windows(2)
+                            .find(|v| v[0] == "--smoke-timbre-keyword")
+                        {
+                            ui.set_timbre_keyword(value[1].clone().into());
+                        }
+                    }
                     if smoke_view == "timbre-style" {
                         ui.invoke_timbre_action(30, 1);
                     }

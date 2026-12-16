@@ -26,6 +26,46 @@ fn coverage(c: &Coverage, backend: &str, skipped: u64, cn: bool) -> String {
     }
 }
 
+fn ratio(c: &Coverage) -> f32 {
+    (c.indexed as f32 / c.total.max(1) as f32).min(1.)
+}
+fn work_label(work: &audiolib_remote::style::Work, cn: bool, following: bool) -> String {
+    let c = &work.coverage;
+    if c.total == 0 {
+        return if cn {
+            "正在等待 DSP 代表片段…"
+        } else {
+            "Waiting for DSP representatives…"
+        }
+        .into();
+    }
+    let mb = work.spectrum_bytes as f64 / 1_000_000.;
+    if following && c.indexed >= c.total {
+        return if cn {
+            format!(
+                "已编码 {} 个代表 · 跟随 DSP 更新   {} · 频谱 {mb:.1} MB",
+                c.indexed, work.backend
+            )
+        } else {
+            format!(
+                "{} encoded · Following DSP   {} · {mb:.1} MB spectra",
+                c.indexed, work.backend
+            )
+        };
+    }
+    let pct = ratio(c) * 100.;
+    if cn {
+        format!(
+            "{} / {} 代表 · {pct:.1}%   {} · 频谱 {mb:.1} MB · 跳过 {}",
+            c.indexed, c.total, work.backend, work.skipped
+        )
+    } else {
+        format!(
+            "{}/{} clips · {pct:.1}%   {} · {mb:.1} MB spectra · Skipped {}",
+            c.indexed, c.total, work.backend, work.skipped
+        )
+    }
+}
 impl Controller {
     pub(super) fn with_target<T>(
         &self,
@@ -45,6 +85,12 @@ impl Controller {
         f(target).map_err(|e| e.to_string())
     }
     pub(super) fn style_control(self: &Arc<Self>, ui: &AppWindow, action: i32) {
+        self.style_request(ui, action, None);
+    }
+    pub(super) fn style_follow(self: &Arc<Self>, ui: &AppWindow, job: String) {
+        self.style_request(ui, 11, Some(job));
+    }
+    fn style_request(self: &Arc<Self>, ui: &AppWindow, action: i32, scope: Option<String>) {
         let mut session = self.timbre.state.lock().unwrap();
         if ui.get_style_indexing() {
             match action {
@@ -70,6 +116,9 @@ impl Controller {
         let cancel = session.worker.clone();
         let pause = session.pause.clone();
         drop(session);
+        if build {
+            ui.set_style_fraction(0.);
+        }
         ui.set_style_indexing(build);
         ui.set_style_paused(false);
         ui.set_style_coverage(if build {
@@ -84,10 +133,13 @@ impl Controller {
         std::thread::spawn(move || {
             let result = app.with_target(&db, remote, |target| {
                 if !build {
-                    return target.status().map(|c| coverage(&c, "", 0, cn));
+                    return target
+                        .status()
+                        .map(|c| (coverage(&c, "", 0, cn), ratio(&c)));
                 }
-                let work = target.build(&cancel, &pause, |work| {
-                    let text = coverage(&work.coverage, work.backend, work.skipped, cn);
+                let notify = |work: &audiolib_remote::style::Work| {
+                    let text = work_label(work, cn, scope.is_some());
+                    let fraction = ratio(&work.coverage);
                     let c = app.clone();
                     let id = cancel.clone();
                     post(app.ui.clone(), move |ui| {
@@ -95,10 +147,26 @@ impl Controller {
                             && Arc::ptr_eq(&c.timbre.state.lock().unwrap().worker, &id)
                         {
                             ui.set_style_coverage(text.into());
+                            ui.set_style_fraction(fraction);
                         }
                     });
-                })?;
-                Ok(coverage(&work.coverage, work.backend, work.skipped, cn))
+                };
+                let work = if let Some(job) = scope.as_deref() {
+                    target.follow(job, &cancel, &pause, notify)?
+                } else {
+                    target.build(&cancel, &pause, notify)?
+                };
+                let text = if work.coverage.total == 0 {
+                    if cn {
+                        "该范围内没有可编码的代表片段"
+                    } else {
+                        "No representatives to encode in this selection"
+                    }
+                    .into()
+                } else {
+                    work_label(&work, cn, false)
+                };
+                Ok((text, ratio(&work.coverage)))
             });
             let c = app.clone();
             post(app.ui.clone(), move |ui| {
@@ -116,7 +184,13 @@ impl Controller {
                         "Stopped. Committed clips remain searchable.",
                     ));
                 } else {
-                    ui.set_style_coverage(result.unwrap_or_else(|e| e).into());
+                    match result {
+                        Ok((text, fraction)) => {
+                            ui.set_style_coverage(text.into());
+                            ui.set_style_fraction(fraction);
+                        }
+                        Err(e) => ui.set_style_coverage(e.into()),
+                    }
                 }
             });
         });

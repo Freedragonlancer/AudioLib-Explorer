@@ -1,5 +1,6 @@
 // crates/audiolib-audio/src/timbre.rs
 //! CPU audio-to-audio indexing. All decoding happens off the device thread.
+pub mod preview;
 mod spectrum;
 pub mod style;
 use crate::decoder::{Decoder, ResampledDecoder};
@@ -24,7 +25,19 @@ pub struct Analysis {
     pub events: Vec<Event>,
 }
 /// Analyze an already authorized file. Gap is the minimum separation in milliseconds.
-pub fn analyze(mut file: File, range: Range, gap: u32, cancel: &AtomicBool) -> Result<Analysis> {
+pub fn analyze(file: File, range: Range, gap: u32, cancel: &AtomicBool) -> Result<Analysis> {
+    analyze_with_checkpoint(file, range, gap, cancel, || Ok(()))
+}
+
+/// Pause background analysis between decoder blocks and events without losing the current
+/// position or holding a database transaction. The callback can also stop an external job.
+pub fn analyze_with_checkpoint(
+    mut file: File,
+    range: Range,
+    gap: u32,
+    cancel: &AtomicBool,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Analysis> {
     if !(100..=3000).contains(&gap) {
         return Err(Error::Validation("Gap must be 100–3000 ms".into()));
     }
@@ -46,7 +59,7 @@ pub fn analyze(mut file: File, range: Range, gap: u32, cancel: &AtomicBool) -> R
             "Invalid reference format or frame range".into(),
         ));
     }
-    let decoder = Decoder::open_local_file(file, info)?;
+    let decoder = Decoder::open_analysis(file, info)?;
     let mut reader = ResampledDecoder::new_bounded(decoder, RATE as u32, range.start, end)?;
     let mut processor = spectrum::Processor::new();
     let mut events = vec![];
@@ -58,6 +71,7 @@ pub fn analyze(mut file: File, range: Range, gap: u32, cancel: &AtomicBool) -> R
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
+        checkpoint()?;
         let block = reader.next()?;
         pending.extend_from_slice(&block);
         let done = block.is_empty();
@@ -96,6 +110,7 @@ pub fn analyze(mut file: File, range: Range, gap: u32, cancel: &AtomicBool) -> R
                     if cancel.load(Ordering::Relaxed) {
                         return Err(Error::Cancelled);
                     }
+                    checkpoint()?;
                     let to_frame = |i: usize| {
                         (range.start + ((offset + i as u64) * u64::from(rate) + 8000) / 16000)
                             .min(end)
@@ -393,6 +408,38 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap()
+    }
+    #[test]
+    fn long_file_can_be_interrupted_before_the_first_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.wav");
+        crate::tests::write_wav(
+            &path,
+            16000,
+            1,
+            16,
+            1,
+            &vec![0; 16000 * 2 * 60],
+            false,
+            false,
+        );
+        let blocks = std::cell::Cell::new(0);
+        let result = analyze_with_checkpoint(
+            File::open(path).unwrap(),
+            Range::default(),
+            500,
+            &AtomicBool::new(false),
+            || {
+                blocks.set(blocks.get() + 1);
+                if blocks.get() == 3 {
+                    Err(Error::Cancelled)
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert_eq!(blocks.get(), 3);
     }
     #[test]
     fn tonal_noise_silence_and_range() {

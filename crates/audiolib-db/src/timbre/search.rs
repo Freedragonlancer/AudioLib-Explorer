@@ -89,6 +89,17 @@ impl Index {
         open: impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
     ) -> Result<Vec<Hit>> {
+        self.search_within(db, query, open, cancel, None, false)
+    }
+    pub(super) fn search_within(
+        &self,
+        db: &dyn DataProvider,
+        query: &Query,
+        open: impl Fn(&Source) -> Result<File>,
+        cancel: &AtomicBool,
+        allowed: Option<&[i64]>,
+        cached: bool,
+    ) -> Result<Vec<Hit>> {
         query.validate()?;
         check(cancel)?;
         if query.options.explore {
@@ -98,7 +109,7 @@ impl Index {
             first.options.explore = false;
             first.options.group_files = true;
             first.options.limit = query.options.limit.max(3);
-            let direct = self.search_one(db, &first, &open, cancel)?;
+            let direct = self.search_one(db, &first, &open, cancel, allowed, cached)?;
             if direct.is_empty() {
                 return Ok(vec![]);
             }
@@ -115,14 +126,14 @@ impl Index {
                     range: h.matches[0].range,
                 })
                 .collect();
-            let mut next = self.search_one(db, &second, &open, cancel)?;
+            let mut next = self.search_one(db, &second, &open, cancel, allowed, cached)?;
             next.retain(|h| !query.refs.iter().any(|r| r.id == h.id));
             // Within each novelty group keep the score order returned by the second hop.
             next.sort_by_key(|h| direct.iter().any(|v| v.id == h.id));
             next.truncate(query.options.limit);
             return Ok(next);
         }
-        self.search_one(db, query, &open, cancel)
+        self.search_one(db, query, &open, cancel, allowed, cached)
     }
     fn search_one(
         &self,
@@ -130,9 +141,23 @@ impl Index {
         query: &Query,
         open: &impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
+        allowed: Option<&[i64]>,
+        cached: bool,
     ) -> Result<Vec<Hit>> {
         let mut features = query.features.clone();
         for (i, item) in query.refs.iter().enumerate() {
+            let budget = (MAX_REFERENCES - features.len()) / (query.refs.len() - i);
+            if cached {
+                features.extend(assist::feedback(
+                    &self.connection()?,
+                    db,
+                    std::slice::from_ref(item),
+                    budget,
+                    open,
+                    cancel,
+                )?);
+                continue;
+            }
             let file = db.get_audio(item.id)?;
             let source = Source::from(&file);
             if file.missing || stamp(&source) != item.stamp {
@@ -141,7 +166,6 @@ impl Index {
             let fd = open(&source)?;
             version(&fd, &source)?;
             let analysis = audiolib_audio::timbre::analyze(fd, item.range, 500, cancel)?;
-            let budget = (MAX_REFERENCES - features.len()) / (query.refs.len() - i);
             features.extend(audiolib_audio::timbre::examples(&analysis, budget));
         }
         if features.is_empty() {
@@ -160,7 +184,7 @@ impl Index {
         let mut conn = self.connection()?;
         let tx = conn.transaction().map_err(db_error)?;
         let bank = self.bank(&tx, cancel)?;
-        let shortlist = shortlist(&bank, &prompts, query, cancel)?;
+        let shortlist = shortlist(&bank, &prompts, query, cancel, allowed)?;
         let mut hits = vec![];
         for std::cmp::Reverse((_, id)) in shortlist {
             check(cancel)?;
@@ -281,6 +305,7 @@ fn shortlist(
     prompts: &[Prompt<'_>],
     query: &Query,
     cancel: &AtomicBool,
+    allowed: Option<&[i64]>,
 ) -> Result<BinaryHeap<Rank>> {
     let opt = &query.options;
     let k = (opt.limit * 3).max(50);
@@ -302,6 +327,12 @@ fn shortlist(
         while pos < rows.len() {
             check(cancel)?;
             let id = rows[pos].id;
+            if allowed.is_some_and(|ids| ids.binary_search(&id).is_err()) {
+                while pos < rows.len() && rows[pos].id == id {
+                    pos += 1;
+                }
+                continue;
+            }
             let mut best = 0f32;
             while pos < rows.len() && rows[pos].id == id {
                 let row = &rows[pos];
@@ -413,7 +444,7 @@ mod tests {
             shift: 0,
             scale: rows[0].scale,
         };
-        let ranked = shortlist(&rows, &[prompt], &q, &AtomicBool::new(false)).unwrap();
+        let ranked = shortlist(&rows, &[prompt], &q, &AtomicBool::new(false), None).unwrap();
         let ids: std::collections::HashSet<_> = ranked.iter().map(|v| v.0.1).collect();
         assert_eq!(ids.len(), 50);
         assert!(!ids.contains(&0));
@@ -477,7 +508,7 @@ fn timbre_million_representatives() {
                     scale: codec::inv(&f.values, mode),
                 })
                 .collect();
-            let result = shortlist(&rows, &prompts, &q, &AtomicBool::new(false)).unwrap();
+            let result = shortlist(&rows, &prompts, &q, &AtomicBool::new(false), None).unwrap();
             if i >= 3 {
                 times.push(now.elapsed().as_secs_f64() * 1000.);
             }

@@ -1708,6 +1708,21 @@ export component AppWindow inherits Window {
         : root.scanning ? (root.chinese ? "正在扫描音效文件夹" : "Scanning sound folder") + (root.status != "" ? " · " + root.status : "") : root.status;
     private property <length> priority-status-width: root.preparing-remote-slice || root.remote-audition-status != "" || root.audio-buffering-status != "" || (root.drag-preparing && root.drag-progress != "")
         ? min(240px * Theme.ui-scale, max(0px, root.width - (40px + (root.drag-preparing ? 60px : 0px)) * Theme.ui-scale - 1px) * 0.6) : 0px;
+    in-out property <string> index-speed;
+    in-out property <bool> timbre-scoped;
+    in-out property <bool> timbre-album-scope;
+    in-out property <bool> timbre-only;
+    in-out property <bool> timbre-hybrid;
+    in-out property <string> timbre-keyword;
+    in-out property <string> timbre-feedback;
+    in-out property <bool> scan-dsp;
+    in-out property <bool> scan-style;
+    in-out property <bool> sm-scan-dsp;
+    in-out property <bool> sm-scan-style;
+    in-out property <bool> index-command-pending;
+    in-out property <string> timbre-job-scope;
+    in-out property <float> timbre-fraction;
+    in-out property <float> style-fraction;
     in-out property <bool> timbre-style;
     in-out property <bool> timbre-map;
     in-out property <[TimbreStar]> timbre-stars;
@@ -3494,6 +3509,8 @@ export component AppWindow inherits Window {
     public function prepare-scan(mode: int, path: string) {
         if root.remote-mode { root.remote-write-refused(); return; }
         root.scan-mode = mode;
+        root.scan-dsp = false;
+        root.scan-style = false;
         root.scan-path = path;
         root.scan-error = "";
         root.library-visible = false;
@@ -6097,6 +6114,9 @@ main-scroll := ScrollView {
             else if index == 2 { scan-incremental-action.focus(); }
             else if index == 3 { scan-full-action.focus(); }
             else if index == 4 { scan-cancel-action.focus(); }
+            else if index == 6 { scan-dsp-choice.focus(); }
+            else if index == 7 && root.scan-dsp { scan-style-choice.focus(); }
+            else if index == 7 { if backwards {scan-dsp-choice.focus();} else {scan-path-input.focus();} }
             else if root.scan-path != "" { scan-start-action.focus(); }
             else if backwards { scan-cancel-action.focus(); }
             else { scan-path-input.focus(); }
@@ -6104,7 +6124,7 @@ main-scroll := ScrollView {
         capture-key-pressed(event) => {
             if event.text == Key.Escape { root.cancel-scan-dialog(); return accept; }
             if event.text == Key.Tab || event.text == Key.Backtab {
-                self.focus-control(Math.mod(self.focus-index + (event.modifiers.shift || event.text == Key.Backtab ? 5 : 1), 6), event.modifiers.shift || event.text == Key.Backtab);
+                self.focus-control(Math.mod(self.focus-index + (event.modifiers.shift || event.text == Key.Backtab ? 7 : 1), 8), event.modifiers.shift || event.text == Key.Backtab);
                 return accept;
             }
             reject
@@ -6113,7 +6133,7 @@ main-scroll := ScrollView {
         key-released(event) => { accept }
         Rectangle { background: Theme.overlay;
         TouchArea { }
-        Rectangle { width: 650px * Theme.ui-scale; height: 490px * Theme.ui-scale; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; background: Theme.panel; border-radius: 12px * Theme.ui-scale; border-width: 1px; border-color: Theme.border;
+        Rectangle { width: 650px * Theme.ui-scale; height: 554px * Theme.ui-scale; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; background: Theme.panel; border-radius: 12px * Theme.ui-scale; border-width: 1px; border-color: Theme.border;
             VerticalLayout { padding: 26px * Theme.ui-scale; spacing: 12px * Theme.ui-scale;
                 Text { text: root.chinese ? "扫描音效文件夹" : "Scan a sound folder"; color: Theme.text(1, 0, Theme.ink); font-size: Theme.font(22); font-weight: 600; }
                 Label { text-module: 1; height: 32px * Theme.ui-scale; text: root.chinese ? "选择文件夹，或粘贴本地 / 网络路径。包含其所有子文件夹中的 WAV / FLAC / Ogg。" : "Choose a folder or paste a local / network path. Includes WAV / FLAC / Ogg in all its subfolders."; wrap: word-wrap; }
@@ -6128,6 +6148,17 @@ main-scroll := ScrollView {
                 Rectangle { height: 86px * Theme.ui-scale; background: Theme.raised; border-radius: 6px * Theme.ui-scale;
                     Text { x: 12px * Theme.ui-scale; y: 10px * Theme.ui-scale; width: parent.width - 24px * Theme.ui-scale; height: parent.height - 20px * Theme.ui-scale; text: root.scan-mode == 0 ? (root.chinese ? "适合添加新音效和日常更新。\n只读取新增或已修改文件，跳过未变化文件；不检测缺失。" : "For new sounds and everyday updates.\nReads new or modified files, skips unchanged files; does not detect missing files.") : (root.chinese ? "适合文件整理后重新检查。\n重新读取所选文件夹内全部文件；扫描完整成功后标记缺失文件，保留标注。" : "For rechecking a folder after reorganizing files.\nRereads every file in this folder; a complete successful scan marks missing files and keeps annotations."); color: Theme.text(1, 0, Theme.ink); wrap: word-wrap; font-size: Theme.font(12); }
                 }
+                HorizontalLayout { spacing:16px * Theme.ui-scale; height:26px * Theme.ui-scale;
+                    scan-dsp-choice := CheckBox { text-module:1; enabled: !root.scanning && !root.scan-browse-busy; checked <=> root.scan-dsp;
+                        text: root.chinese ? "本次加建 DSP 384" : "Also build DSP 384";
+                        changed has-focus => { if self.has-focus { scan-dialog.focus-index = 6; } }
+                        toggled => {if !self.checked {root.scan-style = false;}} }
+                    scan-style-choice := CheckBox { text-module:1; enabled: root.scan-dsp && !root.scanning && !root.scan-browse-busy; checked <=> root.scan-style;
+                        text: root.chinese ? "追加 Style 128（需客户端模型）" : "Add Style 128 (local model)";
+                        changed has-focus => { if self.has-focus { scan-dialog.focus-index = 7; } } }
+                }
+                Text {height:32px * Theme.ui-scale; wrap:word-wrap; font-size:Theme.font(12);color:Theme.warning;
+                    text:root.chinese ? "可选音色索引只处理本次目录。首次需要读取原音，大型音库可能耗时数小时。不勾选只扫描文件信息。" : "Optional indexes read audio in this folder and may take hours. Leave unchecked to scan file information only."; }
                 Label { text-module: 1; text: root.chinese ? "标签、收藏和备注都会保留。源音频文件不会被修改。" : "Tags, favorites and notes are kept. Source audio files stay unchanged."; wrap: word-wrap; font-size: Theme.font(10); }
                 Text { height: 36px * Theme.ui-scale; text: root.scan-validating ? (root.chinese ? "正在检查文件夹…可取消此次扫描。" : "Checking the folder… You can cancel this scan.") : root.scan-error; color: root.scan-validating ? Theme.text(1, 6, Theme.accent) : Theme.text(1, 9, Theme.warning); wrap: word-wrap; font-size: Theme.font(11); overflow: elide; }
                 HorizontalLayout { height: 34px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
@@ -8228,7 +8259,7 @@ main-scroll := ScrollView {
                                             if root.sm-scan-text != "": Text { text: root.sm-scan-text; color: root.sm-scan-active ? Theme.text(7, 6, Theme.accent) : Theme.text(7, 1, Theme.dim); font-size: Theme.font(11); wrap: word-wrap; }
                                             if root.sm-manage-note != "": SettingsHint { text-module: 7; font-size: Theme.font(10.5); text: root.sm-manage-note; }
                                             if !root.sm-scan-form: HorizontalLayout { spacing: 6px * Theme.ui-scale;
-                                                SettingsAction { text-module: 7; primary: true; enabled: root.sm-manageable && !root.sm-scan-active && !root.sm-manage-busy && !root.library-busy && !root.sm-root-form && root.sm-root-names.length > 0; label: root.chinese ? "开始扫描…" : "Start a scan…"; clicked => { root.sm-confirm = 0; root.sm-scan-form = true; } }
+                                                SettingsAction { text-module: 7; primary: true; enabled: root.sm-manageable && !root.sm-scan-active && !root.sm-manage-busy && !root.library-busy && !root.sm-root-form && root.sm-root-names.length > 0; label: root.chinese ? "开始扫描…" : "Start a scan…"; clicked => { root.sm-confirm = 0; root.sm-scan-dsp = false; root.sm-scan-style = false; root.sm-scan-form = true; } }
                                                 SettingsAction { text-module: 7; enabled: root.sm-manageable && root.sm-scan-active && !root.sm-manage-busy; label: root.sm-scan-paused ? (root.chinese ? "继续" : "Resume") : (root.chinese ? "暂停" : "Pause"); clicked => { root.sm-scan-control-requested(root.sm-scan-paused ? 1 : 0); } }
                                                 SettingsAction { text-module: 7; danger: true; enabled: root.sm-manageable && root.sm-scan-active && !root.sm-manage-busy; label: root.chinese ? "取消扫描" : "Cancel scan"; clicked => { root.sm-scan-control-requested(2); } }
                                                 Rectangle { horizontal-stretch: 1; }
@@ -8245,6 +8276,15 @@ main-scroll := ScrollView {
                                                         Label { text-module: 7; width: 58px * Theme.ui-scale; vertical-stretch: 0; text: root.chinese ? "子目录" : "Subfolder"; vertical-alignment: center; }
                                                         LineEdit { text-module: 7; horizontal-stretch: 1; height: 32px * Theme.ui-scale; enabled: !root.sm-manage-busy; input-label: root.chinese ? "子目录（可选）" : "Subfolder (optional)"; text <=> root.sm-scan-subpath; placeholder-text: root.chinese ? "可选：根目录内的相对路径，例如 Foley/Doors；留空 = 整个根目录" : "Optional: a path inside the root, e.g. Foley/Doors; empty = the whole root"; }
                                                     }
+                                                    HorizontalLayout {spacing:16px * Theme.ui-scale;
+                                                        CheckBox {text-module:7;enabled:!root.sm-manage-busy; checked <=> root.sm-scan-dsp;
+                                                            text: root.chinese ? "本次加建 DSP 384" : "Also build DSP 384";
+                                                            toggled => {if !self.checked {root.sm-scan-style = false;}} }
+                                                        CheckBox {text-module:7; enabled:root.sm-scan-dsp && !root.sm-manage-busy;checked <=> root.sm-scan-style;
+                                                            text: root.chinese ? "追加 Style 128（本机推理）" : "Add Style 128 (local inference)"; }
+                                                    }
+                                                    Text {height:36px * Theme.ui-scale;wrap: word-wrap; font-size:Theme.font(12);color:Theme.warning;
+                                                        text:root.chinese ? "音色索引仅用于所选目录，服务器读取原音可能耗时数小时。Style 会向本机发送频谱，请保持客户端在线。不勾选只扫描文件信息。" : "Optional indexes read the selected folder on the server and may take hours. Style sends spectra to this client. Keep it online. Unchecked scans file information only."; }
                                                     SettingsHint { text-module: 7; font-size: Theme.font(10.5); text: root.chinese ? "增量扫描只处理新增和修改的文件；完整扫描重新读取全部文件，并把找不到的记录标为缺失。并行数使用服务器默认值。同一时间只能运行一个扫描。" : "Incremental scans only process new and modified files; full scans re-read every file and mark records whose file is gone as missing. Workers use the server default. One scan runs at a time."; }
                                                     HorizontalLayout { spacing: 6px * Theme.ui-scale;
                                                         SettingsAction { text-module: 7; primary: true; enabled: root.sm-manageable && !root.sm-scan-active && !root.sm-manage-busy && !root.library-busy; label: root.sm-manage-busy ? (root.chinese ? "正在开始…" : "Starting…") : (root.chinese ? "开始" : "Start"); clicked => { root.sm-scan-start-requested(); } }
@@ -8727,11 +8767,26 @@ main-scroll := ScrollView {
         chinese: root.chinese; busy: root.timbre-busy; style-mode: root.timbre-style;
         show-map: root.timbre-map; stars: root.timbre-stars; links: root.timbre-links;
         rotate(x,y) => {root.timbre-rotate(x,y);}
-        indexing: root.timbre-style ? root.style-indexing : root.timbre-indexing;
-        paused: root.timbre-style ? root.style-paused : root.timbre-paused;
+        indexing: root.timbre-indexing || root.style-indexing;
+        dsp-running: root.timbre-indexing;
+        style-running: root.style-indexing;
+        paused: root.timbre-paused || root.style-paused;
+        command-pending: root.index-command-pending;
+        scoped <=> root.timbre-scoped;
+        album-scope <=> root.timbre-album-scope;
+        album: root.album-filter-id != "" && !root.album-filter-unavailable ? root.album-filter : "";
+        only <=> root.timbre-only;
+        hybrid:root.timbre-hybrid;
+        keyword <=> root.timbre-keyword;
+        feedback:root.timbre-feedback;
+        folder: root.selected-folder-id != "" ? root.selected-folder-path : "";
+        job-scope: root.timbre-job-scope;
+        speed: root.index-speed;
+        dsp-fraction: root.timbre-fraction;
+        style-fraction: root.style-fraction;
         has-range: root.wave-selection-active; has-selection: root.selected-name != "";
         references: root.timbre-references; has-references: root.timbre-references != "";
-        coverage: root.timbre-style ? root.style-coverage : root.timbre-coverage; message: root.timbre-message; results: root.timbre-rows;
+        coverage: root.timbre-coverage; style-coverage:root.style-coverage; message: root.timbre-message; results: root.timbre-rows;
         transpose <=> root.timbre-transpose;
         dtw <=> root.timbre-dtw;
         preview-shift <=> root.timbre-preview-shift;

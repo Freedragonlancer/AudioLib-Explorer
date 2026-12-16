@@ -6,6 +6,7 @@ mod dsp;
 mod rate;
 mod reapeaks;
 mod search;
+mod similarity;
 mod skill;
 mod source;
 mod theme;
@@ -132,6 +133,7 @@ fn execute(
         }
         "dsp" => return dsp::run(input, database, cancel),
         "reapeaks" => return reapeaks::read(input, cancel),
+        "audio_tools" => return similarity::tools(),
         "describe" => return api::describe(input["operation"].as_str().unwrap()),
         "skill" => return skill::export(string(input, "destination")?, input["bind_cli"] == true),
         "suggest" => {
@@ -153,7 +155,7 @@ fn execute(
                 .is_some_and(|store| store.selected().is_some());
             return Ok(
                 json!({"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,
-                "operations":api::OPS,"dsp":dsp::summary(),"desktop":info,"configured_profile":ai,"offline_ai":true,
+                "operations":api::OPS,"audio_similarity":{"version":1,"discovery":"audio_tools","analysis_opt_in":true,"review_provider":null},"dsp":dsp::summary(),"desktop":info,"configured_profile":ai,"offline_ai":true,
                 "sources":config.as_ref().ok().map(source::libraries),"config_readable":config.is_ok(),
                 "limits":{"input_bytes":1048576,"queries":12,"query_chars":500,"limit":500,"exports":100,"edits":100,"waveform_buckets":2048,"waveform_channel_buckets":32768}}),
             );
@@ -224,6 +226,7 @@ fn execute(
     match op {
         "search" | "ai-search" => search::search(&lib, input, op == "ai-search", cancel),
         "timbre" => timbre::run(&lib, input, cancel),
+        name if name.starts_with("audio_") => similarity::run(&lib, name, input, cancel),
         "index" => search::catalog(&lib, input, cancel),
         "rate" => rate::run(&lib, input, cancel),
         "stats" => Ok(json!(lib.db.stats()?)),

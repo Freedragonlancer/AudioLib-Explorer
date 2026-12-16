@@ -149,7 +149,9 @@ impl Index {
                 .map_err(db_error)?;
         }
         // v1 has no residuals: retaining its sparse ordinals would silently drop variants.
-        // Preserve the enablement bit so the startup worker repopulates complete groups.
+        // An older build may treat enabled as permanent consent. A new job always needs a fresh opt-in.
+        tx.execute("UPDATE timbre_meta SET enabled=0 WHERE enabled<>0", [])
+            .map_err(db_error)?;
         if v == 1 || feature != timbre::VERSION {
             tx.execute("DELETE FROM sounds", []).map_err(db_error)?;
             tx.execute(
@@ -171,7 +173,7 @@ impl Index {
         }
         Ok(conn)
     }
-    /// Previously enabled indexes follow subsequent scans. Opening status alone never opts in.
+    /// Legacy bit retained for format compatibility. It no longer authorizes background scans.
     pub fn enabled(&self) -> Result<bool> {
         self.connection()?
             .query_row("SELECT enabled FROM timbre_meta", [], |r| r.get(0))

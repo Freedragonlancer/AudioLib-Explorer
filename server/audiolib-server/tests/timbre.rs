@@ -104,7 +104,7 @@ async fn timbre_management_identity_and_rejection() {
             StatusCode::FORBIDDEN
         );
     }
-    for read in ["style/seed", "style/search", "map"] {
+    for read in ["style/seed", "style/search", "map", "assist", "clips"] {
         assert_eq!(
             request(&state, read, None, "{}").await,
             StatusCode::CONFLICT
@@ -128,6 +128,62 @@ async fn timbre_management_identity_and_rejection() {
             StatusCode::BAD_REQUEST
         )
     }
+    state.shutdown(Duration::from_secs(4)).unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn timbre_remote_pause_holds_progress_and_resume_finishes_same_job() {
+    let (_root, _cfg, state) = setup("all");
+    let id = Some(state.library_id());
+    let db = state.provider().clone();
+    let index = db.timbre(id).unwrap();
+    let (ready, opened) = std::sync::mpsc::channel();
+    let (release, hold) = std::sync::mpsc::channel();
+    let first = AtomicBool::new(true);
+    // Hold the first read so even on a fast machine the pause request races no completion.
+    let start = index
+        .start(db, move |source| {
+            if first.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                ready.send(()).unwrap();
+                hold.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            Ok(fs::File::open(&source.path)?)
+        })
+        .unwrap();
+    opened.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        request(&state, "jobs", id, r#"{"action":"pause","folder_id":1}"#).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request(&state, "jobs", id, r#"{"action":"pause"}"#).await,
+        StatusCode::OK
+    );
+    let held = index.control(Action::Status).unwrap();
+    assert!(held.running && held.paused);
+    release.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let now = index.control(Action::Status).unwrap();
+    assert_eq!((now.checked, now.elapsed_ms), (0, held.elapsed_ms));
+    assert_eq!(
+        request(&state, "jobs", id, r#"{"action":"resume"}"#).await,
+        StatusCode::OK
+    );
+    let done = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let p = index.control(Action::Status).unwrap();
+            if !p.running {
+                break p;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(done.job, start.job);
+    assert_eq!(
+        (done.checked, done.total, done.indexed, done.failed),
+        (3, 3, 3, 0)
+    );
     state.shutdown(Duration::from_secs(4)).unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -165,7 +221,19 @@ async fn roundtrip(real: bool) {
         let db = SqliteProvider::open_read_only(&cache.database_path(&snapshot)).unwrap();
         let client = client.with_library_id(&snapshot.library_id).unwrap();
         assert_eq!(client.timbre_control(Action::Status).unwrap().indexed, 0);
-        let mut p = client.timbre_control(Action::Build).unwrap();
+        let folder = db
+            .folders(None)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.path.ends_with("samples"))
+            .unwrap();
+        assert!(client.timbre_build(Some(i64::MAX)).is_err());
+        let mut p = if real {
+            client.timbre_build(Some(folder.id)).unwrap()
+        } else {
+            client.timbre_control(Action::Build).unwrap()
+        };
+        let job = p.job.clone().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while p.running {
             assert!(std::time::Instant::now() < deadline);
@@ -173,6 +241,14 @@ async fn roundtrip(real: bool) {
             p = client.timbre_control(Action::Status).unwrap();
         }
         assert_eq!((p.indexed, p.events, p.failed), (3, 3, 0));
+        assert_eq!((p.total, p.checked), (3, 3));
+        assert_eq!(p.folder_id, real.then_some(folder.id));
+        assert_eq!(client.style_status_in(Some(&job)).unwrap().total, 3);
+        assert!(
+            client
+                .style_claim_in(0, Some("not-the-current-job"))
+                .is_err()
+        );
         let source = db
             .timbre_sources(None)
             .unwrap()
@@ -207,7 +283,7 @@ async fn roundtrip(real: bool) {
         assert_eq!(worker.map(&hits, false, &cancel).unwrap().nodes.len(), 2);
         assert_eq!(worker.status().unwrap().total, 3);
         if real {
-            let work = worker.build(&cancel, &false.into(), |_| {}).unwrap();
+            let work = worker.follow(&job, &cancel, &false.into(), |_| {}).unwrap();
             println!("Remote inference {work:?}");
             assert_eq!(work.processed, 3);
             assert_eq!(
@@ -249,6 +325,93 @@ async fn roundtrip(real: bool) {
         assert!(style.iter().all(|h| h.id != source.id));
         assert_eq!(worker.map(&style, true, &cancel).unwrap().nodes.len(), 2);
         assert_eq!(worker.status().unwrap().indexed, 3);
+        use audiolib_core::similarity::{Channel, Clips, Hints, Scope};
+        let album_id = db.get_audio(source.id).unwrap().album_id.unwrap();
+        let scope = Scope {
+            folder_id: None,
+            album_id: Some(album_id),
+        };
+        let mut hints = Hints {
+            scope,
+            channel: Channel::Both,
+            keyword: "1.wav".to_string(),
+            ..Default::default()
+        };
+        let hybrid = worker
+            .assist(&q, &[], Range::default(), hints.clone(), &cancel)
+            .unwrap();
+        assert_eq!(hybrid.results.len(), 2);
+        let item = &hybrid.results[0];
+        assert_eq!(item.evidence.keyword_fraction, 1.);
+        assert!(
+            item.evidence.in_scope
+                && item.evidence.dsp_rank.is_some()
+                && item.evidence.style_rank.is_some()
+        );
+        // The Style shortlist includes the 900 Hz distractor. Even a perfect keyword
+        // match must not bring it back when a 220 Hz reference requires similar pitch.
+        let mut strict = q.clone();
+        strict.options.strict_pitch = true;
+        let mut strict_hints = hints.clone();
+        strict_hints.keyword = "2.wav".into();
+        let filtered = worker
+            .assist(&strict, &[], Range::default(), strict_hints, &cancel)
+            .unwrap();
+        assert_eq!(filtered.results.len(), 1);
+        assert_eq!(filtered.results[0].hit.id, item.hit.id);
+        assert!(filtered.results[0].evidence.dsp_rank.is_some());
+        let hit = &item.hit;
+        let feedback = Reference {
+            id: hit.id,
+            stamp: hit.stamp.clone(),
+            range: hit.matches[0].range,
+        };
+        let mut req = Clips {
+            refs: vec![feedback.clone(), q.refs[0].clone()],
+            preview_ms: Some(500),
+        };
+        let clips = worker.clips(&req, &cancel).unwrap();
+        assert_eq!(clips.len(), 2);
+        for clip in clips {
+            audiolib_audio::timbre::preview::validate(&clip.wav_base64.unwrap(), 500).unwrap();
+            assert!(clip.reference.range.end - clip.reference.range.start <= 8000);
+        }
+        req.preview_ms = None;
+        assert!(
+            worker
+                .clips(&req, &cancel)
+                .unwrap()
+                .iter()
+                .all(|x| x.summary.is_some() && x.wav_base64.is_none())
+        );
+        req.refs[0].stamp = "a".repeat(64);
+        assert!(worker.clips(&req, &cancel).is_err());
+        hints.negative.push(feedback);
+        let refined = worker
+            .assist(&q, &[], Range::default(), hints, &cancel)
+            .unwrap();
+        assert_eq!(refined.results.len(), 1);
+        assert_ne!(refined.results[0].hit.id, hit.id);
+        let sid = db.scan_history(1, 0).unwrap()[0].id;
+        for (selection, session) in [(scope, None), (Scope::default(), Some(sid))] {
+            let mut status = client.timbre_build_selected(selection, session).unwrap();
+            assert_eq!(status.album_id, selection.album_id);
+            if session.is_some() {
+                assert_eq!(status.folder_id, Some(folder.id));
+            }
+            let until = std::time::Instant::now() + Duration::from_secs(15);
+            while status.running {
+                assert!(std::time::Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(25));
+                status = client.timbre_control(Action::Status).unwrap();
+            }
+            assert_eq!((status.total, status.updated, status.failed), (3, 0, 0));
+        }
+        assert!(
+            client
+                .timbre_build_selected(Scope::default(), Some(i64::MAX))
+                .is_err()
+        );
         q.refs.clear();
         audiolib_audio::timbre::add_references(
             &mut q,
@@ -292,8 +455,7 @@ async fn roundtrip(real: bool) {
     next.shutdown(Duration::from_secs(5)).unwrap();
     drop(next);
 
-    // Only mutate the test's disposable derived store. The next boot must upgrade it and
-    // re-index all three files without a status request or another user-initiated job.
+    // A legacy enabled bit must not restart audio work during startup.
     let mut stores = fs::read_dir(root.path())
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -317,25 +479,23 @@ async fn roundtrip(real: bool) {
     let side =
         rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let info: (u32, u32, u32, u32) = side
-            .query_row(
-                "SELECT (SELECT user_version FROM pragma_user_version),feature,files,
-                 (SELECT count(*) FROM sounds) FROM timbre_meta",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .unwrap();
-        if info == (3, timbre::VERSION, 3, 3) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Index did not recover: {info:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
+    assert_eq!(
+        side.query_row("SELECT feature FROM timbre_meta", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
     drop(side);
+    let index = boot.provider().timbre(Some(boot.library_id())).unwrap();
+    let idle = index.control(Action::Status).unwrap();
+    assert!(!idle.running && idle.indexed == 0 && !index.enabled().unwrap());
+    let rebuilt = index
+        .build(
+            boot.provider().as_ref(),
+            |s| Ok(fs::File::open(&s.path)?),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert_eq!(rebuilt.indexed, 3);
     boot.shutdown(Duration::from_secs(5)).unwrap();
 }

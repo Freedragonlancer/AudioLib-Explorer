@@ -192,7 +192,7 @@ fn local_and_server_automatic_migrations_preserve_library_and_fail_closed() {
         let upgraded = db.migrate_timbre(server).unwrap().unwrap();
         let p = upgraded.control(Action::Status).unwrap();
         assert_eq!((p.indexed, p.events, p.representatives), (0, 0, 0));
-        assert!(upgraded.enabled().unwrap());
+        assert!(!upgraded.enabled().unwrap());
         assert_eq!(upgraded.build(&db, open, &cancel).unwrap().events, 6);
         assert_eq!(
             upgraded
@@ -230,7 +230,7 @@ fn local_and_server_automatic_migrations_preserve_library_and_fail_closed() {
         let db = reopen();
         let old = db.migrate_timbre(server).unwrap().unwrap();
         assert_eq!(old.control(Action::Status).unwrap().indexed, 0);
-        assert!(old.enabled().unwrap());
+        assert!(!old.enabled().unwrap());
         old.build(&db, open, &cancel).unwrap();
         drop(old);
         drop(db);
@@ -325,8 +325,13 @@ fn cancelling_paused_build_releases_cross_process_lease() {
             .build(&second, open, &AtomicBool::new(false)),
         Err(Error::Busy(_))
     ));
-    assert!(index.control(Action::Pause).unwrap().paused);
+    let paused = index.control(Action::Pause).unwrap();
+    assert!(paused.paused);
     tx.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    let held = index.control(Action::Status).unwrap();
+    assert_eq!(held.elapsed_ms, paused.elapsed_ms);
+    assert_eq!(held.checked, paused.checked);
     assert!(!index.control(Action::Resume).unwrap().paused);
     index.control(Action::Cancel).unwrap();
     drop(tx);
@@ -348,6 +353,20 @@ fn cancelling_paused_build_releases_cross_process_lease() {
 #[test]
 fn scan_during_build_rechecks_changed_sources_once() {
     let (dir, db) = fixture();
+    // The first publication now contains 16 files. Change a committed source,
+    // never race an in-flight read just because another worker has started.
+    let clips = dir.path().join("clips");
+    for n in 4..=17 {
+        sample(&clips.join(format!("{n:02}.wav")), &[500.]);
+    }
+    ScanService::new(db.clone())
+        .scan(
+            &clips,
+            &ScanOptions::default(),
+            &ScanCancellation::default(),
+            |_| {},
+        )
+        .unwrap();
     let index = db.timbre(None).unwrap();
     let (start, started) = std::sync::mpsc::channel::<()>();
     let (resume, wait) = std::sync::mpsc::channel::<()>();
@@ -356,7 +375,7 @@ fn scan_during_build_rechecks_changed_sources_once() {
         .start(db.clone(), {
             let count = std::sync::atomic::AtomicUsize::new(0);
             move |s| {
-                if count.fetch_add(1, Ordering::AcqRel) == 1 {
+                if count.fetch_add(1, Ordering::AcqRel) == 16 {
                     start.send(()).unwrap();
                     wait.recv_timeout(Duration::from_secs(10)).unwrap();
                 }
@@ -382,7 +401,7 @@ fn scan_during_build_rechecks_changed_sources_once() {
     loop {
         let p = index.control(Action::Status).unwrap();
         if !p.running {
-            assert_eq!((p.checked, p.indexed, p.updated, p.failed), (6, 3, 4, 0));
+            assert_eq!((p.checked, p.indexed, p.updated, p.failed), (34, 17, 18, 0));
             break;
         }
         assert!(std::time::Instant::now() < deadline);
@@ -631,4 +650,176 @@ fn style_batch_continues_inside_one_file() {
     }
     assert_eq!(count, total);
     assert_eq!(index.style_status().unwrap().indexed, total);
+}
+
+#[test]
+fn selected_folder_limits_both_channels_without_purging_sibling() {
+    let (dir, db) = fixture();
+    let cancel = AtomicBool::new(false);
+    let index = db.timbre(None).unwrap();
+    index.build(&*db, open, &cancel).unwrap();
+    let root = dir.path().join("clips");
+    let target = root.join("set");
+    let sibling = root.join("set2");
+    fs::create_dir_all(target.join("child")).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    sample(&target.join("first.wav"), &[320.]);
+    sample(&target.join("child/second.wav"), &[550.]);
+    sample(&sibling.join("not-in-scope.wav"), &[520.]);
+    ScanService::new(db.clone())
+        .scan(
+            &root,
+            &ScanOptions::default(),
+            &ScanCancellation::default(),
+            |_| {},
+        )
+        .unwrap();
+    let id = db.find_folder_by_path(&target).unwrap().unwrap().id;
+    assert_eq!(
+        db.timbre_plan(std::slice::from_ref(&target), Scope::default(), &cancel)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        db.timbre_plan(
+            &[sibling],
+            Scope {
+                folder_id: Some(id),
+                album_id: None
+            },
+            &cancel
+        )
+        .unwrap()
+        .is_empty()
+    );
+    let start = index
+        .start_in(db.clone(), vec![root], Some(id), move |s| {
+            assert!(Path::new(&s.path).starts_with(&target));
+            open(s)
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let done = loop {
+        let p = index.control(Action::Status).unwrap();
+        if !p.running {
+            break p;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(done.job, start.job);
+    assert_eq!(
+        (done.total, done.checked, done.updated, done.indexed),
+        (2, 2, 2, 5)
+    );
+    assert!(done.input_bytes > 0);
+    let job = done.job.as_deref().unwrap();
+    assert_eq!(index.style_status_in(Some(job)).unwrap().total, 2);
+    let batch = index
+        .style_claim_in(&*db, 0, Some(job), open, &cancel)
+        .unwrap();
+    assert_eq!(batch.spectra.len(), 2);
+    assert_eq!(index.style_status().unwrap().total, 6);
+    assert!(
+        index
+            .style_claim_in(&*db, 0, Some("wrong-job"), open, &cancel)
+            .is_err()
+    );
+}
+
+#[test]
+fn assist_album_scope_keyword_feedback_and_bounded_previews() {
+    use audiolib_core::similarity::{Channel, Clips, Hints, Request};
+    let (dir, db) = fixture();
+    let cancel = AtomicBool::new(false);
+    let sibling = dir.path().join("other");
+    fs::create_dir_all(&sibling).unwrap();
+    sample(&sibling.join("water.wav"), &[443.]);
+    let scan = ScanService::new(db.clone())
+        .scan(&sibling, &Default::default(), &Default::default(), |_| {})
+        .unwrap();
+    let folder = scanned_folder(&*db, scan.session_id).unwrap();
+    let get = |name: &str| {
+        db.timbre_sources(None)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.path.ends_with(name))
+            .unwrap()
+    };
+    let water = get("water.wav");
+    let album = db.get_audio(water.id).unwrap().album_id.unwrap();
+    let idx = db.timbre(None).unwrap();
+    let scope = Scope {
+        album_id: Some(album),
+        folder_id: None,
+    };
+    let p = idx
+        .build_scoped(&*db, vec![], scope, open, &cancel)
+        .unwrap();
+    assert_eq!((p.indexed, p.total, p.album_id), (1, 1, Some(album)));
+    assert_eq!(idx.style_status_in(p.job.as_deref()).unwrap().total, 1);
+    assert!(!idx.style_path().exists());
+    idx.build(&*db, open, &cancel).unwrap();
+    let mut req = Request {
+        query: query(&db),
+        style: None,
+        hints: Hints {
+            scope,
+            channel: Channel::Dsp384,
+            keyword: "WATER".into(),
+            ..Default::default()
+        },
+    };
+    let r = idx.assist(&*db, &req, open, &cancel).unwrap();
+    assert_eq!(r.results.len(), 1);
+    let best = &r.results[0];
+    assert_eq!(best.hit.id, water.id);
+    assert_eq!(best.evidence.keyword_fraction, 1.);
+    assert!(best.evidence.summary.peak_hz.is_some());
+    let seed = Reference {
+        id: water.id,
+        stamp: stamp(&water),
+        range: best.hit.matches[0].range,
+    };
+    let mut preview = Clips {
+        refs: vec![seed.clone()],
+        preview_ms: Some(200),
+    };
+    let rendered = clips(&*db, &preview, open, &cancel).unwrap();
+    assert_eq!(rendered[0].reference.range.end - seed.range.start, 3200);
+    audiolib_audio::timbre::preview::validate(rendered[0].wav_base64.as_ref().unwrap(), 200)
+        .unwrap();
+    preview.refs[0].stamp = "a".repeat(64);
+    assert!(clips(&*db, &preview, open, &cancel).is_err());
+    req.hints.scope = Scope {
+        folder_id: Some(folder),
+        album_id: None,
+    };
+    req.hints.prefer = true;
+    let preferred = idx.assist(&*db, &req, open, &cancel).unwrap();
+    assert_eq!(preferred.results[0].hit.id, water.id);
+    assert!(preferred.results.iter().any(|r| !r.evidence.in_scope));
+    req.hints.negative = vec![seed.clone()];
+    let neg = idx.assist(&*db, &req, open, &cancel).unwrap();
+    assert!(
+        !neg.results.is_empty()
+            && neg
+                .results
+                .iter()
+                .all(|r| r.hit.id != water.id && r.evidence.negative > 0.)
+    );
+    req.hints.positive = vec![seed.clone()];
+    req.query.refs.push(seed);
+    assert!(idx.assist(&*db, &req, open, &cancel).is_err());
+    req.hints.negative.clear();
+    assert!(
+        idx.assist(&*db, &req, open, &cancel)
+            .unwrap()
+            .results
+            .iter()
+            .any(|r| r.evidence.positive > 0.)
+    );
+    req.hints.scope.album_id = Some(album);
+    assert!(idx.assist(&*db, &req, open, &cancel).is_err());
 }

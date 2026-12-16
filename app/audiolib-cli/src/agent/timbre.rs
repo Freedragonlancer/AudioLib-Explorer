@@ -1,5 +1,5 @@
 // app/audiolib-cli/src/agent/timbre.rs
-//! Audio-only searches and persistent derived index jobs.
+//! Acoustic searches, optional Metadata boosts and explicit derived index jobs.
 use super::*;
 use audiolib_core::timbre::{Action, Options, Query, Range, Reference, Source};
 use audiolib_db::timbre::{local_file, resolve, stamp};
@@ -42,12 +42,15 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
     };
     let open = |s: &Source| local_file(s, &lib.cfg.allowed_scan_roots);
     if input["action"] != "search" {
+        let joint = input["action"] == "joint-build";
+        let build = joint || input["action"] == "build";
         ensure!(
             input
                 .as_object()
                 .unwrap()
                 .keys()
-                .all(|k| matches!(k.as_str(), "source" | "action")),
+                .all(|k| matches!(k.as_str(), "source" | "action")
+                    || (build && matches!(k.as_str(), "folder_id" | "folder_path" | "album_id"))),
             "INVALID_INPUT: unexpected indexing arguments"
         );
         match input["action"].as_str() {
@@ -57,17 +60,45 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
             }
             _ => {}
         }
-        let action: Action = serde_json::from_value(input["action"].clone())?;
-        let status = if let Some(c) = &client {
-            c.timbre_control(action)?
+        let selection = similarity::scope(lib, input)?;
+        let action = if build {
+            Action::Build
         } else {
-            let index = lib.db.timbre(None)?;
-            if action == Action::Build {
-                index.build(&lib.db, open, cancel)?
-            } else {
-                index.control(action)?
-            }
+            serde_json::from_value(input["action"].clone())?
         };
+        let status = if let Some(c) = &client {
+            if build {
+                c.timbre_build_selected(selection, None)?
+            } else {
+                c.timbre_control(action)?
+            }
+        } else if build {
+            lib.db.timbre(None)?.build_scoped(
+                &lib.db,
+                lib.cfg.allowed_scan_roots.clone(),
+                selection,
+                open,
+                cancel,
+            )?
+        } else if let Some(index) = lib.db.migrate_timbre(None)? {
+            index.control(action)?
+        } else {
+            ensure!(action == Action::Status, "INVALID_INPUT: no active index");
+            Default::default()
+        };
+        if joint {
+            let job = status
+                .job
+                .as_deref()
+                .context("Upgrade server to use joint indexing")?;
+            let style = target.follow(job, cancel, &false.into(), |_| {})?;
+            let dsp = if let Some(c) = client {
+                c.timbre_control(Action::Status)?
+            } else {
+                status
+            };
+            return Ok(json!({"dsp":dsp,"style":style,"source_key":lib.key}));
+        }
         return Ok(json!(status));
     }
     let mut fields = json!({});
@@ -97,6 +128,9 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
             && (range.end == 0 || range.end > range.start),
         "INVALID_INPUT: expected a complete source range"
     );
+    if let Some(id) = input["asset_ref"].as_str() {
+        query.refs.push(similarity::reference(lib, id, range)?);
+    }
     for r in input["refs"].as_array().into_iter().flatten() {
         let record = lib.record(r.as_str().context("Expected reference")?)?;
         query.refs.push(Reference {
@@ -111,8 +145,23 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
         .flatten()
         .filter_map(|v| v.as_str().map(PathBuf::from))
         .collect();
-    let style = input["style"] == true;
-    let hits = if style {
+    let enhanced = [
+        "channel",
+        "asset_ref",
+        "keyword",
+        "folder_id",
+        "album_id",
+        "folder_path",
+        "prefer",
+        "positive",
+        "negative",
+        "positive_refs",
+        "negative_refs",
+    ]
+    .iter()
+    .any(|k| input.get(k).is_some());
+    let style = input["style"] == true || input["channel"] == "style128";
+    if style {
         ensure!(
             [
                 "mode",
@@ -127,6 +176,58 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
             .all(|k| input.get(k).is_none()),
             "INVALID_INPUT: DSP-only tuning in Style 128"
         );
+    }
+    if enhanced {
+        use audiolib_core::similarity::Channel;
+        let hints = similarity::hints(lib, input)?;
+        ensure!(
+            !query.refs.is_empty() || !paths.is_empty(),
+            "INVALID_INPUT: original reference required"
+        );
+        ensure!(
+            query.refs.len() + paths.len() + hints.positive.len() <= 16
+                && !query.refs.iter().any(|r| hints.negative.contains(r)),
+            "INVALID_INPUT: conflicting or excessive references"
+        );
+        let channel = hints.channel;
+        let response = target.assist(&query, &paths, range, hints, cancel)?;
+        let mut rows = vec![];
+        let mut hits = vec![];
+        for row in response.results {
+            let h = row.hit;
+            let f = resolve(&lib.db, &h)?;
+            let m = &h.matches[0];
+            let ev = row.evidence;
+            rows.push(json!({"asset_ref":audiolib_ipc::asset_ref(&lib.key,&f),"filename":f.filename,
+                "id":f.id,"sample_rate":h.rate,"events":h.events,"representatives":h.representatives,
+                "matches":h.matches,"start_frame":m.range.start,"end_frame":m.range.end,"ordinal":m.ordinal,
+                "representative":m.representative,"tone":m.tone,"rank_score":ev.rank_score,"summary":ev.summary,
+                "evidence":{"dsp384":ev.dsp_rank.map(|rank|json!({"rank":rank,"score":ev.dsp_score,"semitones":m.semitones})),
+                "style128":ev.style_rank.map(|rank|json!({"rank":rank,"score":ev.style_score,"semitones":0})),
+                "keyword_fraction":ev.keyword_fraction,"in_scope":ev.in_scope,"positive":ev.positive,"negative":ev.negative}}));
+            hits.push(h);
+        }
+        let mut channels = vec![];
+        if channel != Channel::Style128 {
+            channels.push("dsp384");
+        }
+        if response.style_count > 0 || matches!(channel, Channel::Style128 | Channel::Both) {
+            channels.push("style128");
+        }
+        let mut data = json!({"source_key":lib.key,"channel":channel,"channels":channels,"fusion":"rrf_k10",
+            "dsp_count":response.dsp_count,"style_count":response.style_count,"returned_count":rows.len(),"results":rows});
+        if input["map"] == true {
+            data["map"] = if hits.is_empty() {
+                json!({"nodes":[]})
+            } else {
+                json!(target.map(&hits, style, cancel)?)
+            };
+        }
+        let mut reply = audiolib_core::success(data);
+        reply["warnings"] = json!(response.warnings);
+        return Ok(reply);
+    }
+    let hits = if style {
         target.search(&query, &paths, range, cancel)?
     } else {
         audiolib_audio::timbre::add_references(&mut query, &paths, range, cancel)?;
@@ -134,7 +235,9 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
         if let Some(c) = &client {
             c.timbre_search(&query)?
         } else {
-            lib.db.timbre(None)?.search(&lib.db, &query, open, cancel)?
+            lib.db
+                .existing_timbre(None)?
+                .search(&lib.db, &query, open, cancel)?
         }
     };
     let map = if input["map"] == true && !hits.is_empty() {

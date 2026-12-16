@@ -51,6 +51,9 @@ pub struct Coverage {
 pub struct Claim {
     pub model: String,
     pub after: i64,
+    /// DSP selection token. Absent on older clients requesting full coverage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
 }
 /// Ordered work, containing only short log Mel spectra, never paths or file contents.
 #[derive(Debug, Serialize, Deserialize)]
@@ -83,7 +86,7 @@ pub enum Seed {
     Spectra(Vec<String>),
 }
 /// Pure audio similarity, independent of the DSP ranking knobs.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Search {
     pub model: String,

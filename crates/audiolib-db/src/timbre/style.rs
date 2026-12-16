@@ -74,7 +74,7 @@ fn check_schema(c: &Connection, owner: &str, v: i64) -> Result<(String, u32)> {
     Ok((model, dsp))
 }
 impl Index {
-    fn style_path(&self) -> PathBuf {
+    pub(super) fn style_path(&self) -> PathBuf {
         self.path.with_extension("style128.db")
     }
     pub(super) fn upgrade_style(&self) -> Result<()> {
@@ -154,20 +154,75 @@ impl Index {
         }
         Ok(c)
     }
+    fn bind_selection(&self, c: &Connection, job: Option<&str>) -> Result<(i64, i64)> {
+        let ids = if let Some(job) = job {
+            let current = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+            let scope = current
+                .as_ref()
+                .filter(|v| v.job == job)
+                .ok_or_else(stale)?;
+            Some(scope.ids.clone())
+        } else {
+            None
+        };
+        // Bound the SQL range first so e.g. a small folder cannot repeatedly walk
+        // the remainder of a million-row library when its worker catches up.
+        let bounds = match &ids {
+            Some(ids) => (
+                ids.first().copied().unwrap_or(1),
+                ids.last().copied().unwrap_or(0),
+            ),
+            None => (i64::MIN, i64::MAX),
+        };
+        c.create_scalar_function(
+            "in_build",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            move |ctx| {
+                let id = ctx.get::<i64>(0)?;
+                Ok(ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.binary_search(&id).is_ok()))
+            },
+        )
+        .map_err(db_error)?;
+        Ok(bounds)
+    }
     /// Count only rows which still match an indexed, present source.
     pub fn style_status(&self) -> Result<api::Coverage> {
+        self.style_status_in(None)
+    }
+    /// Limit the denominator to the same immutable plan as a specific DSP build.
+    pub fn style_status_in(&self, job: Option<&str>) -> Result<api::Coverage> {
+        if !self.style_path().try_exists()? {
+            let conn = self.connection()?;
+            let (first, last) = self.bind_selection(&conn, job)?;
+            let total:i64=if job.is_some(){
+                conn.query_row("SELECT coalesce(sum(length(heads)),0)/?1 FROM sounds WHERE id BETWEEN ?2 AND ?3 AND in_build(id)", params![codec::FULL as i64,first,last],|r|r.get(0))
+            }else{
+                conn.query_row("SELECT head_bytes/?1 FROM timbre_meta",[codec::FULL as i64],|r|r.get(0))
+            }.map_err(db_error)?;
+            return Ok(api::Coverage {
+                model: MODEL.into(),
+                total: total.try_into().map_err(|_| invalid())?,
+                ..Default::default()
+            });
+        }
         let mut conn = self.style_connection()?;
+        let (first, last) = self.bind_selection(&conn, job)?;
         let c = conn.transaction().map_err(db_error)?;
         let (indexed,leased):(i64,i64)=c.query_row("SELECT coalesce(sum(length(e.data)/?1),0),coalesce(sum(CASE WHEN e.expires>?2 THEN e.quota ELSE 0 END),0)
-          FROM embeddings e JOIN dsp.sounds s ON s.id=e.id AND s.stamp=e.stamp AND s.mtime=e.mtime AND length(s.heads)=e.expected*?3",
-          params![WIDTH as i64,now(),codec::FULL as i64],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?;
-        let total: i64 = c
-            .query_row(
-                "SELECT head_bytes/?1 FROM dsp.timbre_meta",
-                [codec::FULL as i64],
+          FROM embeddings e JOIN dsp.sounds s ON s.id=e.id AND s.stamp=e.stamp AND s.mtime=e.mtime AND length(s.heads)=e.expected*?3 WHERE e.id BETWEEN ?4 AND ?5 AND in_build(e.id)",
+          params![WIDTH as i64,now(),codec::FULL as i64,first,last],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?;
+        let total: i64 = if job.is_some() {
+            c.query_row(
+                "SELECT coalesce(sum(length(heads)),0)/?1 FROM dsp.sounds WHERE id BETWEEN ?2 AND ?3 AND in_build(id)",
+                params![codec::FULL as i64,first,last],
                 |r| r.get(0),
             )
-            .map_err(db_error)?;
+        } else {
+            c.query_row("SELECT head_bytes/?1 FROM dsp.timbre_meta", [codec::FULL as i64], |r| r.get(0))
+        }.map_err(db_error)?;
         if indexed < 0 || leased < 0 || indexed.saturating_add(leased) > total {
             return Err(invalid());
         }
@@ -189,8 +244,9 @@ struct Task {
 }
 
 impl Index {
-    fn reserve_style(&self, after: i64) -> Result<(String, Vec<Task>, i64)> {
+    fn reserve_style(&self, after: i64, job: Option<&str>) -> Result<(String, Vec<Task>, i64)> {
         let mut c = self.style_connection()?;
+        let (first, last) = self.bind_selection(&c, job)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
@@ -200,15 +256,16 @@ impl Index {
         let mut tasks = vec![];
         let mut stmt=tx.prepare("SELECT s.id,s.stamp,s.mtime,s.frames,s.heads,coalesce(length(e.data),0)
             FROM dsp.sounds s LEFT JOIN embeddings e ON s.id=e.id AND s.stamp=e.stamp AND s.mtime=e.mtime AND length(s.heads)=e.expected*?1
-            WHERE s.id>?2 AND length(s.heads)>0 AND (e.id IS NULL OR (length(e.data)<e.expected*?3 AND e.expires<=?4))
+            WHERE s.id>?2 AND s.id<=?6 AND in_build(s.id) AND length(s.heads)>0 AND (e.id IS NULL OR (length(e.data)<e.expected*?3 AND e.expires<=?4))
             ORDER BY s.id LIMIT ?5").map_err(db_error)?;
         let mut rows = stmt
             .query(params![
                 codec::FULL as i64,
-                after,
+                after.max(first.saturating_sub(1)),
                 WIDTH as i64,
                 now(),
-                BATCH as i64
+                BATCH as i64,
+                last
             ])
             .map_err(db_error)?;
         while left > 0 {
@@ -286,40 +343,61 @@ impl Index {
         open: impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
     ) -> Result<api::Batch> {
+        self.style_claim_in(db, after, None, open, cancel)
+    }
+    /// Only claim representatives from this DSP job. Other folders are left intact.
+    pub fn style_claim_in(
+        &self,
+        db: &dyn DataProvider,
+        after: i64,
+        job: Option<&str>,
+        open: impl Fn(&Source) -> Result<File>,
+        cancel: &AtomicBool,
+    ) -> Result<api::Batch> {
         if after < 0 {
             return Err(invalid());
         }
         check(cancel)?;
-        let (token, tasks, mut next) = self.reserve_style(after)?;
+        let (token, tasks, mut next) = self.reserve_style(after, job)?;
         let done = tasks.is_empty();
         let mut skipped = 0;
         let mut spectra = Vec::new();
-        for task in tasks {
-            let result = (|| {
-                let file = verified_file(db, task.id, &task.stamp, Some(task.mtime), &open)?;
-                let mut items = vec![];
-                for range in task.ranges {
+        // Keep task and vector order identical to the ticket even when a later file finishes first.
+        let result = std::thread::scope(|scope| -> Result<()> {
+            let mut jobs = std::collections::VecDeque::new();
+            let mut tasks = tasks.into_iter();
+            loop {
+                while jobs.len() < concurrency() {
+                    let Some(task) = tasks.next() else {
+                        break;
+                    };
                     check(cancel)?;
-                    items.push(audiolib_audio::timbre::style::spectrum(
-                        file.try_clone()?,
-                        range,
-                        cancel,
-                    )?);
+                    let file = verified_file(db, task.id, &task.stamp, Some(task.mtime), &open);
+                    let worker = std::thread::Builder::new()
+                        .name("timbre-mel".into())
+                        .spawn_scoped(scope, move || {
+                            audiolib_audio::timbre::style::spectra(file?, &task.ranges, cancel)
+                        })?;
+                    jobs.push_back((task.id, worker));
                 }
-                Ok(items)
-            })();
-            match result {
-                Ok(mut items) => spectra.append(&mut items),
-                Err(Error::Cancelled) => {
-                    self.release(&token, None)?;
-                    return Err(Error::Cancelled);
-                }
-                Err(_) => {
-                    self.release(&token, Some(task.id))?;
-                    skipped += 1;
-                    next = next.max(task.id);
+                let Some((id, worker)) = jobs.pop_front() else {
+                    break;
+                };
+                match worker.join().map_err(|_| invalid())? {
+                    Ok(mut items) => spectra.append(&mut items),
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                    Err(_) => {
+                        self.release(&token, Some(id))?;
+                        skipped += 1;
+                        next = next.max(id);
+                    }
                 }
             }
+            Ok(())
+        });
+        if let Err(err) = result {
+            self.release(&token, None)?;
+            return Err(err);
         }
         Ok(api::Batch {
             token,
@@ -429,6 +507,7 @@ fn best_files(
     omit: &[i64],
     n: usize,
     cancel: &AtomicBool,
+    allowed: Option<&[i64]>,
 ) -> Result<Vec<usize>> {
     let refs: Vec<_> = vectors.iter().map(|v| (&v.0, inv(&v.0))).collect();
     let mut heap = std::collections::BinaryHeap::new();
@@ -436,6 +515,12 @@ fn best_files(
     while i < rows.len() {
         check(cancel)?;
         let id = rows[i].id;
+        if allowed.is_some_and(|ids| ids.binary_search(&id).is_err()) {
+            while i < rows.len() && rows[i].id == id {
+                i += 1;
+            }
+            continue;
+        }
         let mut winner = (0u32, i);
         while i < rows.len() && rows[i].id == id {
             let r = &rows[i];
@@ -576,8 +661,11 @@ impl Index {
         open: impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
     ) -> Result<api::Seed> {
-        let c = self.style_connection()?;
-        let row = indexed(&c, item.id)?;
+        let row = if self.style_path().try_exists()? {
+            indexed(&self.style_connection()?, item.id)?
+        } else {
+            None
+        };
         let fd = verified_file(
             db,
             item.id,
@@ -610,8 +698,21 @@ impl Index {
         open: impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
     ) -> Result<Vec<Hit>> {
+        self.style_within(db, q, open, cancel, None)
+    }
+    pub(super) fn style_within(
+        &self,
+        db: &dyn DataProvider,
+        q: &api::Search,
+        open: impl Fn(&Source) -> Result<File>,
+        cancel: &AtomicBool,
+        allowed: Option<&[i64]>,
+    ) -> Result<Vec<Hit>> {
         q.validate()?;
         check(cancel)?;
+        if !self.style_path().try_exists()? {
+            return Err(fail_index());
+        }
         let mut omit = vec![];
         for item in &q.exclude {
             verified_file(db, item.id, &item.stamp, None, &open)?;
@@ -625,7 +726,7 @@ impl Index {
         }
         let n = (q.limit * 2).max(50);
         let mut features = q.vectors.clone();
-        let mut selected = best_files(&rows, &features, &omit, n, cancel)?;
+        let mut selected = best_files(&rows, &features, &omit, n, cancel, allowed)?;
         let mut seen = vec![];
         if q.explore && !selected.is_empty() {
             features.clear();
@@ -649,7 +750,7 @@ impl Index {
             if features.is_empty() {
                 return Ok(vec![]);
             }
-            selected = best_files(&rows, &features, &omit, n, cancel)?;
+            selected = best_files(&rows, &features, &omit, n, cancel, allowed)?;
             selected.sort_by_key(|&i| seen.contains(&rows[i].id));
         }
         let mut hits = vec![];
@@ -763,7 +864,7 @@ mod tests {
                     .map(|k| Vector(rows[i * 100 + k].values.to_vec()))
                     .collect();
                 let start = std::time::Instant::now();
-                let winners = best_files(&rows, &vectors, &[], 60, &false.into()).unwrap();
+                let winners = best_files(&rows, &vectors, &[], 60, &false.into(), None).unwrap();
                 timings.push(start.elapsed().as_micros());
                 assert!(winners.contains(&(i * 100)));
             }

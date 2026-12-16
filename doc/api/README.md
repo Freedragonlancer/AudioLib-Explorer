@@ -391,6 +391,7 @@ audiolib.example.com:8443 {
 | ✅ | GET | `/timbre/style/status` | 派生索引 | 绑定库 | Style 128 覆盖情况 |
 | ✅ | POST | `/timbre/style/claim`、`/timbre/style/submit` | 派生索引 | 绑定库、管理权限 | 客户端推理租约与提交 |
 | ✅ | POST | `/timbre/style/seed`、`/timbre/style/search` | 派生索引 | 绑定库 | Style 参考及独立检索 |
+| ✅ | POST | `/timbre/assist`、`/timbre/clips` | 音频检索 | 绑定库 | 辅助检索、声学摘要及按需短试听 |
 | ✅ | POST | `/timbre/map` | 派生索引 | 绑定库 | DSP 或 Style 三维投影 |
 | ✅ | GET | `/library/snapshot` | `backup_library`（只读导出） | — | SQLite 快照字节，见 §6.1 |
 | ✅ | GET | `/roots` | `folders`（求 `file_count`）+ 根状态缓存 + 扫描历史 | — | `[{ "name", "server_path", "webdav_url": "…" \| null（功能未完善，见 §7）, "file_count": n \| null, "missing_count": n, "online": bool, "status": "checking" \| "online" \| "waking" \| "offline", "status_message": "…" \| null, "checked_at": unix秒 \| null, "last_scan": { … } \| null, "scanning": bool }]`，见 §6.4 |
@@ -919,7 +920,7 @@ X-AudioLib-Library-Id: <当前库身份>
 
 在 `/api/v1` 下使用，须通过既有鉴权并携带当前快照的 `X-AudioLib-Library-Id`。身份缺失或不匹配返回 409。查询与状态需要读权限。任务管理沿用 §6.9 的管理权限和写入兼容性校验。音色索引只存在音频所在端，不出现在库快照中，也不改变业务库 revision。旧服务端没有这三个接口，客户端的常规浏览、文字查找和同步仍走原接口。
 
-- `GET /timbre/status` 返回 `indexed`、`events`、`representatives` 三个已提交计数，以及当前进程的 `checked`、`updated`、`failed`、`running`、`paused`、`cancelled`、`error`。查询状态可初始化空派生库。只查询状态不会启用后台扫描。
+- `GET /timbre/status` 返回 `indexed`、`events`、`representatives` 三个已提交计数，以及当前进程的 `checked`、`updated`、`failed`、`running`、`paused`、`cancelled`、`error`。未创建索引时查询状态返回零覆盖。启动、状态查询和普通扫描都不会自动建立向量库或开始分析。
 - `POST /timbre/jobs` 接受 JSON 对象 `{"action":"build"}`。其他控制值为 `pause`、`resume`、`cancel`。返回与状态接口相同的结构。首次构建异步读取现有录音，后续构建增量更新。
 - `POST /timbre/search` 请求体最多 65,536 字节，服务端同时处理最多两次音色查询。请求使用 `version: 4`。可组合 `features` 和 `refs`，合计 1–16 项。未知字段和无效版本拒绝处理。禁止提交文件系统路径或 PCM。以下展示引用查询结构，示意的 ID 和 stamp 应由实际记录生成。
 
@@ -938,6 +939,18 @@ X-AudioLib-Library-Id: <当前库身份>
 引用的 `stamp` 按 [stamp 实现](../../crates/audiolib-db/src/timbre.rs)生成，省略 `range` 取完整音频。外部参考用客户端解码生成的 `features[]`，每项包含长度 384 的无符号字节数组 `values`、长度 8 的字节数组 `tone`、`duration_ms` 和 `peak_hz`。`options` 增加 `dtw`、`transpose`、`explore` 和 `weights`。可用 `mode: "custom"` 启用权重，`mode: "pitch"` 只查音高。选项见 [Agent API](../Rust_Agent_API.md)。结构定义和输入限制见 [DTO](../../crates/audiolib-core/src/timbre.rs)。
 
 响应为数组，每项携带 `id`、`stamp`、`rate`、`events`、`representatives` 和 `matches`。每个匹配的 `ordinal` 和 `representative` 是从 1 开始的原片段编号，`range` 是原始帧区间，`score` 在 0 到 1 之间，`tone` 为八个时间区域的音色比例。每条匹配的 `semitones` 给出候选试听的有符号变调值，限定 0 或 ±3、±5、±7、±12。未开启变调时只接受 0。二次探索由同一服务器完成，先返回新的文件，再返回首轮已见文件，每组内部按分数排序。服务端先检查真实文件访问权限和版本，客户端再次对照快照验证引用和范围。快照已过期时重新同步后查询。试听仍使用既有音频访问协议。
+
+#### 目录范围、进度与联合建库
+
+`POST /timbre/jobs` 的 `build` 动作可设置 `folder_id`、`album_id` 或 `scan_session_id`，三者互斥。仅接受现有文件夹、专辑或最近 32 条扫描记录中已完成且可解析到目录的会话。目录含子目录，专辑按成员 ID 选择，均与服务端配置根目录取交集，不接受客户端提供的绝对路径。省略范围时按服务端配置根目录规划。禁止附加范围到非构建动作。已有索引不会恢复旧的自动扫描选择。
+
+`POST /timbre/assist` 接受 [Request](../../crates/audiolib-core/src/similarity.rs)，包括现有 DSP `query`、可选 Style `style` 以及 `hints`。Style 排除项必须与 DSP 引用一致。提示含 `channel`、`keyword`、`scope`、`prefer` 和 `positive`、`negative` 引用。正例也须包含在原始查询引用内。最多 500 个关键词字符，正负反馈各最多 8 条。响应含 `results[].hit`、`results[].evidence`、`dsp_count`、`style_count` 和 `warnings`。匹配原理见[融合检索](../Rust_Timbre_Search.md)。
+
+`POST /timbre/clips` 接受 1–12 个 `refs`。省略 `preview_ms` 时按每个输入的最长有效事件返回摘要，指定 100–5000 时仅返回对应区间的短 WAV，字段为 `wav_base64`。音频为单声道 16 kHz PCM16，帧范围和 `sample_rate` 使用原件坐标。按输入顺序返回，任一项失效则整批失败。两个新接口都需要现有读取授权、快照绑定头和兼容客户端，单请求最多 64 KiB，与已有音色接口共享并发限制和取消机制。
+
+`GET /timbre/status` 及控制返回值新增 `job`、`folder_id`、`album_id`、`total`、`workers`、`input_bytes`、`elapsed_ms`。总数在计划完成前可为 0。进度按 `checked/total`，`indexed`、`representatives` 和 `events` 仍为全库已提交值。`input_bytes` 排除复用文件，`elapsed_ms` 排除暂停时间。旧服务缺少这些字段时仍可解码。
+
+联合工作端将 DSP 返回的 UUID 作为 `GET /timbre/style/status?job=…` 和 `POST /timbre/style/claim` 的可选 `job` 字段。只统计和领取该计划中的文件。新的 DSP 任务替换计划或服务器重启后，使用旧 UUID 会失败，调用方须刷新当前状态。不传 `job` 保持原全库行为。UUID 用于绑定范围，不能替代库身份、客户端兼容性和管理权限验证。
 
 #### 6.12.1 Style 128 与三维星图
 
