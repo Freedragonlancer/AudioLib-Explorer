@@ -2896,6 +2896,30 @@ export component AppWindow inherits Window {
     in property <int> remote-notice-kind: 0;
     callback remote-notice-action();
     in property <bool> remote-notice-refresh: false;
+    // LAN server installation is independent of the desktop application's updater.
+    in property <bool> server-release-visible;
+    in property <bool> server-release-busy;
+    in property <bool> server-release-offered;
+    in property <bool> server-release-development;
+    in property <bool> server-release-error;
+    in property <string> server-release-host;
+    in property <string> server-release-version;
+    in property <string> server-release-message;
+    in property <int> server-release-phase;
+    in property <float> server-release-fraction;
+    in-out property <bool> server-release-confirm;
+    in-out property <bool> server-release-ack;
+    callback server-release-action(int);
+    changed server-release-visible => {
+        root.server-release-confirm = false;
+        root.server-release-ack = false;
+        if root.server-release-visible || root.library-visible {
+            root.focus-library-modal();
+            root.schedule-modal-focus();
+        } else if !root.background-blocked {
+            if Theme.modern-style { studio-results-focus.focus(); } else { results-focus.focus(); }
+        }
+    }
     in-out property <bool> migration-visible: false;
     in property <bool> migration-busy: false;
     in property <bool> migration-can-manage: false;
@@ -3447,9 +3471,9 @@ export component AppWindow inherits Window {
     changed selected-id => { root.notes-visible = false; root.source-metadata-visible = false; }
     // A native menu remains outside the in-window overlays. Guard its items and
     // shortcuts too, so modal dialogs cannot launch overlapping operations.
-    property <bool> menu-ready: root.sidebar-index-prompt == "" && !root.timbre-visible && root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
+    property <bool> menu-ready: !root.server-release-visible && root.sidebar-index-prompt == "" && !root.timbre-visible && root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
     // An AI batch may wait for its own task restore, but never bypass another blocker.
-    out property <bool> ai-batch-blocked: root.theme-stage>0 || root.lu-state != 0 || root.vi-state != 0 || root.migration-visible || root.startup-busy || root.closing || root.library-busy || root.library-visible || root.confirmation-visible || root.batch-visible || root.import-visible || root.settings-visible || root.peaks-visible || root.about-visible || root.help-visible || root.debug-visible || root.update-visible || root.search-task-rename-visible;
+    out property <bool> ai-batch-blocked: root.server-release-visible || root.theme-stage>0 || root.lu-state != 0 || root.vi-state != 0 || root.migration-visible || root.startup-busy || root.closing || root.library-busy || root.library-visible || root.confirmation-visible || root.batch-visible || root.import-visible || root.settings-visible || root.peaks-visible || root.about-visible || root.help-visible || root.debug-visible || root.update-visible || root.search-task-rename-visible;
     out property <bool> background-blocked: root.sidebar-index-prompt != "" || root.timbre-visible || root.ai-batch-blocked || root.search-workspace-loading;
     in property <string> selected-id: "";
     property <AudioRow> context-file;
@@ -3603,6 +3627,11 @@ export component AppWindow inherits Window {
     }
     function dismiss-modal() {
         if root.closing || root.library-busy { return; }
+        if root.server-release-visible {
+            if root.server-release-confirm { root.server-release-confirm = false; root.server-release-ack = false; release-dismiss.focus(); }
+            else if !root.server-release-busy { root.server-release-action(3); }
+            return;
+        }
         if root.ai-visible && (!root.background-blocked || root.ai-batch-restoring) { root.ai-action(1,0); return; }
         if root.search-task-rename-visible { root.search-task-rename-visible = false; }
         else if root.update-visible { root.update-visible = false; }
@@ -3628,7 +3657,9 @@ export component AppWindow inherits Window {
         else { root.filters-visible = false; }
     }
     function focus-library-modal() {
-        if root.search-task-rename-visible && !root.closing {
+        if root.server-release-visible && !root.closing {
+            release-dismiss.focus();
+        } else if root.search-task-rename-visible && !root.closing {
             task-rename-input.focus();
         } else if root.update-visible && !root.closing {
             update-later.focus();
@@ -3989,6 +4020,7 @@ export component AppWindow inherits Window {
             MenuSeparator { }
             MenuItem { title: root.chinese ? "导入厂商资料…" : "Import vendor metadata…"; enabled: root.menu-ready && root.vendor-import-available; activated => { root.vendor-import-requested(); } }
             MenuItem { title: root.chinese ? "缺失文件与引用修复…" : "Missing files and repair…"; enabled: root.menu-ready; activated => { root.show-missing-files(); } }
+            MenuItem { title: root.chinese ? "更新服务器…" : "Update server…"; enabled: root.menu-ready && root.remote-mode && !root.ds-applying; activated => { root.server-release-action(0); } }
             MenuItem { title: root.chinese ? "服务器音效库迁移…" : "Server library migration…"; enabled: root.menu-ready && root.remote-mode; activated => { root.migration-requested(); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "退出" : "Exit"; enabled: root.menu-ready; shortcut: @keys(Control + Q); activated => { root.exit-requested(); } }
@@ -4111,6 +4143,10 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         capture-key-pressed(event) => {
             root.wave-selection-shift-held = event.modifiers.shift || event.text == Key.Shift;
+            if root.server-release-visible && event.text == Key.Escape {
+                root.dismiss-modal();
+                return accept;
+            }
             if root.sidebar-index-prompt != "" && event.text == Key.Escape {root.sidebar-index-answer(0);return accept;}
             if root.timbre-visible && event.text == Key.Escape {root.timbre-action(1,0);return accept;}
             if root.ai-visible && (!root.background-blocked || root.ai-batch-restoring) && event.text == Key.Escape { root.ai-action(1,0); return accept; }
@@ -7409,7 +7445,7 @@ main-scroll := ScrollView {
     }
     library-dialog := FocusScope {
         visible: root.library-visible;
-        enabled: root.library-visible && !root.sm-fs-visible;
+        enabled: root.library-visible && !root.sm-fs-visible && !root.server-release-visible;
         focus-on-click: false;
         focus-on-tab-navigation: false;
         property <bool> reverse-wrap: false;
@@ -8189,6 +8225,7 @@ main-scroll := ScrollView {
                                                 SettingsHint { text-module: 7; font-size: Theme.font(10.5); text: root.chinese ? "从 schema 9 音效库派生仅含 WAV 的 schema 8 快照。关闭后，旧客户端只能使用上次同步的缓存。" : "Serve a WAV-only schema 8 snapshot of a schema 9 library. When disabled, older clients keep their last synced cache."; }
                                             }
                                             HorizontalLayout { spacing: 8px * Theme.ui-scale;
+                                                SettingsAction { text-module: 7; enabled: !root.library-busy && !root.ds-applying; label: root.chinese ? "更新服务器…" : "Update server…"; clicked => { root.server-release-action(0); } }
                                                 SettingsAction { text-module: 7; enabled: !root.library-busy && !root.ds-applying; label: root.chinese ? "数据库迁移…" : "Database migration…"; clicked => { root.migration-requested(); } }
                                                 if root.vendor-import-available: SettingsAction { text-module: 7; enabled: !root.library-busy && !root.ds-applying; label: root.chinese ? "导入厂商资料…" : "Import vendor metadata…"; clicked => { root.vendor-import-requested(); } }
                                                 Rectangle { horizontal-stretch: 1; }
@@ -8696,6 +8733,115 @@ main-scroll := ScrollView {
                 Text { text: root.startup-message; color: Theme.text(5, 1, Theme.dim); wrap: word-wrap; vertical-stretch: 1; }
                 Text { text: root.startup-elapsed; color: Theme.text(5, 2, Theme.muted); font-size: Theme.font(12); }
             }
+        }
+    }
+    release-dialog := FocusScope {
+        visible: root.server-release-visible && !root.closing;
+        enabled: self.visible;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        property <bool> reverse-wrap: false;
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.dismiss-modal(); return accept; }
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) && release-dismiss.has-focus {
+                self.reverse-wrap = true;
+                release-tab-end.focus();
+                self.reverse-wrap = false;
+            }
+            reject
+        }
+        key-pressed(event) => { event.text == Key.Tab || event.text == Key.Backtab ? reject : accept }
+        key-released(event) => { accept }
+        Rectangle { background: Theme.overlay; TouchArea { } }
+        Rectangle {
+            width: min(620px * Theme.ui-scale, parent.width - 32px);
+            height: release-col.preferred-height;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            background: Theme.panel; border-radius: 10px * Theme.ui-scale;
+            border-width: 1px; border-color: Theme.strong-border;
+            release-col := VerticalLayout {
+                padding: 22px * Theme.ui-scale; spacing: 14px * Theme.ui-scale;
+                HorizontalLayout {
+                    Text {
+                        text: root.chinese ? "更新服务器" : "Update server";
+                        font-size: Theme.font(19); font-weight: 600; color: Theme.ink;
+                        vertical-alignment: center; horizontal-stretch: 1;
+                    }
+                    release-dismiss := Action {
+                        width: 151px * Theme.ui-scale;
+                        label: root.server-release-confirm ? (root.chinese ? "返回" : "Back")
+                            : root.server-release-busy && root.server-release-phase > 0
+                                ? (root.chinese ? "仅停止跟踪" : "Stop monitoring") : (root.chinese ? "关闭" : "Close");
+                        clicked => {
+                            if root.server-release-confirm { root.dismiss-modal(); }
+                            else { root.server-release-action(3); }
+                        }
+                    }
+                }
+                Text { text: root.server-release-host; overflow: elide; color: Theme.dim; font-size: Theme.font(12); }
+                if root.server-release-version != "": Text {
+                    text: root.server-release-version; font-size: Theme.font(15);
+                    color: Theme.ink; wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 5px * Theme.ui-scale;
+                    for stage[i] in (root.chinese ? ["检查版本", "下载与部署", "重启服务", "迁移与验证"]
+                            : ["Check", "Deploy", "Restart", "Migrate & verify"]): VerticalLayout {
+                        spacing: 6px * Theme.ui-scale; horizontal-stretch: 1;
+                        Rectangle {
+                            height: 4px * Theme.ui-scale; border-radius: 2px * Theme.ui-scale;
+                            background: i < root.server-release-phase ? Theme.accent
+                                : i == root.server-release-phase ? (root.server-release-error ? Theme.warning : Theme.accent.with-alpha(0.65)) : Theme.raised;
+                        }
+                        Text { text: stage; color: i == root.server-release-phase ? Theme.ink : Theme.dim; font-size: Theme.font(12); }
+                    }
+                }
+                Text {
+                    text: root.server-release-message; wrap: word-wrap;
+                    color: root.server-release-error ? Theme.warning : Theme.ink;
+                    font-size: Theme.font(13);
+                }
+                if root.server-release-busy && root.server-release-fraction > 0: Rectangle {
+                    height: 6px * Theme.ui-scale; background: Theme.raised;
+                    Rectangle { width: parent.width * clamp(root.server-release-fraction, 0, 1); background: Theme.accent; }
+                }
+                if root.server-release-confirm: Text {
+                    text: root.chinese
+                        ? "确认更新以上服务器？服务会暂时中断。服务器将校验并安装程序和迁移工具，重启后按需备份、迁移数据库，包括已暂缓的迁移。请保持客户端在线。"
+                        : "Update this server? Service will pause while the server verifies and installs the server and migrator. After restart it will back up and migrate the library if needed, including deferred migrations. Keep this client online.";
+                    color: Theme.warning; wrap: word-wrap; font-size: Theme.font(13);
+                }
+                if root.server-release-confirm && root.server-release-development: CheckBox {
+                    text-module: 5; wrap: true;
+                    text: root.chinese ? "同版本的发布包可能缺少当前开发版的改动。我确认切换到发布包。" : "This release may lack changes from the development build. Switch to the published build.";
+                    checked <=> root.server-release-ack;
+                }
+                if !root.server-release-busy: HorizontalLayout {
+                    spacing: 8px * Theme.ui-scale;
+                    if !root.server-release-confirm: Action {
+                        width: 116px * Theme.ui-scale; label: root.chinese ? "检查更新" : "Check again";
+                        clicked => { release-dismiss.focus(); root.server-release-action(1); }
+                    }
+                    // Keep confirmation away from a second click on the first action.
+                    if !root.server-release-confirm: Rectangle { horizontal-stretch: 1; }
+                    if root.server-release-offered: Action {
+                        width: 191px * Theme.ui-scale; primary: true;
+                        label: root.server-release-confirm ? (root.chinese ? "确认更新并迁移" : "Confirm and migrate")
+                            : (root.chinese ? "部署并重启…" : "Deploy and restart…");
+                        enabled: !root.server-release-confirm || !root.server-release-development || root.server-release-ack;
+                        clicked => {
+                            release-dismiss.focus();
+                            if root.server-release-confirm { root.server-release-action(2); }
+                            else { root.server-release-confirm = true; }
+                        }
+                    }
+                    if root.server-release-confirm: Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+        release-tab-end := FocusScope {
+            width: 0px; height: 0px; focus-on-click: false;
+            focus-gained(reason) => { if !release-dialog.reverse-wrap { release-dismiss.focus(); } }
         }
     }
     if root.migration-visible: Rectangle {

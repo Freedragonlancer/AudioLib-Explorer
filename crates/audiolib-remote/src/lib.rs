@@ -68,6 +68,7 @@ mod resume_regression_tests;
 mod roots;
 mod route;
 mod secrets;
+pub mod server_update;
 mod snapshot_transfer;
 mod stream;
 pub mod style;

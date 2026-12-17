@@ -28,6 +28,7 @@ pub mod path_repair;
 pub mod profiles;
 pub mod ratings;
 pub mod search_workspace;
+pub mod server_release;
 pub mod server_upgrade;
 pub mod server_url;
 pub mod similarity;

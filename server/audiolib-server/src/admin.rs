@@ -315,9 +315,28 @@ async fn update_status(State(service): State<Service>) -> Json<crate::update::Up
     Json(service.updates().status())
 }
 
+// A desktop targets its active, synced library. The standalone LAN admin page
+// deliberately remains usable for repairing a server whose library will not open.
+fn admit_bound_update(
+    service: &Service,
+    headers: &HeaderMap,
+    extensions: &axum::http::Extensions,
+) -> Result<(), ApiError> {
+    if headers.contains_key(crate::routes::LIBRARY_ID_HEADER) {
+        service
+            .security()
+            .authorize_manage(headers, extensions.get::<ConnectionInfo>())?;
+        crate::routes::admit_read_identity(headers, &service.app_state()?)?;
+    }
+    Ok(())
+}
+
 async fn check_update(
     State(service): State<Service>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
 ) -> Result<Json<crate::update::UpdateStatus>, ApiError> {
+    admit_bound_update(&service, &headers, &extensions)?;
     service.updates().check().map(Json)
 }
 
@@ -330,8 +349,10 @@ struct InstallUpdateBody {
 async fn install_update(
     State(service): State<Service>,
     headers: HeaderMap,
+    extensions: axum::http::Extensions,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<crate::update::UpdateStatus>, ApiError> {
+    admit_bound_update(&service, &headers, &extensions)?;
     let body: InstallUpdateBody = json_body(&headers, body)?;
     // Updating can repair a failed/opening library. Startup cancellation and its
     // durable-boundary drain are checked by main before replacing any executable.
