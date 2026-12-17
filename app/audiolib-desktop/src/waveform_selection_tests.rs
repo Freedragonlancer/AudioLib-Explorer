@@ -803,6 +803,20 @@ fn child_timbre_sidebar() {
     });
     assert_eq!(state(), 1);
     assert!(f.ui.get_timbre_scoped());
+    f.ui.invoke_timbre_action(40, 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || {
+        weak.unwrap().get_timbre_overview().state == 1
+    });
+    let summary = f.ui.get_timbre_overview();
+    assert_eq!(summary.files, "3");
+    assert_eq!(summary.folders, "1");
+    let scope = f.ui.get_timbre_scopes().row_data(0).unwrap();
+    assert!(scope.folder && !scope.inherited);
+    f.ui.invoke_manage_timbre_scope(scope.clone(), true);
+    assert_eq!(f.ui.get_sidebar_index_prompt().as_str(), folder.path);
+    f.ui.invoke_sidebar_index_answer(0);
+    assert_eq!(state(), 1);
     assert_eq!(f.ui.get_sidebar_index_target().as_str(), folder.path);
     f.ui.invoke_timbre_action(39, 0);
     assert_eq!(f.ui.get_sidebar_index_target().as_str(), folder.path);
@@ -827,7 +841,14 @@ fn child_timbre_sidebar() {
     f.ui.invoke_file_action_requested(files[1].id.to_string().into(), 30);
     assert!(f.ui.get_sidebar_index_target().is_empty());
     assert!(f.ui.get_timbre_visible() && f.ui.get_timbre_scoped() && !f.ui.get_timbre_only());
-    assert!(f.ui.get_timbre_references().contains(&files[1].filename));
+    assert_eq!(f.ui.get_timbre_references().row_data(0).unwrap().kind, 0);
+    assert!(
+        f.ui.get_timbre_references()
+            .row_data(0)
+            .unwrap()
+            .name
+            .contains(&files[1].filename)
+    );
     assert_eq!(
         f.c.selected.lock().unwrap().as_ref().unwrap().id,
         files[0].id
@@ -841,6 +862,14 @@ fn child_timbre_sidebar() {
     );
     let count = f.ui.get_timbre_total();
     assert!(count > 0);
+    let target = files[1].file_path.clone();
+    f.ui.invoke_timbre_action(41, 0);
+    let c = f.c.clone();
+    wait_for(&f.ui, move || {
+        c.audio.status().file_path.as_deref() == Some(std::path::Path::new(&target))
+    });
+    assert_eq!(f.ui.get_timbre_total(), count);
+    f.ui.invoke_timbre_action(24, 0);
     let hit = f.ui.get_timbre_rows().row_data(0).unwrap();
     assert!(
         f.ui.get_timbre_folders()
@@ -867,8 +896,11 @@ fn child_timbre_sidebar() {
     assert!(f.ui.get_timbre_visible());
     assert!(f.ui.get_timbre_rows().row_data(0).unwrap().favorite);
     assert!(db.get_audio(hit.id.parse().unwrap()).unwrap().favorite);
+    f.ui.invoke_manage_timbre_scope(scope.clone(), false);
+    assert_eq!(f.ui.get_timbre_scopes().row_count(), 0);
+    f.ui.invoke_manage_timbre_scope(scope, true);
+    assert!(f.ui.get_sidebar_index_prompt().is_empty());
     f.ui.invoke_timbre_action(1, 0);
-    toggle();
     assert_eq!(state(), 0);
     assert_eq!(
         db.timbre(None)
@@ -893,9 +925,15 @@ fn child_timbre_sidebar() {
     );
     assert_eq!(state(), 0);
     assert!(f.ui.get_timbre_album_scope());
+    let album_scope = f.ui.get_timbre_scopes().row_data(0).unwrap();
+    assert!(!album_scope.folder);
+    f.ui.invoke_manage_timbre_scope(album_scope, false);
+    assert!(f.ui.get_sidebar_index_target().is_empty());
+    assert!(!f.ui.get_timbre_album_scope());
     f.ui.invoke_timbre_action(1, 0);
     toggle();
     f.c.set_sidebar_library(&f.ui, "another-library".into());
+    assert_eq!(f.ui.get_timbre_scopes().row_count(), 0);
     f.ui.invoke_sidebar_index_answer(1);
     assert!(!f.ui.get_timbre_visible());
     assert!(!f.ui.get_index_command_pending());
@@ -936,13 +974,21 @@ fn child_timbre_search() {
         .unwrap();
     f.ui.invoke_timbre_drop(reference.display().to_string().into());
     assert!(f.ui.get_timbre_visible());
-    assert!(!f.ui.get_timbre_references().is_empty());
+    assert!(f.ui.get_timbre_references().row_count() > 0);
     // The tab stays visible behind the favorite dialog, which owns input.
-    let references = f.ui.get_timbre_references();
+    let references = f.ui.get_timbre_references().row_count();
     f.ui.set_theme_stage(1);
     f.ui.invoke_timbre_drop(sounds.join("variations.wav").display().to_string().into());
-    assert_eq!(f.ui.get_timbre_references(), references);
+    assert_eq!(f.ui.get_timbre_references().row_count(), references);
     f.ui.set_theme_stage(0);
+    assert_eq!(f.ui.get_timbre_references().row_data(0).unwrap().kind, 2);
+    f.ui.invoke_timbre_action(41, 0);
+    let c = f.c.clone();
+    let file = reference.clone();
+    wait_for(&f.ui, move || {
+        c.audio.status().file_path.as_ref() == Some(&file)
+    });
+    f.ui.invoke_timbre_action(24, 0);
     let weak = f.ui.as_weak();
     wait_for(&f.ui, move || {
         !weak.upgrade().unwrap().get_timbre_coverage().is_empty()
@@ -1034,7 +1080,13 @@ fn child_timbre_search() {
     let weak = f.ui.as_weak();
     wait_for(&f.ui, move || !weak.upgrade().unwrap().get_timbre_busy());
     assert!(f.ui.get_timbre_back());
-    assert!(f.ui.get_timbre_references().contains("variations.wav"));
+    assert!(
+        f.ui.get_timbre_references()
+            .row_data(0)
+            .unwrap()
+            .name
+            .contains("variations.wav")
+    );
     assert!(
         (0..f.ui.get_timbre_rows().row_count()).all(|i| f
             .ui
@@ -1047,7 +1099,13 @@ fn child_timbre_search() {
     f.ui.invoke_timbre_action(27, 0);
     let weak = f.ui.as_weak();
     wait_for(&f.ui, move || !weak.upgrade().unwrap().get_timbre_busy());
-    assert!(f.ui.get_timbre_references().contains("reference.wav"));
+    assert!(
+        f.ui.get_timbre_references()
+            .row_data(0)
+            .unwrap()
+            .name
+            .contains("reference.wav")
+    );
     assert!(!f.ui.get_timbre_back());
     assert_eq!(
         f.ui.get_timbre_rows().row_data(0).unwrap().name,
@@ -1061,16 +1119,38 @@ fn child_timbre_search() {
     assert!(f.ui.get_timbre_style());
     assert_eq!(f.ui.get_timbre_stars().row_count(), 0);
     assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
-    assert!(!f.ui.get_timbre_references().is_empty());
+    assert!(f.ui.get_timbre_references().row_count() > 0);
     f.ui.invoke_timbre_action(30, 0);
     f.ui.invoke_timbre_action(5, 0);
     f.ui.invoke_timbre_action(4, 0);
-    assert!(!f.ui.get_timbre_references().is_empty());
+    assert_eq!(f.ui.get_timbre_references().row_data(0).unwrap().kind, 1);
+    f.ui.invoke_timbre_action(41, 0);
+    let c = f.c.clone();
+    let expected = next.range;
+    wait_for(&f.ui, move || {
+        c.audio.status().playback_range == Some(expected)
+    });
+    assert!(f.ui.get_timbre_references().row_count() > 0);
     f.ui.invoke_timbre_action(6, 0);
     f.ui.invoke_timbre_action(7, 0);
     assert!(!f.ui.get_timbre_busy());
+    for i in 0..16 {
+        f.ui.invoke_timbre_drop(
+            sounds
+                .join(format!("sample-{i}.wav"))
+                .display()
+                .to_string()
+                .into(),
+        );
+    }
+    assert_eq!(f.ui.get_timbre_references().row_count(), 16);
+    f.ui.invoke_timbre_action(42, 0);
+    assert_eq!(f.ui.get_timbre_references().row_count(), 15);
+    assert_eq!(f.ui.get_timbre_references().row_data(0).unwrap().kind, 2);
+    f.ui.invoke_timbre_action(42, 15);
+    assert_eq!(f.ui.get_timbre_references().row_count(), 15);
     f.c.reset_timbre();
-    assert!(f.ui.get_timbre_references().is_empty());
+    assert!(f.ui.get_timbre_references().row_count() == 0);
     assert!(!f.ui.get_timbre_visible());
 }
 

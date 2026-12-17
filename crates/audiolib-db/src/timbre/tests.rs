@@ -118,8 +118,10 @@ fn incremental_reuse_rerank_identity_and_removal() {
             |_| {},
         )
         .unwrap();
+    assert_eq!(db.timbre_coverage(None, &[]).unwrap().files, 2);
     let rebuilt = index.build(&*db, open, &cancel).unwrap();
     assert_eq!((rebuilt.updated, rebuilt.events), (1, 7));
+    assert_eq!(db.timbre_coverage(None, &[]).unwrap().files, 3);
     assert_eq!(db.get_audio(file.id).unwrap().notes, "keep");
     db.delete_audio(file.id).unwrap();
     let removed = index.build(&*db, open, &cancel).unwrap();
@@ -667,6 +669,29 @@ fn style_batch_continues_inside_one_file() {
 }
 
 #[test]
+fn coverage_ignores_indexed_files_without_representatives() {
+    let (dir, db) = fixture();
+    let root = dir.path().join("silent");
+    fs::create_dir(&root).unwrap();
+    sample(&root.join("zero.wav"), &[0.]);
+    ScanService::new(db.clone())
+        .scan(&root, &Default::default(), &Default::default(), |_| {})
+        .unwrap();
+    let progress = db
+        .timbre(None)
+        .unwrap()
+        .build(&*db, open, &false.into())
+        .unwrap();
+    assert_eq!(progress.indexed, 4);
+    assert_eq!(
+        db.timbre_coverage(None, &[root]).unwrap(),
+        Default::default()
+    );
+    let active = db.timbre_coverage(None, &[]).unwrap();
+    assert_eq!((active.files, active.root_folders), (3, 1));
+}
+
+#[test]
 fn selected_folder_limits_both_channels_without_purging_sibling() {
     let (dir, db) = fixture();
     let cancel = AtomicBool::new(false);
@@ -727,6 +752,12 @@ fn selected_folder_limits_both_channels_without_purging_sibling() {
         (done.total, done.checked, done.updated, done.indexed),
         (2, 2, 2, 5)
     );
+    let covered = db.timbre_coverage(None, &[]).unwrap();
+    assert_eq!((covered.root_folders, covered.files), (1, 5));
+    let scoped = db
+        .timbre_coverage(None, &[dir.path().join("clips/set")])
+        .unwrap();
+    assert_eq!((scoped.root_folders, scoped.files), (1, 2));
     assert!(done.input_bytes > 0);
     let job = done.job.as_deref().unwrap();
     assert_eq!(index.style_status_in(Some(job)).unwrap().total, 2);
@@ -763,6 +794,8 @@ fn assist_album_scope_keyword_feedback_and_bounded_previews() {
     };
     let water = get("water.wav");
     let album = db.get_audio(water.id).unwrap().album_id.unwrap();
+    assert_eq!(db.timbre_coverage(None, &[]).unwrap().files, 0);
+    assert!(db.migrate_timbre(None).unwrap().is_none());
     let idx = db.timbre(None).unwrap();
     let scope = Scope {
         album_id: Some(album),
@@ -772,9 +805,21 @@ fn assist_album_scope_keyword_feedback_and_bounded_previews() {
         .build_scoped(&*db, vec![], scope, open, &cancel)
         .unwrap();
     assert_eq!((p.indexed, p.total, p.album_id), (1, 1, Some(album)));
+    let initial = db.timbre_coverage(None, &[]).unwrap();
+    assert_eq!(
+        (initial.root_folders, initial.albums, initial.files),
+        (1, 1, 1)
+    );
     assert_eq!(idx.style_status_in(p.job.as_deref()).unwrap().total, 1);
     assert!(!idx.style_path().exists());
     idx.build(&*db, open, &cancel).unwrap();
+    let all = db.timbre_coverage(None, &[]).unwrap();
+    assert_eq!((all.root_folders, all.albums, all.files), (2, 2, 4));
+    assert_eq!(
+        db.timbre_coverage(None, std::slice::from_ref(&sibling))
+            .unwrap(),
+        initial
+    );
     let mut req = Request {
         query: query(&db),
         style: None,

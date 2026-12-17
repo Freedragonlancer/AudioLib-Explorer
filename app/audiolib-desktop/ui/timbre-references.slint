@@ -1,0 +1,157 @@
+// app/audiolib-desktop/ui/timbre-references.slint
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// Kinds are a library file, a selected interval, a local file or a descriptor.
+export struct TimbreReference { name: string, kind: int }
+
+component RefButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    in property <bool> reveal: true;
+    callback clicked();
+    width: 26px * Theme.ui-scale; height: self.width;
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    border-radius: 4px * Theme.ui-scale;
+    background: hit.has-hover && root.enabled ? Theme.selected : transparent;
+    border-width: focus.has-focus ? 1px : 0px; border-color: Theme.accent;
+    opacity: !root.enabled ? 0.32 : root.reveal || hit.has-hover || focus.has-focus ? 1 : 0;
+    Image { source: root.icon; width: 15px * Theme.ui-scale; height: self.width; image-fit: contain;
+        colorize: hit.has-hover ? Theme.accent : Theme.ink; accessible-role: none; }
+    focus := FocusScope {
+        enabled: root.enabled; focus-on-click: false;
+        key-pressed(e) => { if e.text == " " || e.text == Key.Return { root.clicked(); return accept; } reject }
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.label}"); }
+}
+
+export component ReferencePicker inherits Rectangle {
+    in property <[TimbreReference]> entries;
+    in property <bool> chinese;
+    in property <bool> busy;
+    in property <length> panel-width;
+    callback play(int);
+    callback remove(int);
+    callback stop();
+    private property <int> current: 0;
+    private property <int> shown: max(0, min(root.current, root.entries.length - 1));
+    private property <string> title: root.chinese ? "管理参考音" : "Manage references";
+    private property <string> help: root.chinese ? "点击展开。全部参考音共同参与检索，试听不会改变检索范围。" : "Open the list. All references contribute to the search.";
+    private property <string> unavailable: root.chinese ? "REAPER 仅传入声音特征，没有可试听的原音" : "REAPER sent features only, without the original audio.";
+    private property <string> preview: root.chinese ? "试听参考音" : "Preview reference";
+    private property <string> discard: root.chinese ? "移除参考音" : "Remove reference";
+    min-width: 0px; horizontal-stretch: 1;
+    border-radius: 4px * Theme.ui-scale;
+    background: hit.has-hover ? Theme.raised : transparent;
+    border-width: ref-focus.has-focus ? 1px : 0px; border-color: Theme.accent;
+    accessible-role: button; accessible-label: root.title; accessible-description: root.help;
+    accessible-action-default => { if root.entries.length > 0 { menu.show(); } }
+    if root.entries.length == 0: Text {
+        x: 0px; width: parent.width; height: parent.height;
+        text: root.chinese ? "参考音 0/16  ·  拖入音频或添加所选素材" : "References 0/16  ·  Drop audio or add a selection";
+        color: Theme.dim; font-size: Theme.font(12); overflow: elide; vertical-alignment: center;
+    }
+    counter := Text {
+        visible: root.entries.length > 0; x: 3px * Theme.ui-scale; height: parent.height;
+        text: (root.chinese ? "参考音 " : "Refs ") + root.entries.length + "/16";
+        color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center;
+    }
+    filename := Text {
+        x: counter.x + counter.width + 9px * Theme.ui-scale; height: parent.height;
+        width: max(0px, min(self.preferred-width, parent.width - self.x - 54px * Theme.ui-scale));
+        text: root.entries.length > 0 ? root.entries[root.shown].name : "";
+        color: Theme.accent; font-size: Theme.font(12); vertical-alignment: center; overflow: elide;
+    }
+    if root.entries.length > 0: Image {
+        x: parent.width - 17px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+        width: 11px * Theme.ui-scale; height: 8px * Theme.ui-scale;
+        source: @image-url("icons/chevron-down.svg"); colorize: Theme.dim; image-fit: contain;
+    }
+    ref-focus := FocusScope {
+        enabled: root.entries.length > 0; focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.DownArrow || e.text == Key.Return || e.text == " " { menu.show(); return accept; }
+            reject
+        }
+    }
+    hit := TouchArea {
+        enabled: root.entries.length > 0; mouse-cursor: pointer;
+        clicked => { menu.show(); }
+        Tooltip { text: @markdown("\{filename.text}\n\n\{root.help}"); }
+    }
+    if root.entries.length > 0 && root.entries[root.shown].kind != 3: RefButton {
+        x: filename.x + filename.width + 3px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+        icon: @image-url("icons/play.svg"); label: root.preview + " · " + filename.text;
+        enabled: !root.busy; reveal: hit.has-hover; clicked => { root.play(root.shown); }
+    }
+    menu := PopupWindow {
+        x: 0px; y: root.height + 3px * Theme.ui-scale;
+        width: min(root.panel-width - 16px * Theme.ui-scale, max(root.width, 448px * Theme.ui-scale));
+        height: (48px + min(6, root.entries.length) * 36px) * Theme.ui-scale;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            border-width: 1px; border-color: Theme.strong-border; border-radius: 6px * Theme.ui-scale;
+            background: Theme.panel;
+            VerticalLayout {
+                padding: 6px * Theme.ui-scale; spacing: 4px * Theme.ui-scale;
+                HorizontalLayout {
+                    spacing: 5px * Theme.ui-scale; height: 30px * Theme.ui-scale; padding-left: 6px * Theme.ui-scale;
+                    Text {
+                        text: (root.chinese ? "参考音  " : "References  ") + root.entries.length + "/16";
+                        color: Theme.ink; font-size: Theme.font(12); font-weight: 600; vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.chinese ? "全部参与匹配" : "All included";
+                        horizontal-stretch: 1; color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center;
+                    }
+                    RefButton { label: root.chinese ? "停止试听" : "Stop preview"; icon: @image-url("icons/stop.svg"); clicked => { root.stop(); } }
+                    RefButton { label: root.chinese ? "收起参考音" : "Close references"; icon: @image-url("icons/close.svg"); clicked => { menu.close(); } }
+                }
+                ListView {
+                    viewport-width: self.visible-width;
+                    for entry[i] in root.entries: Rectangle {
+                        height: 36px * Theme.ui-scale; border-radius: 4px * Theme.ui-scale;
+                        background: i == root.shown ? Theme.selected : row-hit.has-hover ? Theme.raised : transparent;
+                        row-hit := TouchArea {
+                            mouse-cursor: pointer; clicked => { root.current = i; }
+                            Tooltip { text: @markdown("\{entry.name}"); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 6px * Theme.ui-scale; padding-right: 14px * Theme.ui-scale; spacing: 5px * Theme.ui-scale;
+                            Text { width: 20px * Theme.ui-scale; text: i + 1; color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center; }
+                            Text {
+                                text: entry.name; min-width: 0px; horizontal-stretch: 1; overflow: elide;
+                                color: i == root.shown ? Theme.accent : Theme.ink; font-size: Theme.font(12); vertical-alignment: center;
+                            }
+                            Text {
+                                text: entry.kind == 0 ? (root.chinese ? "库内素材" : "Library")
+                                    : entry.kind == 1 ? (root.chinese ? "波形选区" : "Range")
+                                    : entry.kind == 2 ? (root.chinese ? "本地文件" : "Local file")
+                                    : (root.chinese ? "仅特征" : "Features only");
+                                color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center;
+                            }
+                            RefButton {
+                                label: entry.kind == 3 ? root.unavailable : root.preview + " " + (i + 1);
+                                icon: @image-url("icons/play.svg"); enabled: !root.busy && entry.kind != 3;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.current = i; root.play(i); }
+                            }
+                            RefButton {
+                                label: root.discard + " " + (i + 1); icon: @image-url("icons/close.svg"); enabled: !root.busy;
+                                y: (parent.height - self.height) / 2;
+                                clicked => {
+                                    if root.entries.length == 1 { menu.close(); }
+                                    if i <= root.shown { root.current = max(0, root.shown - 1); }
+                                    root.remove(i);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

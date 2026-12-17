@@ -24,8 +24,10 @@ import { SearchTaskTab, SearchSummary, TimbreTab } from "search-task-tabs.slint"
 import { AiSearchPanel, AiSearchAction, AiQuickSearch, AiSuggestion } from "ai-search-panel.slint";
 import { AiSidebarToggle } from "ai-sidebar-toggle.slint";
 export { AiSuggestion }
-import { TimbreRow, TimbrePanel, TimbreStar, TimbreLink } from "timbre-panel.slint";
-export { TimbreRow, TimbreStar, TimbreLink }
+import { TimbreRow, TimbrePanel, TimbreStar, TimbreLink, TimbreOverview, TimbreScope } from "timbre-panel.slint";
+import { TimbreReference } from "timbre-references.slint";
+export { TimbreReference }
+export { TimbreRow, TimbreStar, TimbreLink, TimbreOverview, TimbreScope }
 // Exported so tests can exercise non-default scales; the desktop does not touch it yet.
 export { Theme }
 export { ThemePreview }
@@ -787,6 +789,7 @@ component RatingDetail inherits HorizontalLayout {
 
 component FolderRatingTip inherits Rectangle {
     in property <FolderRow> folder;
+    in property <int> index-state;
     in property <string> rating;
     in property <bool> chinese;
     width: 272px * Theme.ui-scale; preferred-width: 272px * Theme.ui-scale;
@@ -796,6 +799,12 @@ component FolderRatingTip inherits Rectangle {
         padding: 9px * Theme.ui-scale; spacing: 5px * Theme.ui-scale;
         if root.rating != "": RatingDetail {
             title: root.folder.name; rating: (root.chinese ? "评分 " : "Rating ") + root.rating;
+        }
+        if root.index-state != 0: Text {
+            text: root.index-state == 2
+                ? (root.chinese ? "该路径已激活音色特征索引（继承上级目录）" : "Timbre indexing active for this path (inherited from parent)")
+                : (root.chinese ? "该路径已激活音色特征索引" : "Timbre indexing active for this path");
+            color: Theme.accent; wrap: word-wrap; font-size: Theme.font(11);
         }
         Text { text: root.folder.path; wrap: char-wrap; overflow: elide;
             max-height: 7 * Theme.font(11); color: Theme.text(1,1,Theme.dim); font-size: Theme.font(11); }
@@ -829,8 +838,8 @@ component SidebarCount inherits HorizontalLayout {
     private property <color> base: Theme.text(1, 1, Theme.dim);
     accessible-role: text; accessible-label: root.count;
     accessible-description: root.index-state == 0 ? ""
-        : root.index-state == 2 ? (root.chinese ? "继承上级目录的音色特质索引" : "Timbre indexing inherited from parent folder")
-        : (root.chinese ? "已启用音色特质索引" : "Timbre indexing enabled");
+        : root.index-state == 2 ? (root.chinese ? "继承上级目录的音色特征索引" : "Timbre indexing inherited from parent folder")
+        : (root.chinese ? "已启用音色特征索引" : "Timbre indexing enabled");
     alignment: root.leading ? start : end;
     spacing: 3px * Theme.ui-scale;
     if root.index-state != 0 && root.count != "": Image {
@@ -854,6 +863,8 @@ component LibraryListRow inherits Rectangle {
     in property <int> index-state;
     in property <AlbumRow> album;
     in property <string> tip;
+    private property <string> row-tip: root.index-state == 0 ? root.tip
+        : (root.chinese ? "该音效库专辑已激活音色特征索引" : "Timbre indexing active for this album") + "\n\n" + root.tip;
     callback context(Point);
     in property <bool> show-cover;
     in property <bool> large-cover;
@@ -909,7 +920,7 @@ component LibraryListRow inherits Rectangle {
         }
     }
     hit := TouchArea {
-        Tooltip { text: @markdown("\{root.tip}"); }
+        Tooltip { text: @markdown("\{root.row-tip}"); }
         enabled: root.enabled; mouse-cursor: pointer; clicked => { root.picked(); }
         pointer-event(event) => {
             if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
@@ -917,7 +928,7 @@ component LibraryListRow inherits Rectangle {
             }
         }
     }
-    accessible-description: root.tip;
+    accessible-description: root.row-tip;
 }
 
 // Keep display choices visually attached to the library header instead of
@@ -1754,8 +1765,11 @@ export component AppWindow inherits Window {
     in-out property <bool> timbre-indexing;
     in-out property <bool> timbre-paused;
     in-out property <string> timbre-coverage;
+    in property <TimbreOverview> timbre-overview;
+    in property <[TimbreScope]> timbre-scopes;
+    callback manage-timbre-scope(TimbreScope, bool);
     in-out property <string> timbre-message;
-    in-out property <string> timbre-references;
+    in property <[TimbreReference]> timbre-references;
     in-out property <string> timbre-variant;
     in-out property <int> timbre-variants;
     in-out property <int> timbre-selected: -1;
@@ -3439,9 +3453,9 @@ export component AppWindow inherits Window {
     private property <bool> folder-index-inherited;
     private property <bool> album-index-checked;
     pure function index-menu-title(inherited: bool) -> string {
-        if inherited { return root.chinese ? "音色特质索引（继承上级目录）" : "Timbre indexing (inherited from parent)"; }
-        if !root.sidebar-index-enabled { return root.chinese ? "音色特质索引（设置中已关闭）" : "Timbre indexing (off in Settings)"; }
-        return root.chinese ? "音色特质索引" : "Timbre indexing";
+        if inherited { return root.chinese ? "音色特征索引（继承上级目录）" : "Timbre indexing (inherited from parent)"; }
+        if !root.sidebar-index-enabled { return root.chinese ? "音色特征索引（设置中已关闭）" : "Timbre indexing (off in Settings)"; }
+        return root.chinese ? "音色特征索引" : "Timbre indexing";
     }
     in property <int> ratings-epoch;
     pure callback rating-text(bool, string, int) -> string;
@@ -4459,6 +4473,7 @@ main-scroll := ScrollView {
                                     clicked => { folder-focus.focus(); root.browse-folder(index, 1); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
                                     Tooltip { FolderRatingTip {
+                                        index-state: folder-count.index-state;
                                         folder: folder; chinese: root.chinese;
                                         rating: root.rating-text(false,folder.id,root.ratings-epoch);
                                     } }
@@ -5347,6 +5362,7 @@ main-scroll := ScrollView {
                                     clicked => { studio-folder-focus.focus(); root.browse-folder(index, 1); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
                                     Tooltip { FolderRatingTip {
+                                        index-state: studio-folder-count.index-state;
                                         folder: folder; chinese: root.chinese;
                                         rating: root.rating-text(false,folder.id,root.ratings-epoch);
                                     } }
@@ -6059,6 +6075,11 @@ main-scroll := ScrollView {
         lookup(id) => { root.favorite-labels-requested(id); }
         favorite(id, px, py) => { root.theme-picker("single", id, px, py); }
         result-filter: root.timbre-filter; reset-filter => { root.timbre-browse(0, ""); }
+        overview: root.timbre-overview; scopes: root.timbre-scopes;
+        can-manage: root.sidebar-index-allowed && root.sidebar-index-enabled;
+        shortcuts-enabled: root.sidebar-index-enabled;
+        manage(scope, retry) => { root.manage-timbre-scope(scope, retry); }
+        settings => { if root.menu-ready { root.open-global-settings(2); } }
         chinese: root.chinese; busy: root.timbre-busy; style-mode: root.timbre-style;
         show-map: root.timbre-map; stars: root.timbre-stars; links: root.timbre-links;
         rotate(x,y) => {root.timbre-rotate(x,y);}
@@ -6081,7 +6102,7 @@ main-scroll := ScrollView {
         dsp-fraction: root.timbre-fraction;
         style-fraction: root.style-fraction;
         has-range: root.wave-selection-active; has-selection: root.selected-name != "";
-        references: root.timbre-references; has-references: root.timbre-references != "";
+        references: root.timbre-references;
         coverage: root.timbre-coverage; style-coverage:root.style-coverage; message: root.timbre-message; results: root.timbre-rows;
         transpose <=> root.timbre-transpose;
         dtw <=> root.timbre-dtw;
@@ -6756,7 +6777,7 @@ main-scroll := ScrollView {
                                         }
                                         SettingsCard {
                                             SettingsSectionHeader {
-                                                title: root.chinese ? "音色特质索引" : "Timbre indexing";
+                                                title: root.chinese ? "音色特征索引" : "Timbre indexing";
                                                 badge: root.chinese ? "可选" : "Optional";
                                             }
                                             CheckBox {
@@ -9085,7 +9106,7 @@ main-scroll := ScrollView {
             TouchArea {}
             choice := VerticalLayout {
                 padding: 20px * Theme.ui-scale; spacing: 14px * Theme.ui-scale;
-                Text { text: root.chinese ? "启用音色特质索引" : "Enable timbre indexing"; color: Theme.ink; font-size: Theme.font(18); font-weight: 600; }
+                Text { text: root.chinese ? "启用音色特征索引" : "Enable timbre indexing"; color: Theme.ink; font-size: Theme.font(18); font-weight: 600; }
                 Text { text: root.sidebar-index-prompt; color: Theme.accent; font-size: Theme.font(13); wrap: word-wrap; }
                 Text {
                     text: root.chinese ? "只对以上范围建库。首次读取原音可能耗时数小时。联合建库还会在本机运行 Style 128 模型。"

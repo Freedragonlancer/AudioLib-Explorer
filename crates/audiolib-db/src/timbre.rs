@@ -6,6 +6,7 @@ mod codec;
 mod pipeline;
 use audiolib_core::similarity::Scope;
 mod constellation;
+mod coverage;
 mod ranking;
 mod search;
 mod store;
@@ -87,6 +88,7 @@ pub struct Index {
     rescan: AtomicBool,
     bank: Mutex<Option<(i64, Arc<Vec<search::Row>>)>>,
     style_bank: Mutex<Option<style::Bank>>,
+    coverage: Mutex<Option<coverage::Cached>>,
     selection: Mutex<Option<Selection>>,
     handoff: Mutex<pipeline::Handoff>,
     clock: Mutex<Option<std::time::Instant>>,
@@ -149,6 +151,7 @@ impl SqliteProvider {
             rescan: false.into(),
             bank: Default::default(),
             style_bank: Default::default(),
+            coverage: Default::default(),
             selection: Default::default(),
             handoff: Default::default(),
             clock: Default::default(),

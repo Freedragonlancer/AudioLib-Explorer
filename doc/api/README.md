@@ -386,6 +386,7 @@ audiolib.example.com:8443 {
 | ✅ | GET | `/health` | — | 免鉴权 | `{ "status": "ok" \| "starting" \| "error", "version": "0.6.0-dev.1", "api_version": "v1", "schema_version": 6, "commit": "abc1234" \| "unknown", "message"?: "…", "public_url": "…" \| null }`，见 §6.2 |
 | ✅ | GET | `/library` | `library_info` | — | `LibraryInfo` 字段（含 `database`（仅文件名，如 `library.db`，不暴露服务端完整路径）、`schema_version`、`stats`、`database_bytes`、`wal_bytes`）+ `library_id`、`revision`；`stats` 按 revision 缓存（内存 + 库旁 `<库文件>.stats.json`，重启后立即可用）：revision 变化后若上次计算耗时 >250 ms，先返回上一份统计并在后台重算（计数只可能滞后最近几次写入），否则同步重算；播放记录与元数据修改不影响这些统计，写入后缓存直接沿用到新 revision（不整表重算）；启动时后台预热（库旁缓存已是当前 revision 时跳过）；`database_bytes` = 主库文件 + `-wal` 文件的字节数（库实际占用），`wal_bytes` 为其中 WAL 部分 |
 | ✅ | GET | `/timbre/status` | 派生索引 | 绑定库 | 构建状态和计数，见 §6.12 |
+| ✅ | GET | `/timbre/coverage` | 派生索引 | 绑定库 | 实际覆盖的根目录、专辑及文件数，见 §6.12 |
 | ✅ | POST | `/timbre/jobs` | 派生索引 | 绑定库、管理权限 | 构建、暂停、恢复或取消，见 §6.12 |
 | ✅ | POST | `/timbre/search` | 派生索引 | 绑定库、音频特征或引用 | 相似片段，见 §6.12 |
 | ✅ | GET | `/timbre/style/status` | 派生索引 | 绑定库 | Style 128 覆盖情况 |
@@ -918,7 +919,9 @@ X-AudioLib-Library-Id: <当前库身份>
 
 ### 6.12 音色检索（已实现）
 
-在 `/api/v1` 下使用，须通过既有鉴权并携带当前快照的 `X-AudioLib-Library-Id`。身份缺失或不匹配返回 409。查询与状态需要读权限。任务管理沿用 §6.9 的管理权限和写入兼容性校验。音色索引只存在音频所在端，不出现在库快照中，也不改变业务库 revision。旧服务端没有这三个接口，客户端的常规浏览、文字查找和同步仍走原接口。
+在 `/api/v1` 下使用，须通过既有鉴权并携带当前快照的 `X-AudioLib-Library-Id`。身份缺失或不匹配返回 409。查询与状态需要读权限。任务管理沿用 §6.9 的管理权限和写入兼容性校验。音色索引只存在音频所在端，不出现在库快照中，也不改变业务库 revision。旧服务端缺少某个音色接口时，客户端的常规浏览、文字查找和同步仍走原接口。
+
+- `GET /timbre/coverage` 返回 `{"root_folders":1,"albums":124,"files":80559}` 这样的聚合计数。按当前允许的根路径、库内未标缺失的文件、相同版本戳和非空 DSP 代表片段统计。顶层目录和专辑实体分别去重，包含部分建库的范围，不返回路径。未建索引时三项为零。该操作不会触发建库或读取源音频。单独按需查询，结果按库身份、业务库修订、DSP 索引代次及根路径配置复用。旧服务端返回 404 时不能推断索引为空。
 
 - `GET /timbre/status` 返回 `indexed`、`events`、`representatives` 三个已提交计数，以及当前进程的 `checked`、`updated`、`failed`、`running`、`paused`、`cancelled`、`error`。未创建索引时查询状态返回零覆盖。启动、状态查询和普通扫描都不会自动建立向量库或开始分析。
 - `POST /timbre/jobs` 接受 JSON 对象 `{"action":"build"}`。其他控制值为 `pause`、`resume`、`cancel`。返回与状态接口相同的结构。首次构建异步读取现有录音，后续构建增量更新。

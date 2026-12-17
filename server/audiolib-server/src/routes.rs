@@ -153,6 +153,7 @@ pub fn router_with_request_timeout(service: impl Into<Service>, timeout: Duratio
             .route("/timbre/assist", post(timbre_assist))
             .route("/timbre/clips", post(timbre_clips))
             .route("/timbre/status", get(timbre_status))
+            .route("/timbre/coverage", get(timbre_coverage))
             .route("/timbre/search", post(timbre_search))
             .route("/timbre/jobs", post(timbre_job).route_layer(manage()))
             .route("/audio/{id}/metadata", patch(update_metadata))
@@ -1169,6 +1170,23 @@ pub(crate) fn timbre_open(
         ));
     }
     Ok(record.file)
+}
+async fn timbre_coverage(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<audiolib_core::timbre::IndexCoverage>, ApiError> {
+    require_timbre_binding(&headers)?;
+    blocking(move || {
+        let roots = state.timbre_roots();
+        if roots.is_empty() {
+            return Ok(Default::default());
+        }
+        state
+            .provider()
+            .timbre_coverage(Some(state.library_id()), &roots)
+    })
+    .await
+    .map(Json)
 }
 async fn timbre_status(
     Extension(state): Extension<AppState>,
@@ -3696,6 +3714,7 @@ mod tests {
             (Method::POST, "/timbre/assist"),
             (Method::POST, "/timbre/clips"),
             (Method::GET, "/timbre/status"),
+            (Method::GET, "/timbre/coverage"),
             (Method::POST, "/timbre/search"),
             (Method::GET, "/timbre/jobs"),
             (Method::GET, "/scans/current"),

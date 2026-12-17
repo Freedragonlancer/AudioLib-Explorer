@@ -955,6 +955,19 @@ fn timbre_sidebar_context_actions_preserve_navigation_and_scope_guards() {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(30));
             ui.window().take_snapshot().unwrap();
         };
+        let hover_mark = |count: &str| {
+            paint();
+            let number = ElementHandle::find_by_accessible_label(&ui, count)
+                .next()
+                .unwrap();
+            let at = number.absolute_position();
+            let position = slint::LogicalPosition::new(at.x + 5., at.y + number.size().height / 2.);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1000));
+            paint();
+            crate::ui_scale_tests::save_snapshot(&ui, &format!("index-hover-{theme}-{count}.png"));
+        };
         let choose = |count: &str, title: &str| {
             paint();
             let number = ElementHandle::find_by_accessible_label(&ui, count)
@@ -1005,16 +1018,19 @@ fn timbre_sidebar_context_actions_preserve_navigation_and_scope_guards() {
         ui.set_selected_folder(1);
         paint();
         crate::ui_scale_tests::save_snapshot(&ui, &format!("index-folders-{theme}.png"));
-        choose("761", "音色特质索引（继承上级目录）");
+        hover_mark("80562");
+        hover_mark("761");
+        choose("761", "音色特征索引（继承上级目录）");
         assert!(events.borrow().is_empty());
-        choose("80562", "音色特质索引");
+        choose("80562", "音色特征索引");
         assert!(navigation.borrow().is_empty());
         click_label(&ui, "80562");
         ui.set_library_sidebar_page(2);
         ui.set_album_filter_id("24".into());
         paint();
         crate::ui_scale_tests::save_snapshot(&ui, &format!("index-albums-{theme}.png"));
-        choose("77", "音色特质索引");
+        hover_mark("129");
+        choose("77", "音色特征索引");
         click_label(&ui, "77");
         assert_eq!(&*navigation.borrow(), &["folder 1", "album 22"]);
         assert_eq!(
@@ -1056,6 +1072,20 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
             ..Default::default()
         }])));
         ui.set_timbre_total(4);
+        ui.set_timbre_overview(crate::TimbreOverview {
+            state: 1,
+            folders: "1".into(),
+            albums: "124".into(),
+            files: "80559".into(),
+        });
+        ui.set_sidebar_index_ready(true);
+        ui.set_sidebar_index_enabled(true);
+        ui.set_timbre_scopes(ModelRc::new(VecModel::from(vec![crate::TimbreScope {
+            folder: true,
+            scope_id: "1".into(),
+            identity: "/Library/1_Boom".into(),
+            inherited: false,
+        }])));
         ui.set_timbre_folders(ModelRc::new(VecModel::from(vec![
             FolderRow {
                 id: "1".into(),
@@ -1080,7 +1110,28 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
                 ..Default::default()
             },
         ])));
-        ui.set_timbre_references("1 / 16  ·  Border Collie (Cameron) Bark 1.wav".into());
+        let inputs = Rc::new(VecModel::from(
+            (0..16)
+                .map(|i| crate::TimbreReference {
+                    name: match i {
+                        0 => "Border Collie (Cameron) Bark 1.wav".into(),
+                        1 => "Growl.wav [0.400–1.450s]".into(),
+                        2 => "Dog running.wav".into(),
+                        15 => "REAPER · #1".into(),
+                        _ => format!("Bark {}.wav", i + 1).into(),
+                    },
+                    kind: match i {
+                        1 => 1,
+                        2 => 2,
+                        15 => 3,
+                        _ => 0,
+                    },
+                })
+                .collect::<Vec<_>>(),
+        ));
+        ui.set_timbre_references(ModelRc::from(inputs.clone()));
+        let audition = Rc::new(std::cell::Cell::new(-1));
+        let called = audition.clone();
         ui.set_timbre_rows(ModelRc::new(VecModel::from(
             ["Bark.wav", "Growl.wav", "Spaniel.wav", "Wolf.wav"]
                 .into_iter()
@@ -1112,6 +1163,10 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
                     w.set_timbre_tab_open(false);
                 }
                 39 => w.set_timbre_visible(false),
+                41 => called.set(row),
+                42 => {
+                    inputs.remove(row as usize);
+                }
                 20 => {
                     let matched = w.get_timbre_rows().row_data(row as usize).unwrap();
                     w.set_timbre_selected(row);
@@ -1140,6 +1195,76 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
         paint();
         assert!(ui.get_timbre_visible() && !ui.get_background_blocked());
         crate::ui_scale_tests::save_snapshot(&ui, &format!("sound-tab-{theme}-{width}.png"));
+        let action = |name: &str| {
+            ElementHandle::find_by_accessible_label(&ui, name)
+                .next()
+                .unwrap_or_else(|| panic!("Missing {name}"))
+                .invoke_accessible_default_action()
+        };
+        if chinese {
+            let style = ElementHandle::find_by_accessible_label(&ui, "AI 音色 · Style 128")
+                .next()
+                .unwrap();
+            let origin = style.absolute_position();
+            let position = slint::LogicalPosition::new(origin.x + 12., origin.y + 10.);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1100));
+            paint();
+            crate::ui_scale_tests::save_snapshot(&ui, "style-help.png");
+        }
+        let name = if chinese {
+            "管理参考音"
+        } else {
+            "Manage references"
+        };
+        let anchor = ElementHandle::find_by_accessible_label(&ui, name)
+            .next()
+            .unwrap();
+        let origin = anchor.absolute_position();
+        let position = slint::LogicalPosition::new(origin.x + 8., origin.y + 10.);
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        paint();
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("refs-hover-{theme}-{width}.png"));
+        click_label(
+            &ui,
+            if chinese {
+                "试听参考音 · Border Collie (Cameron) Bark 1.wav"
+            } else {
+                "Preview reference · Border Collie (Cameron) Bark 1.wav"
+            },
+        );
+        assert_eq!(audition.get(), 0);
+        // The play button follows the name and may sit at the center of the row.
+        // Open the menu through the dedicated disclosure at the trailing edge.
+        click_at(
+            &ui,
+            slint::LogicalPosition::new(
+                origin.x + anchor.size().width - 11.,
+                origin.y + anchor.size().height / 2.,
+            ),
+        );
+        paint();
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("refs-open-{theme}-{width}.png"));
+        action(if chinese {
+            "试听参考音 2"
+        } else {
+            "Preview reference 2"
+        });
+        assert_eq!(audition.get(), 1);
+        action(if chinese {
+            "移除参考音 3"
+        } else {
+            "Remove reference 3"
+        });
+        assert_eq!(ui.get_timbre_references().row_count(), 15);
+        action(if chinese {
+            "收起参考音"
+        } else {
+            "Close references"
+        });
+        paint();
         click_label(
             &ui,
             if chinese {
@@ -1192,9 +1317,9 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
             &format!("sound-tab-{theme}-{width}-selected.png"),
         );
         for drawer in if chinese {
-            ["匹配设置", "音色索引"]
+            ["匹配设置", "管理索引"]
         } else {
-            ["Options", "Index"]
+            ["Options", "Manage index"]
         } {
             click_label(&ui, drawer);
             paint();
@@ -1202,6 +1327,13 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
                 &ui,
                 &format!("sound-tab-{theme}-{width}-{drawer}.png"),
             );
+        }
+        if chinese {
+            click_label(&ui, "索引设置");
+            assert!(ui.get_settings_visible());
+            assert_eq!(ui.get_settings_page(), 2);
+            ui.set_settings_visible(false);
+            paint();
         }
         click_label(
             &ui,
