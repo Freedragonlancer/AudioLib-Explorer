@@ -107,7 +107,7 @@ The compose file sets `AUDIOLIB_UPDATE_DISABLE=1`. Upgrade by loading a new imag
 
 Drain scans and requested Metadata writes, then stop the service (systemd stop, launchd `bootout`, or a normal Ctrl+C / SIGTERM). The server gives in-flight non-scan work a short drain and asks a running scan to record a cancelled session. Keep the config, `library_db` and its SQLite sidecars, `tokens.json`, `admin-settings.json`, snapshot and waveform directories, and the source audio.
 
-Native Windows x64, macOS arm64 and Linux x64 packages can install a newer release from the admin page after the 0.9 layout is already in place. That layout places `audiolib-migrate` next to `audiolib-server`. A pre-0.9 updater rejects that extra binary, so the first move onto a 0.9 package is a manual extract while the old process is stopped. Docker upgrades replace the image.
+Native Windows x64, macOS arm64 and Linux x64 packages can install a newer release from the admin page after the 0.9 layout is already in place. That layout places `audiolib-migrate` next to `audiolib-server`. A pre-0.9 updater rejects that extra binary, so the first move onto a 0.9 package is a manual extract while the old process is stopped. Servers with both update and migration APIs also support the desktop workflow below. Docker upgrades replace the image.
 
 The published v1.2.0 server requires an explicit schema 8 to 9 migration. In this branch, the server automatically upgrades supported older libraries to schema 8 and then runs the schema 9 migration before readiness. Local writers stay on schema 8. Back up the data first, upgrade clients and allow time for both migrations. Set `AUDIOLIB_DEFER_SCHEMA9=1` in the server environment to postpone the second step. Remove it and restart or start the migration explicitly when ready. Check the status before a manual start.
 
@@ -203,8 +203,10 @@ Put internet deployments behind a TLS reverse proxy, require tokens, and do not 
 
 ## Automatic updates
 
-The Windows desktop client and the native server check GitHub Releases in the background after a normal start. They are separate products: confirming an update in the desktop app does not replace the server, and the server admin page does not replace the desktop app. Stable and beta installs keep separate channels (`update-channel.txt` beside the program). Libraries, config and tokens stay outside the payload.
+The Windows desktop client and the native server check GitHub Releases in the background after a normal start. The desktop's own updater and **Library → Update server…** are independent. Each uses its own channel (`update-channel.txt` beside the program). Libraries, config and tokens stay outside the payload.
 
-The macOS desktop client is installed and updated by hand. Native servers (Windows x64, macOS arm64, Linux x64) confirm the download on the admin page; the process drains work, then the helper replaces the binaries. Docker images set `AUDIOLIB_UPDATE_DISABLE=1` and are replaced as images. An already-installed build of the same version does not prompt again. `AUDIOLIB_UPDATE_DISABLE=1` turns the check off.
+With a synced library, direct LAN access and management permission, save edits and finish scans and indexing. Confirm the host, release and service interruption. The server downloads and verifies the package, drains work, replaces both binaries and restarts. Keep the desktop connected to verify the version and library and finish migration. Confirmation includes starting a deferred schema 8 to 9 migration. Pauses and failures require operator review. Stopping monitoring leaves accepted work running. Check the server before retrying after a timeout. See the [desktop procedure](Rust_Auto_Update.md#从桌面客户端升级服务器).
+
+The macOS desktop client is installed and updated by hand. Native servers also support the LAN admin page. Docker images set `AUDIOLIB_UPDATE_DISABLE=1` and are replaced as images. An already-installed build of the same version does not prompt again. `AUDIOLIB_UPDATE_DISABLE=1` turns the check off.
 
 See [automatic updates](Rust_Auto_Update.md) and [Linux and Docker delivery](Rust_Linux_Docker_Release.md).

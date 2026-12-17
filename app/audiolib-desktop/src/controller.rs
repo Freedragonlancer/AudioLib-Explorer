@@ -100,8 +100,12 @@ mod search_scope_tests;
 mod search_tasks;
 #[path = "search_v2_ux.rs"]
 mod search_v2_ux;
+#[path = "server_release.rs"]
+mod server_release;
 #[path = "status_feedback.rs"]
 mod status_feedback;
+#[path = "timbre.rs"]
+mod timbre;
 #[path = "waveform_selection.rs"]
 mod waveform_selection;
 
@@ -200,6 +204,7 @@ fn table_preferences(ui: &AppWindow) -> AudioTablePreferences {
         channels_width: ui.get_table_channels_width(),
         tags_width: ui.get_table_tags_width(),
         waveform_seek_enabled: ui.get_list_waveform_seek_enabled(),
+        tint_played_waveforms: ui.get_tint_played_waveforms(),
         order_by: table_sort_order(ui.get_sort_index()),
         descending: ui.get_sort_descending(),
         pagination_enabled: ui.get_pagination_enabled(),
@@ -669,6 +674,25 @@ struct FolderIndex {
     children: FolderChildren,
 }
 
+impl FolderIndex {
+    // Breadcrumbs can outlive the matching facets. Follow only edges from the
+    // currently displayed tree, including the filtered server removal overlay.
+    fn contains_path(&self, crumbs: &[Folder]) -> bool {
+        let mut parent = None;
+        !crumbs.is_empty()
+            && crumbs.len() <= 65
+            && crumbs.iter().all(|folder| {
+                let found = self.children.get(&parent).is_some_and(|children| {
+                    children
+                        .iter()
+                        .any(|child| child.id == folder.id && child.path == folder.path)
+                });
+                parent = Some(folder.id);
+                found
+            })
+    }
+}
+
 #[derive(Clone, Default)]
 struct TreeState {
     matches: Arc<Vec<Folder>>,
@@ -768,7 +792,8 @@ fn folder_selection(
     (row.map_or(-1, |index| index as i32), crumbs)
 }
 
-fn publish_folder_selection(ui: &AppWindow, row: i32, crumbs: &[Folder]) {
+fn publish_folder_selection(ui: &AppWindow, row: i32, crumbs: &[Folder], locatable: bool) {
+    ui.set_folder_locatable(locatable);
     ui.set_selected_folder(row);
     ui.set_selected_folder_id(
         crumbs
@@ -1024,12 +1049,14 @@ impl Drop for ActiveDialogGuard {
 pub struct Controller {
     themes: design_theme::Runtime,
     ai: ai_search::Runtime,
+    timbre: timbre::Runtime,
     agent_jobs: agent_control::Jobs,
     ui: slint::Weak<AppWindow>,
     sqlite: RwLock<Arc<SqliteProvider>>,
     library_generation: AtomicU64,
     library_busy: AtomicBool,
     search_v2_ux: Mutex<search_v2_ux::UxState>,
+    server_release: server_release::ReleaseSession,
     search_v2_busy: AtomicBool,
     source_changing: AtomicBool,
     source_generation: AtomicU64,
@@ -1048,7 +1075,7 @@ pub struct Controller {
     history_offset: Mutex<usize>,
     plays: Mutex<Vec<audiolib_db::local_play_history::LocalPlayRecord>>,
     /// Successful auditions in this process, scoped to the source library.
-    played_this_session: Mutex<HashSet<(String, i64, String)>>,
+    played_this_session: Mutex<HashMap<String, history::ListeningRound>>,
     history_identity_cache: history::IdentityCache,
     pending_history_clear: Mutex<Option<history::PendingClear>>,
     scans: Mutex<Vec<ScanSession>>,
@@ -1346,6 +1373,7 @@ impl Controller {
         ui.set_table_channels_width(table.channels_width);
         ui.set_table_tags_width(table.tags_width);
         ui.set_list_waveform_seek_enabled(table.waveform_seek_enabled);
+        ui.set_tint_played_waveforms(table.tint_played_waveforms);
         ui.set_sort_index(sort_index(table.order_by));
         ui.set_sort_descending(table.descending);
         ui.set_pagination_enabled(table.pagination_enabled);
@@ -1374,12 +1402,14 @@ impl Controller {
         let controller = Arc::new(Self {
             themes: Default::default(),
             ai: ai_search::Runtime::default(),
+            timbre: Default::default(),
             agent_jobs: agent_control::Jobs::default(),
             ui: ui.as_weak(),
             sqlite: RwLock::new(sqlite),
             library_generation: AtomicU64::new(0),
             library_busy: AtomicBool::new(false),
             search_v2_ux: Mutex::default(),
+            server_release: Default::default(),
             search_v2_busy: AtomicBool::new(false),
             source_changing: AtomicBool::new(false),
             source_generation: AtomicU64::new(0),
@@ -1397,7 +1427,7 @@ impl Controller {
             history_generation: AtomicU64::new(0),
             history_offset: Mutex::new(0),
             plays: Mutex::new(Vec::new()),
-            played_this_session: Mutex::new(HashSet::new()),
+            played_this_session: Mutex::new(HashMap::new()),
             history_identity_cache: history::IdentityCache::default(),
             pending_history_clear: Mutex::new(None),
             scans: Mutex::new(Vec::new()),
@@ -1541,6 +1571,7 @@ impl Controller {
         controller.reload_tree();
         controller.request_search(ui, true, true);
         controller.init_remote(remote);
+
         controller.refresh_library_info();
         controller.init_search_workspace();
         controller.start_artwork_precache();
@@ -1555,8 +1586,10 @@ impl Controller {
         self.bind_design_themes(ui);
         ui.on_valid_rating(|value| audiolib_core::ratings::Rating::parse(&value).is_some());
         self.bind_ai_search(ui);
+        self.bind_timbre(ui);
         self.bind_artwork(ui);
         self.bind_search_v2_ux(ui);
+        self.bind_server_release(ui);
         self.bind_wave_selection(ui);
         let c = self.clone();
         ui.on_exit_requested(move || {
@@ -1753,6 +1786,7 @@ impl Controller {
         let c = self.clone();
         ui.on_search_requested(move |immediate| {
             if let Some(ui) = c.ui.upgrade() {
+                c.leave_match_tab(&ui);
                 c.request_search(&ui, immediate, true);
             }
         });
@@ -2018,6 +2052,12 @@ impl Controller {
         });
         let c = self.clone();
         ui.on_folder_requested(move |index| c.choose_folder(index));
+        let c = self.clone();
+        ui.on_folder_clicked(move |index| c.click_folder(index));
+        let c = self.clone();
+        ui.on_locate_folder_requested(move || c.locate_folder());
+        let c = self.clone();
+        ui.on_clear_session_plays(move || c.clear_session_plays());
         let c = self.clone();
         ui.on_folder_toggle_requested(move |index| {
             let mut tree = c.tree.lock().unwrap();
@@ -2645,6 +2685,9 @@ impl Controller {
     }
 
     fn invalidate_reads_for_operation(&self, preserve_waveforms: bool) {
+        if !preserve_waveforms {
+            self.reset_timbre();
+        }
         if let Some(ui) = self.ui.upgrade() {
             ui.set_folder_counts_pending(false);
         }
@@ -2787,9 +2830,11 @@ impl Controller {
                 .into(),
             );
         }
-        // A score changes neither the audio files nor the library. Republish
-        // rows from the same Waveform cache even if the viewport never moves.
-        self.invalidate_reads_for_operation(matches!(operation, LibraryOperation::Rate(_)));
+        // Ratings and favorite labels preserve source files and acoustic matches.
+        self.invalidate_reads_for_operation(matches!(
+            operation,
+            LibraryOperation::Rate(_) | LibraryOperation::Theme(_)
+        ));
         self.metadata_wake.notify_all();
         if let Some(cancel) = self.scan_cancel.lock().unwrap().as_ref() {
             cancel.cancel();
@@ -3173,6 +3218,12 @@ impl Controller {
             if let Some(receipt) = receipt {
                 receipt.finish(&result);
             }
+            let match_favorites =
+                if result.is_ok() && matches!(operation, LibraryOperation::Theme(_)) {
+                    c.match_favorites(&provider)
+                } else {
+                    Vec::new()
+                };
             progress.stage(
                 "refreshing_view",
                 "正在刷新音效库视图…",
@@ -3302,6 +3353,9 @@ impl Controller {
                             },
                         );
                         if let LibraryOperation::Theme(change) = &operation {
+                            for (id, favorite) in match_favorites {
+                                c2.publish_match_favorite(&ui, id, favorite);
+                            }
                             c2.theme_feedback(&ui, change, &ui.get_management_report());
                         }
                         if matches!(operation, LibraryOperation::Rate(_)) {
@@ -3348,6 +3402,7 @@ impl Controller {
                 }
                 c2.refresh_library_info();
                 c2.reload_tree();
+
                 if let Some(error) = metadata_warning.filter(|_| succeeded) {
                     let notice = if c2.chinese.load(Ordering::Acquire) {
                         format!("操作已完成，但部分标注尚未保存（未包含在结果中）：{error}")
@@ -3502,6 +3557,7 @@ impl Controller {
         self.cancel_vendor_for_transition();
         self.search_v2_busy.store(false, Ordering::Release);
         self.search_v2_ux.lock().unwrap().reset();
+        self.reset_server_release(ui);
         ui.set_lu_state(0);
         ui.set_vi_state(0);
         ui.set_migration_visible(false);
@@ -3565,6 +3621,7 @@ impl Controller {
         if ui.get_menu_has_page_rows() {
             ui.set_menu_has_page_rows(false);
         }
+        ui.set_has_session_plays(false);
         ui.set_rows(ModelRc::new(VecModel::<AudioRow>::default()));
         ui.set_folders(ModelRc::new(VecModel::<FolderRow>::default()));
         ui.set_local_scan_roots(ModelRc::new(VecModel::<LocalScanRootRow>::default()));
@@ -3927,6 +3984,7 @@ impl Controller {
                                 c.stop_playback_on_focus_loss.load(Ordering::Acquire);
                             config.show_album_artwork =
                                 c.show_album_artwork.load(Ordering::Acquire);
+                            config.timbre_sidebar = c.timbre_sidebar_preferences();
                             config.pregenerate_album_artwork =
                                 c.pregenerate_album_artwork.load(Ordering::Acquire);
                             config.pregenerate_list_waveforms =
@@ -4731,7 +4789,7 @@ impl Controller {
                             }
                         }
                         playback_history.observe(library_generation, &status, history_events);
-                        if let Err(error) = playback_history.flush(|path| {
+                        if let Err(error) = playback_history.flush(|play| {
                             if !c.available()
                                 || c.library_generation.load(Ordering::Acquire)
                                     != library_generation
@@ -4739,7 +4797,7 @@ impl Controller {
                                 return Ok(false);
                             }
                             c.record_history_best_effort(
-                                path,
+                                play,
                                 library_generation,
                                 source_generation,
                             );
@@ -5756,6 +5814,70 @@ impl Controller {
         }
     }
 
+    fn click_folder(self: &Arc<Self>, index: i32) {
+        let Some(ui) = self.ui.upgrade().filter(|_| self.available()) else {
+            return;
+        };
+        let (id, selected, expanded) = {
+            let mut tree = self.tree.lock().unwrap();
+            let Some((folder, _, children)) = tree.visible.get(index as usize) else {
+                return;
+            };
+            let id = folder.id;
+            let expanded = *children && ui.get_folder_auto_expand() && tree.expanded.insert(id);
+            (id, tree.selected == Some(id), expanded)
+        };
+        if !selected {
+            self.navigate_index(SidebarIndex::Folder(id));
+        }
+        // Use the existing facets immediately even if fetching results takes time.
+        // A rejected search already schedules its own tree refresh.
+        if expanded && (selected || ui.get_searching()) {
+            self.reload_tree();
+        }
+    }
+
+    fn locate_folder(self: &Arc<Self>) {
+        let Some(ui) = self
+            .ui
+            .upgrade()
+            .filter(|ui| self.available() && ui.get_can_locate_folder())
+        else {
+            return;
+        };
+        let mut tree = self.tree.lock().unwrap();
+        let Some(id) = tree.selected else { return };
+        if ui.get_selected_folder_id().parse() != Ok(id)
+            || tree.crumbs.last().map(|f| f.id) != Some(id)
+        {
+            return;
+        }
+        // The visible model can still precede a queued collapse or expansion.
+        // Reveal against that model only if its row positions are still current.
+        if ui.get_selected_folder() >= 0
+            && ui
+                .get_folders()
+                .as_any()
+                .downcast_ref::<FolderTreeModel>()
+                .is_some_and(|model| {
+                    model.expanded == tree.expanded && Arc::ptr_eq(&model.visible, &tree.visible)
+                })
+        {
+            drop(tree);
+            ui.invoke_reveal_current_folder();
+            return;
+        }
+        if !tree.index.contains_path(&tree.crumbs) {
+            return;
+        }
+        let TreeState {
+            crumbs, expanded, ..
+        } = &mut *tree;
+        expanded.extend(crumbs.iter().rev().skip(1).map(|folder| folder.id));
+        drop(tree);
+        self.reload_tree_with_reveal(Some((id, ui.get_task_folder_scroll_y())));
+    }
+
     fn choose_folder(self: &Arc<Self>, index: i32) {
         let id = self
             .tree
@@ -5790,14 +5912,15 @@ impl Controller {
             request.filters.album_id = album_id;
             request.offset = 0;
         }
-        let (row, crumbs) = {
+        let (row, crumbs, locatable) = {
             let mut tree = self.tree.lock().unwrap();
             tree.selected = folder_id;
             let (row, crumbs) = folder_selection(folder_id, &tree.known, &tree.visible);
             tree.crumbs.clone_from(&crumbs);
-            (row, crumbs)
+            let locatable = row >= 0 || tree.index.contains_path(&crumbs);
+            (row, crumbs, locatable)
         };
-        publish_folder_selection(&ui, row, &crumbs);
+        publish_folder_selection(&ui, row, &crumbs, locatable);
         let identity = album_id.map(|id| id.to_string()).unwrap_or_default();
         let label = album_id
             .and_then(|_| ui.get_albums().iter().find(|row| row.id == identity))
@@ -5867,6 +5990,10 @@ impl Controller {
     }
 
     fn reload_tree(self: &Arc<Self>) {
+        self.reload_tree_with_reveal(None);
+    }
+
+    fn reload_tree_with_reveal(self: &Arc<Self>, reveal: Option<(i64, f32)>) {
         if !self.available() {
             return;
         }
@@ -5969,13 +6096,18 @@ impl Controller {
                 return;
             }
             let (selected_row, crumbs) = folder_selection(selected, &known, &visible);
+            let locatable = selected_row >= 0 || index.contains_path(&crumbs);
             let visible = Arc::new(visible);
             let c2 = c.clone();
             post(c.ui.clone(), move |ui| {
                 if c2.tree_generation.load(Ordering::Acquire) != generation {
                     return;
                 }
-                publish_folder_selection(&ui, selected_row, &crumbs);
+                // A deliberate scroll during expansion supersedes the reveal.
+                let reveal = reveal.is_some_and(|(id, scroll)| {
+                    selected == Some(id) && scroll == ui.get_task_folder_scroll_y()
+                });
+                publish_folder_selection(&ui, selected_row, &crumbs, locatable);
                 ui.set_folders(ModelRc::new(FolderTreeModel {
                     visible: visible.clone(),
                     expanded,
@@ -5988,6 +6120,9 @@ impl Controller {
                 tree.crumbs = crumbs;
                 let stats = tree.stats.clone();
                 drop(tree);
+                if reveal {
+                    ui.invoke_reveal_current_folder();
+                }
                 if let Some(stats) = stats {
                     ui.set_library_summary(
                         format!(
@@ -6840,6 +6975,7 @@ impl Controller {
             }
             ui.set_waveform_ready(true);
             ui.set_waveform_info(info.into());
+            c2.apply_timbre_range(&ui, &job.source.file);
         });
     }
 
@@ -7548,6 +7684,14 @@ impl Controller {
         let cancel = ScanCancellation::default();
         *current = Some(cancel.clone());
         let scan_generation = self.scan_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        *self.timbre.scan.lock().unwrap() = self.ui.upgrade().and_then(|ui| {
+            let choice = ui
+                .get_scan_dsp()
+                .then_some((scan_generation, ui.get_scan_style()));
+            ui.set_scan_dsp(false);
+            ui.set_scan_style(false);
+            choice
+        });
         self.scan_validating.store(true, Ordering::Release);
         *self.scan_presentation.lock().unwrap() = None;
         drop(current);
@@ -7834,6 +7978,15 @@ impl Controller {
         ui.set_scan_current_path("".into());
         match result {
             Ok(progress) => {
+                let choice = self.timbre.scan.lock().unwrap().take();
+                if let Some((id, style)) = choice
+                    && id == scan_generation
+                    && admitted
+                    && progress.state == audiolib_core::ScanState::Completed
+                    && !self.remote_read_only()
+                {
+                    self.index_scanned(ui, progress.session_id, style);
+                }
                 *self.scan_presentation.lock().unwrap() =
                     Some(ScanPresentation::Complete(progress.clone(), full));
                 let message =
@@ -8448,7 +8601,18 @@ impl Controller {
         &self,
         path: PathBuf,
     ) -> audiolib_core::Result<audiolib_audio::CommandCompletion> {
+        self.enqueue_path_load(path, None)
+    }
+    /// A deferred external reference cannot displace a newer selection or Stop.
+    fn enqueue_path_load(
+        &self,
+        path: PathBuf,
+        expected: Option<u64>,
+    ) -> audiolib_core::Result<audiolib_audio::CommandCompletion> {
         let mut remembered = self.latest_selection.lock().unwrap();
+        if expected.is_some_and(|v| v != self.selection_generation.load(Ordering::Acquire)) {
+            return Err(audiolib_core::Error::Cancelled);
+        }
         self.cancel_pending_selection_locked(&mut remembered);
         self.invalidate_waveform();
         let completion = self.audio.enqueue_with_ack(AudioCommand::Load(path));
@@ -8519,6 +8683,10 @@ impl Controller {
             return;
         }
         let Some(ui) = self.ui.upgrade() else { return };
+        if action == 30 {
+            self.find_similar_row(&ui, id);
+            return;
+        }
         if matches!(action, 0 | 1) {
             let index = self.result_row_index(id);
             ui.set_selected_row(index.map_or(-1, |index| index as i32));
@@ -8860,6 +9028,7 @@ impl Controller {
 
     /// Stop background workers before the desktop event loop is dropped.
     pub fn shutdown(&self) {
+        self.reset_timbre();
         self.ai.cancel();
         if let Err(error) = self.ai.wait_saves() {
             tracing::warn!(%error, "Save AI settings during shutdown");
@@ -8963,6 +9132,7 @@ impl Controller {
         config.stop_playback_on_focus_loss =
             self.stop_playback_on_focus_loss.load(Ordering::Acquire);
         config.show_album_artwork = self.show_album_artwork.load(Ordering::Acquire);
+        config.timbre_sidebar = self.timbre_sidebar_preferences();
         config.pregenerate_album_artwork = self.pregenerate_album_artwork.load(Ordering::Acquire);
         config.pregenerate_list_waveforms = self.pregenerate_list_waveforms.load(Ordering::Acquire);
         config.hold_list_waveform_batches_after_audition =
@@ -10062,7 +10232,7 @@ impl PlaybackHistoryTracker {
 
     fn flush(
         &mut self,
-        mut record: impl FnMut(&Path) -> audiolib_core::Result<bool>,
+        mut record: impl FnMut(&PendingPlay) -> audiolib_core::Result<bool>,
     ) -> audiolib_core::Result<()> {
         while let Some(play) = self.pending.front() {
             debug_assert!(
@@ -10070,7 +10240,7 @@ impl PlaybackHistoryTracker {
                     .get(&play.generation)
                     .is_some_and(|queued| *queued >= play.play_session_id)
             );
-            if !record(&play.file_path)? {
+            if !record(play)? {
                 break;
             }
             self.pending.pop_front();
@@ -10791,8 +10961,8 @@ mod tests {
         );
         let mut writes = Vec::new();
         history
-            .flush(|path| {
-                writes.push(path.to_owned());
+            .flush(|play| {
+                writes.push(play.file_path.clone());
                 Ok(true)
             })
             .unwrap();
@@ -10804,8 +10974,8 @@ mod tests {
         };
         history.observe(0, &resumed, [playback_start(4, 3, "a.wav")]);
         history
-            .flush(|path| {
-                writes.push(path.to_owned());
+            .flush(|play| {
+                writes.push(play.file_path.clone());
                 Ok(true)
             })
             .unwrap();
@@ -10826,8 +10996,8 @@ mod tests {
             ],
         );
         history
-            .flush(|path| {
-                writes.push(path.to_owned());
+            .flush(|play| {
+                writes.push(play.file_path.clone());
                 Ok(true)
             })
             .unwrap();
@@ -10924,8 +11094,8 @@ mod tests {
         );
         let mut writes = Vec::new();
         history
-            .flush(|path| {
-                writes.push(path.to_owned());
+            .flush(|play| {
+                writes.push(play.file_path.clone());
                 Ok(true)
             })
             .unwrap();
@@ -11256,6 +11426,7 @@ mod tests {
             stop_playback_on_focus_loss: false,
             play_history_limit: audiolib_core::config::PLAY_HISTORY_LIMIT_PER_LIBRARY,
             show_album_artwork: true,
+            timbre_sidebar: Default::default(),
             pregenerate_album_artwork: false,
             slice_export_directory: None,
             max_search_tasks: 6,

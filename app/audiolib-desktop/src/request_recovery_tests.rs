@@ -43,6 +43,17 @@ fn fixture() -> (
     AppWindow,
     Arc<Controller>,
 ) {
+    fixture_with_index(false)
+}
+
+fn fixture_with_index(
+    prepare_index: bool,
+) -> (
+    Arc<SqliteProvider>,
+    audiolib_audio::AudioEngine,
+    AppWindow,
+    Arc<Controller>,
+) {
     i_slint_backend_testing::init_integration_test_with_system_time();
     let root = PathBuf::from(std::env::var_os(ROOT_ENV).unwrap());
     assert_eq!(root.parent(), Some(std::env::temp_dir().as_path()));
@@ -74,6 +85,11 @@ fn fixture() -> (
             |_| {},
         )
         .unwrap();
+    if prepare_index {
+        // Folder toolbar actions require a library past its first-open
+        // path-index preparation dialog, just like a normal browsing session.
+        provider.rebuild_directory_search().unwrap();
+    }
     let playback = PlaybackConfig {
         volume: 0.0,
         ..Default::default()
@@ -177,6 +193,125 @@ fn child_root_status_refresh() {
             }
             Some((2, _, _)) if !row.invalid => {
                 assert_eq!(ui.get_local_scan_root_selected(), 0);
+                return true;
+            }
+            _ => {}
+        }
+        false
+    });
+    controller.shutdown();
+    ui.hide().unwrap();
+}
+
+#[test]
+fn locate_reveals_collapsed_path_without_requerying_or_changing_results() {
+    isolated("child_locate_folder");
+}
+
+#[test]
+#[ignore = "isolated folder navigation event loop"]
+fn child_locate_folder() {
+    let (_provider, _engine, ui, controller) = fixture_with_index(true);
+    ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+    let c = controller.clone();
+    let weak = ui.as_weak();
+    let stage = Cell::new(0);
+    let search = Cell::new(0);
+    let results = std::cell::RefCell::new(ModelRc::<AudioRow>::default());
+    let before_collapse = std::cell::RefCell::new(ModelRc::<FolderRow>::default());
+    let started = Instant::now();
+    run_until(&ui, move || {
+        let ui = weak.unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "locate stage {}, count {}, row {}, allowed {}, blocked {}, searching {}, restoring {}, status {}",
+            stage.get(),
+            ui.get_folders().row_count(),
+            ui.get_selected_folder(),
+            ui.get_can_locate_folder(),
+            ui.get_background_blocked(),
+            ui.get_searching(),
+            ui.get_task_restoring(),
+            ui.get_status()
+        );
+        if ui.get_background_blocked()
+            || ui.get_searching()
+            || ui.get_folder_counts_pending()
+            || ui.get_task_restoring()
+        {
+            return false;
+        }
+        match stage.get() {
+            0 if page_published(&c) && ui.get_rows().row_count() == 2 => {
+                // Hide the selected leaf behind two collapsed ancestors. Keep
+                // its sibling set large enough to exercise virtual scrolling.
+                let folders = (1..=20_000)
+                    .map(|id| Folder {
+                        id,
+                        path: format!("fixture/{id}"),
+                        name: format!("Folder {id}"),
+                        parent_id: match id {
+                            1 => None,
+                            20_000 => Some(19_999),
+                            _ => Some(1),
+                        },
+                        file_count: 1,
+                    })
+                    .collect();
+                *c.tree.lock().unwrap() = TreeState {
+                    matches: Arc::new(folders),
+                    selected: Some(20_000),
+                    ..Default::default()
+                };
+                c.request.lock().unwrap().folder_id = Some(20_000);
+                search.set(c.search_generation.load(Ordering::Acquire));
+                results.replace(ui.get_rows());
+                c.reload_tree();
+                stage.set(1);
+            }
+            1 if ui.get_selected_folder_id() == "20000" && ui.get_can_locate_folder() => {
+                assert_eq!(ui.get_selected_folder(), -1);
+                assert_eq!(ui.get_folders().row_count(), 1);
+                // Supersede the first reveal with a newer tree before its callback.
+                ui.invoke_locate_folder_requested();
+                c.tree.lock().unwrap().expanded.clear();
+                c.reload_tree();
+                let generation = c.tree_generation.load(Ordering::Acquire);
+                ui.set_task_restoring(true);
+                ui.invoke_locate_folder_requested();
+                ui.set_task_restoring(false);
+                assert_eq!(c.tree_generation.load(Ordering::Acquire), generation);
+                ui.invoke_locate_folder_requested();
+                stage.set(2);
+            }
+            2 if ui.get_selected_folder() == 19_999 => {
+                assert!(ui.get_folders().row_data(0).unwrap().expanded);
+                assert!(ui.get_folders().row_data(19_998).unwrap().expanded);
+                assert_eq!(c.request.lock().unwrap().folder_id, Some(20_000));
+                assert_eq!(ui.get_rows(), *results.borrow());
+                assert_eq!(search.get(), c.search_generation.load(Ordering::Acquire));
+                let tree = c.tree_generation.load(Ordering::Acquire);
+                ui.invoke_locate_folder_requested();
+                assert_eq!(tree, c.tree_generation.load(Ordering::Acquire));
+                before_collapse.replace(ui.get_folders());
+                // The selected row still exists until the posted collapse arrives.
+                // A newer locate must win even in that same event-loop turn.
+                ui.invoke_folder_toggle_requested(0);
+                ui.invoke_locate_folder_requested();
+                assert!(c.tree.lock().unwrap().expanded.contains(&1));
+                stage.set(3);
+            }
+            3 if ui.get_folders() != *before_collapse.borrow() => {
+                assert_eq!(ui.get_selected_folder(), 19_999);
+                assert_eq!(ui.get_rows(), *results.borrow());
+                assert_eq!(search.get(), c.search_generation.load(Ordering::Acquire));
+                ui.invoke_folder_toggle_requested(0);
+                stage.set(4);
+            }
+            4 if ui.get_folders().row_count() == 1 => {
+                ui.set_folder_auto_expand(false);
+                ui.invoke_folder_clicked(0);
+                assert!(!c.tree.lock().unwrap().expanded.contains(&1));
                 return true;
             }
             _ => {}
@@ -514,6 +649,22 @@ fn child_server_history_routes_provider() {
     assert!(controller.present_result_rows(&ui, std::slice::from_ref(&files[1]))[0].played);
     let remote = LocalPlayHistory::open(&data_root, &remote_scope, 5000).unwrap();
     assert_eq!(remote.page(50, 0).unwrap().len(), 1);
+    // The reset applies to every task of this library, including records not
+    // currently displayed. The older queued GUI notification cannot undo it.
+    controller.publish_result_records(&ui, files.clone(), false);
+    let rows = ui.get_rows();
+    assert!(rows.row_data(1).unwrap().played && ui.get_has_session_plays());
+    ui.invoke_clear_session_plays();
+    assert!(!ui.get_has_session_plays());
+    assert!(!rows.row_data(1).unwrap().played);
+    controller.publish_result_records(&ui, files.clone(), false);
+    assert!(!ui.get_rows().row_data(1).unwrap().played);
+    assert_eq!(remote.page(50, 0).unwrap().len(), 1);
+    controller.remote_mode.store(false, Ordering::Release);
+    controller.publish_result_records(&ui, files.clone(), false);
+    assert!(ui.get_rows().row_data(0).unwrap().played);
+    controller.remote_mode.store(true, Ordering::Release);
+    controller.publish_result_records(&ui, files.clone(), false);
     // Old-source rows must be replaced even though no server history API is called.
     *controller.plays.lock().unwrap() = local.page(50, 0).unwrap();
     ui.set_history_kind(1);
@@ -539,6 +690,8 @@ fn child_server_history_routes_provider() {
                         .unwrap()
                         .contains(&expected)
                 );
+                assert!(!ui.get_has_session_plays());
+                assert!(!ui.get_rows().row_data(1).unwrap().played);
                 ui.invoke_history_clear_requested();
                 observed.set(1);
             }
@@ -805,7 +958,15 @@ fn child_history_write_failure() {
     let library = controller.library_generation.load(Ordering::Acquire);
     controller.source_generation.fetch_add(1, Ordering::AcqRel);
     assert!(matches!(
-        controller.record_history_for_generation(Path::new(&file.file_path), library, source),
+        controller.record_history_for_generation(
+            &PendingPlay {
+                file_path: file.file_path.clone().into(),
+                generation: 1,
+                play_session_id: 1,
+            },
+            library,
+            source
+        ),
         Err(audiolib_core::Error::Cancelled)
     ));
     assert!(!controller.present_result_rows(&ui, std::slice::from_ref(&file))[0].played);
@@ -820,8 +981,8 @@ fn child_history_write_failure() {
     let mut tracker = PlaybackHistoryTracker::default();
     tracker.enqueue(1, 1, Path::new(&file.file_path));
     tracker
-        .flush(|path| {
-            controller.record_history_best_effort(path, library, source + 1);
+        .flush(|play| {
+            controller.record_history_best_effort(play, library, source + 1);
             Ok(true)
         })
         .unwrap();

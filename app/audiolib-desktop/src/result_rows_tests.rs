@@ -123,6 +123,16 @@ fn row_updates_preserve_unrelated_tags_and_loaded_waveforms() {
     assert_eq!(model.rendered_count(), before);
     let last = baseline.row_data(199).unwrap();
     assert!(last.checked && last.wave_state == 1);
+    let count = model.rendered_count();
+    model.mark_played(199, 200, "old-name.wav");
+    assert!(!baseline.row_data(199).unwrap().played);
+    model.mark_played(199, 200, "sample-200.wav");
+    model.mark_played(180, 181, "sample-181.wav");
+    assert!(baseline.row_data(199).unwrap().played);
+    model.clear_played();
+    assert_eq!(count, model.rendered_count());
+    assert_eq!(baseline.row_data(199).unwrap(), last);
+    assert!(!baseline.row_data(180).unwrap().played);
     model.set_waveform(199, 200, cell);
     assert_eq!(baseline.row_data(199).unwrap().wave, last.wave);
     model.update_scale(2.0);

@@ -1,11 +1,12 @@
 # DSP 工具与工程
 
-`AudioLibCli agent dsp list` 返回当前构建的工具。1.6.0 的 `catalog_revision=2` 有 24 项，按 `role` 分为 6 组。看清单的 `status`、`action`、`insertable` 和 `writes_files`，再按需从 `describe` 查 `placement`。`clap=true` 表示插件包支持该效果，本机安装情况另查。
+`AudioLibCli agent dsp list` 返回当前构建的工具。目录第 3 版有 29 项，按 `role` 分为 7 组。看清单的 `status`、`action`、`insertable` 和 `writes_files`，再按需从 `describe` 查 `placement`。`clap=true` 表示插件包支持该效果，本机安装情况另查。
 
 ## 工具分组
 
 | 角色 | 工具 ID | 用途与调用 |
 | --- | --- | --- |
+| `generator` | `synth`、`oscillator`、`wavetable`、`modulation`、`resynthesis` | 同一合成引擎的五种请求示例。用 `synth` 提供声音，按需接 `effects`。 |
 | `analysis` | `analyze`、`align` | 只读测量、采样与频谱查询，或比较输入与参考的偏移和极性。 |
 | `design` | `envelope`、`waveshaper` | 无媒体预览。前者另可插入音量与声像处理。后者的函数或 XY 曲线用于多段饱和，不能单独插入。 |
 | `edit` | `sample_edit`、`spectral_edit`、`varispeed` | 逐点、时频选区、变速变调。只放在单输入或 Take 链开头，先于实时效果。 |
@@ -23,6 +24,39 @@
 - `agent dsp describe --tool <id>` 返回完整模板 `data.call.stdin`。替换实际输入、参考、Take 和输出目录，把对象作为 UTF-8 JSON 传给 `agent dsp --input -`。模板已有 `action`。若使用位置动作如 `agent dsp render --input -`，则 JSON 中省略 `action`。
 - 组链时从 `insertable=true` 的工具取 `data.effect`，查看 `placement`、预设、单位、频率上限和 `automation`。可向 `agent dsp describe --tool multiband_saturator --input -` 传 `{"options":{"band":2,"sample_rate":48000}}` 缩小参数表。[包络与函数](envelopes.md)说明如何预览控制点和曲线。
 - 本地输入用 `{"path":"source.wav"}`，库内输入用 `{"asset_ref":"<asset_ref>"}` 并在请求顶层指定原 `source`。对渲染和导出，可把请求副本的 `action` 改为 `validate` 预检，实际写入时使用原请求。检查 `success` 与真实输出路径，同名文件会编号。批量 `jobs` 逐项核对，部分失败只重试失败项。
+
+## 离线合成
+
+先看本机构建是否列出 `synth`。用 `agent dsp describe --tool <id>` 取模板。五个 ID 共用 `render` 动作，放在输入位置。可以只用一个振荡器，也可以自由组合。下面是可直接送给 `agent dsp --input -` 的例子，改成 `"action":"validate"` 时只检查。
+
+```json
+{
+  "action":"render",
+  "synth":{"duration":0.85,"seed":42,"frequency_hz":330,
+    "generators":[
+      {"id":"bell","type":"wavetable","morph":"spectral","frames":[{"harmonics":[1,0.1,0.5]},{"expr":"sin(phase)"}]},
+      {"id":"bend","type":"sine","ratio":2.73,"output":false}
+    ],
+    "modulations":[{"source":"bend","target":"bell.phase","depth":0.12}],
+    "envelopes":[
+      {"target":"bell.position","points":[[0,0],[0.4,1]]},
+      {"target":"bend.level","points":[[0,1],[0.1,0]]},
+      {"target":"bell.level","points":[[0,0],[0.004,1],[0.17,0.3],[0.85,0]]}
+    ]},
+  "effects":[{"type":"saturator","preset":"warm"}],
+  "output":{"destination":"Renders","filename":"Bell.wav"}
+}
+```
+
+- `duration` 为秒。默认 48 kHz、双声道、总增益 −12 dB、首尾淡变 1 ms。每个发生器给唯一 `id`。用 `frequency_hz` 或相对基频的 `ratio`。音高 `pitch` 用半音，`phase` 用周期，公式内的 `phase` 用弧度。Unison 示例为 `"unison":{"voices":5,"detune_cents":9,"spread":0.8,"phase_random":0.3}`。
+- `synth.quality` 默认 `"ultra"`，也可选 `"high"` 或 `"preview"`。引擎按调制选择倍率，可用 `synth.oversampling` 指定 4、8、16、32 或 64 倍。外层 `quality.oversampling` 单独控制效果链。实际合成倍率和工作采样率见 `data.synthesis[]`。
+- 基础波形有 `sine`、`saw`、`triangle`、`pulse`。可调制 `pulse_width`。`noise` 的 `color` 可为 `white`、`pink`、`brown`、`blue`。`harmonic` 用从基频开始的 `harmonics` 和可选 `phases`。`formula` 的 `expr` 用[受限数学语法](envelopes.md#选择数学函数或-xy)定义单周期。
+- `synth.envelopes` 使用 `[秒,值]` 或 `{"ms":40,"value":0.2,"shape":"smooth"}`，也支持 `frame`、`seconds`。`position` 从 0 到 1，`pan` 从 −1 到 1，`level` 是线性振幅。合成器外层的 `envelopes` 仍控制后续效果。
+- 路由把源信号乘 `depth` 加到目标。相位调制用 `phase`，线性 FM 用 `frequency_hz`，指数 FM 用 `pitch`，AM 用 `level`，环形调制可将基础 `level` 设为 0。源的包络可改变调制深度。允许前向引用，拒绝环路。`lfo` 和 `random` 默认只调制，后者用 `smooth:true` 平滑随机变化。固定种子和 ID 可复现。
+- `wavetable.frames` 每帧可用谐波、公式或 `samples`，也可用 `input` 读取每周期 2048 点的连续波表 WAV。`morph:"linear"` 允许相消，`"spectral"` 分别插值幅度和相位。波表与重合成的 `alignment` 可选 `original`（保留原相位）、`fundamental`（按基频平移整帧）或 `all`（各次谐波从正弦零相位起振）。旧参数 `align:true` 等效于 `fundamental`。
+- 录音重合成可用 `{"id":"air","type":"resynthesis","input":{"path":"source.wav"},"frame_count":32,"frequency_hz":220}`。也可用同来源的 `asset_ref` 及源帧选区。默认估计基频并对齐相位。多帧时自动扫表，指定 `position`、位置包络或位置调制即可自行控制。`root_hz` 控制取样周期，`frequency_hz` 控制重放音高。时变音高可分段处理。无稳定音高时可指定取样周期。`follow_level:false` 将各非静音帧归一化。
+- 单独导出波表时用 `synth.table_frames` 替代 `duration`，保留一个波形定义，省略重放参数、效果和尾音，输出单声道浮点 WAV。范围 1–256 帧。原始表用于载入振荡器，试听用普通渲染结果。
+- `analyze` 配 `options.audio_preview=true` 可在本地预听不超过 12 秒的合成干声。工程 Take 用 `synth` 替代 `input`，导出时生成相对路径 WAV，保留原请求便于改音色。合成成品返回的 `data.search.stdin` 可交给同来源的 [audio_find_similar](cli-api.md#相似音频工具)，也能从命中的 `asset_ref` 和帧区间再次取材。检索完全可选。
 
 ## 输入与时间
 

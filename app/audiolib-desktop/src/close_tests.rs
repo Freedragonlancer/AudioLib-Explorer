@@ -41,6 +41,7 @@ fn real_windows_empty_library_closes_after_startup_event_loop() {
         stop_playback_on_focus_loss: false,
         play_history_limit: audiolib_core::config::PLAY_HISTORY_LIMIT_PER_LIBRARY,
         show_album_artwork: true,
+        timbre_sidebar: Default::default(),
         pregenerate_album_artwork: false,
         slice_export_directory: None,
         pregenerate_list_waveforms: false,
@@ -62,7 +63,7 @@ fn real_windows_empty_library_closes_after_startup_event_loop() {
     let instance = DesktopInstanceGuard::acquire(&config.paths.settings).unwrap();
     drop(SqliteProvider::open(&config.paths.database).unwrap());
     let ui = AppWindow::new().unwrap();
-    window_repaint::install(ui.window());
+    window_repaint::install(ui.window(), ui.as_weak());
     // Exercise the actual first event-loop run, retaining the same window for
     // the controller's second run, as normal local startup does.
     let (provider, remote) = startup::show_while_opening(&ui, config.clone())

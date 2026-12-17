@@ -9,6 +9,7 @@ mod formula;
 pub mod glide;
 mod loudness;
 mod processor;
+pub mod synth;
 mod transient;
 mod up;
 mod waveshaper;

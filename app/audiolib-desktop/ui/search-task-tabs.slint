@@ -40,6 +40,53 @@ component TaskTabIcon inherits Rectangle {
     hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+// One session-only tab beside the paged search tasks, outside their saved-task quota.
+export component TimbreTab inherits Rectangle {
+    in property <bool> chinese;
+    in property <bool> active;
+    in property <bool> enabled;
+    in property <bool> busy;
+    in property <int> count;
+    callback selected();
+    callback closed();
+    property <string> title: root.chinese ? "以声搜声" : "Similar sounds";
+    accessible-role: tab; accessible-label: root.title;
+    accessible-item-selectable: true; accessible-item-selected: root.active;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.selected(); } }
+    background: Theme.interactive-fill(root.active, select-hit.has-hover, select-hit.pressed, Theme.trough);
+    border-top-left-radius: 6px * Theme.ui-scale;
+    border-top-right-radius: 6px * Theme.ui-scale;
+    border-width: tab-focus.has-focus ? 1px : 0px; border-color: Theme.accent;
+    HorizontalLayout {
+        padding-left: 10px * Theme.ui-scale; padding-right: 32px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
+        Image { width: 15px * Theme.ui-scale; source: @image-url("icons/find-similar.svg");
+            image-fit: contain; colorize: root.active ? Theme.accent : Theme.dim; accessible-role: none; }
+        Text { text: root.title; font-size: Theme.font(12); font-weight: 600;
+            vertical-alignment: center; color: root.active ? Theme.ink : Theme.dim; overflow: elide; horizontal-stretch: 1; }
+        Text { text: root.busy ? "…" : root.count > 0 ? root.count + "" : ""; font-size: Theme.font(11);
+            color: root.active ? Theme.accent : Theme.dim; vertical-alignment: center; }
+    }
+    Rectangle { y: parent.height - self.height; height: 2px * Theme.ui-scale; background: root.active ? Theme.accent : Theme.border; }
+    tab-focus := FocusScope {
+        enabled: root.enabled; focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return { root.selected(); return accept; }
+            reject
+        }
+    }
+    select-hit := TouchArea {
+        width: parent.width - 30px * Theme.ui-scale; enabled: root.enabled;
+        mouse-cursor: pointer; clicked => { root.selected(); }
+    }
+    TaskTabIcon {
+        x: parent.width - 30px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+        icon: @image-url("icons/close.svg"); enabled: root.enabled;
+        label: root.chinese ? "关闭以声搜声" : "Close similar sounds";
+        clicked => { root.closed(); }
+    }
+}
+
 // Document-shaped tabs are distinct from the recessed list-header switches.
 // Closing a background task never selects it; starring targets the task identified by this tab.
 export component SearchTaskTab inherits Rectangle {

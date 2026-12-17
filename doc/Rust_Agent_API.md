@@ -111,7 +111,7 @@ AudioLibCli agent rate --album-id 7 --clear
 
 返回字段为 `rating`。省略分数和清除标志时只查询。检索不会自动修改评分。提供 `--source-key` 和 `--identity` 可以校验来源和目标，值分别取自索引的 `source_key` 及目标的完整 `path` 或 `album_name`。批处理建议用 UTF-8 JSON 标准输入传递这些值。切换来源后重新获取 ID。评分随库保存，桌面打开时使用当前桌面的写入队列，服务器模式经过权限与版本检查。
 
-## 三种查找方式
+## 三种文字查找方式
 
 1. Agent 自主构词，直接向 `search` 提交相互独立的短关键词组。可以同时查成品与分层素材，无需离线词表或额外模型。
 2. 直接向 `ai-search` 提交描述。默认 `offline` 用软件内置的词表、UCS 和场景配方生成候选，再按当前筛选条件通过 FTS5 验证。离线词表的覆盖有限，可改用多组同义词查询。
@@ -137,9 +137,89 @@ AudioLibCli agent rate --album-id 7 --clear
 
 `groups` 保留各组查询、引用列表、计数及游标。`total_count_exact=false` 表示下界。`results` 按组轮流取样并去重，`matched_queries` 为匹配组的零基下标。`truncated_merge=true` 时还有组内候选可用。分页按组计算，续查时保留原筛选，单独提交该组并使用 `next_cursor` 或增加 `offset`。把返回的 next_cursor 交给单组 search 的 `--cursor`，保持原查询和页大小。CLI 复核上页末条记录，遇到 `STALE_CURSOR` 时从头查询。多次调用之间的本地库仍可能更新。没有完整计数时不要推测跨组总量。
 
+## 按参考音查找
+
+### 相似音频 Agent 工具
+
+优先检查 `agent capabilities` 返回的 `operations`。API v1 保持原有信封。执行 `agent audio_tools` 获取 `tools[]`，各项提供 `name`、`description`、`inputSchema`、`annotations.readOnlyHint`。宿主按名称白名单分派给 `agent <name> --input -`，输入是单个 UTF-8 对象。也可使用下列参数。此入口提供工具描述与处理器，未自动向外部服务注册。固定可信 CLI、数据目录和允许的媒体路径，勿把模型产出的字符串拼接为命令。声音、频谱和短试听均需按敏感素材处理。P3.3 仅有 [AudioReviewer 接口](../crates/audiolib-core/src/similarity.rs)，默认无提供方，不会外发录音或计费。
+
+| 操作名 | 输入与行为 |
+|---|---|
+| `audio_find_similar` | `asset_ref`、`refs` 或 `paths`。默认返回 3 个不同文件。可用 `channel=auto`、`dsp384`、`style128`、`both`。自动模式优先使用可用的两路，检查 `warnings` 中的 `DSP_ONLY` 或 `STYLE_NO_HITS`。两路强制模式需要 Style。支持 `keyword`、库范围、帧选区和原有 DSP 参数。Style 单路不能带 DSP 调节选项。 |
+| `audio_refine` | 保留原查询和范围，附加 `positive_refs` 或 `negative_refs` 完整引用，也可用 `positive`、`negative` 对象数组选择精确片段。正负反馈各最多 8 条，正例和原参考合计不超过 16。 |
+| `audio_analyze` | `asset_ref`、`refs`、`items` 或 `paths`，共 1–12 项。按库内 items、refs 和本地路径的顺序处理，单个 asset_ref 放在最前面。每个输入给出最长有效事件的 `summary` 和原始帧范围。 |
+| `audio_compare` | 至少两个输入，相对于首条返回 `versus_first`。时长、调性及噪声为差值，音高按谱峰比值换算半音，四类轮廓使用平均绝对字节差除以 255。 |
+| `audio_preview_batch` | 库内引用或 `items`，1–12 条。每项 `wav_base64` 解码为 16 kHz 单声道 PCM16 WAV。默认 2000 ms，`preview_ms` 允许 100–5000。以源帧参数限定试听，不足时按原区间结束。 |
+| `audio_index_status` | 同时返回 DSP 和 Style 覆盖。没有建库时为零，不启动任务。 |
+| `audio_index_control` | 写操作，需要用户主动选择。支持 `build`、`joint-build`、`style-build`、`pause`、`resume`、`cancel`。本地 CLI 在当前进程执行，跨进程控制仅适用于服务端 DSP。联合模式本地先 DSP 后 Style，远程由本机跟随服务端任务，客户端退出后不再领取，已提交数据可复用。 |
+
+`folder_id`、`folder_path`、`album_id` 三选一。路径按已有库或当前只读快照中的目录解析，跨机器仅发送 ID。建库只处理指定范围，子目录也包含在内。省略表示所有可访问目录。限定 Style 工作范围时用 `joint-build`，已有 DSP 可复用。限定查询时默认严格过滤，`prefer=true` 时额外允许同一来源的其他候选。关键词只对声学候选加权。旧端不认识范围或融合时不自动发送扩大范围的请求。
+
+```powershell
+AudioLibCli agent audio_tools
+AudioLibCli agent audio_index_status
+AudioLibCli agent audio_find_similar --paths D:\Ref\A0.wav --album-id 18 --prefer --keyword "liquid bubbles" --limit 6
+AudioLibCli agent audio_refine --asset-ref $a0 --positive-refs $like --negative-refs $avoid --channel auto
+AudioLibCli agent audio_compare --refs $a0 --refs $like
+@{items=@(@{asset_ref=$like;start_frame=12000;end_frame=48000});preview_ms=1000} | ConvertTo-Json -Depth 5 | AudioLibCli agent audio_preview_batch --input -
+```
+
+音频查询结果保留 `asset_ref` 和 `matches`，增强结果另含首选区间的 `start_frame`、`end_frame`、`rank_score`、`summary` 和 `evidence`。证据中的各通道提供原始名次与分数，另列范围命中、关键词比例和正负例相似度。源帧范围左闭右开，每个 `items` 或反馈对象需要 `asset_ref`，可选起止帧必须同时给出。不可跨来源复用引用。详情见[以声搜声](Rust_Timbre_Search.md)。
+
+### 兼容命令
+
+查询 `audio_index_status` 时，`style.indexed` 为已写入的真实向量数，`style.total` 为当前可编码代表数，`style.quiet` 单独表示近静音数量。旧服务端缺失该字段时按 0 处理。联合任务完成后的 `style.coverage` 使用相同口径。未解决的暂时错误仍记入任务的 `skipped`。客户端已对短时繁忙做有限退避，最终收到 `BUSY` 时应等待后再试，避免重复启动建库。
+
+`agent timbre` 用音频查找相似片段。先在已有库执行一次 `build`，用 `status` 确认覆盖情况。与 `search` 的关键词条件及排序独立。用 `agent describe timbre` 读取请求结构。下例的库、文件与引用均需换成本机的有效值。
+
+```powershell
+AudioLibCli --database D:\Library\audio.db agent timbre build
+AudioLibCli --database D:\Library\audio.db agent timbre status
+AudioLibCli --database D:\Library\audio.db agent timbre search --paths D:\Ref\a.wav --paths D:\Ref\b.wav --mode timbre --bias tonal --limit 12
+AudioLibCli --database D:\Library\audio.db agent timbre search --refs $assetRef --start-frame 24000 --end-frame 72000 --group-files false
+```
+
+- 省略 `--database` 使用当前来源。也可以按本页的来源规则指定 `--source`。远程来源需要已同步的快照及支持[音色接口](api/README.md)的服务端。外部文件在客户端提取特征。
+- `paths` 和 `refs` 合计 1–16 条，可以混合。重复开关追加一条。起止帧一起指定，作用于所有输入，按各自原采样率解释，左闭右开。库内引用排除自身，外部文件允许命中内容相同的库内文件。
+- `mode` 可选 `overall`、`timbre`、`envelope`、`movement`、`pitch`、`custom`，`bias` 可选 `auto`、`tonal`、`noise`。默认综合、自动。布尔参数 `strict_pitch`、`strict_duration` 默认关闭，`group_files` 默认开启。命令行用连字符加 `true` 或 `false`。默认返回 30 条，最多 100 条。
+- `data.results[]` 提供 `asset_ref`、`sample_rate`、`events`、`representatives` 与按分数排列的 `matches`。取同一结果的 `asset_ref` 和某个匹配的 `range.start`、`range.end`，分别作为下文 `agent export` 的 `asset_ref`、`start_frame`、`end_frame`，模式用 `slice`。分数是排序线索。
+- 本地 CLI 构建在本进程执行，Ctrl+C 中止，再次 `build` 复用已提交文件。跨进程只共享已落盘的计数与锁。本地桌面可操作本窗口的任务。远程 `build` 提交后台任务，`pause`、`resume`、`cancel` 操作服务端的活动任务，需要管理权限。
+
+用 `--transpose` 打开变调检索，`matches[].semitones` 是候选的建议试听半音数。`--dtw false` 关闭默认的动态对齐，`--explore` 用第一轮最佳片段再查一次，优先显示新文件。选择 `custom` 后可传 `weights` 对象，五项数值分别为 0–100 的整数，未给出的项取默认值。以下示例使用 PowerShell。
+
+```powershell
+'{"action":"search","paths":["D:/Ref/a.wav"],"mode":"custom","weights":{"overall":20,"timbre":40,"movement":15,"envelope":10,"pitch":15},"transpose":true,"dtw":true}' | AudioLibCli agent timbre --input -
+AudioLibCli agent timbre search --paths D:\Ref\a.wav --explore
+AudioLibCli agent timbre send --paths D:\Ref\take.wav
+```
+
+`send` 仅接收一个外部 WAV，将特征交给已启动桌面当前库，并沿用界面参数。成功回执表示桌面已接收，结果在面板内异步更新。此操作不接受 `--database` 或 `--source`。可用 [REAPER 脚本](../tools/reaper/AudioLib%20-%20Find%20similar%20sounds.lua)自动发送所选 Take。
+
+分段规则、容量与派生库升级详见[音色检索实现](Rust_Timbre_Search.md)。
+
+### Style 128 和三维坐标
+
+同一套命令可用于本地库和绑定快照的远程库。先用 `build` 准备 DSP 代表段。按[使用说明](Rust_Timbre_Search.md)在承担推理的机器配置模型。远程 `style-build` 需要管理权限，执行命令的客户端持续领取并编码片段，已完成的批次在中断后保留。
+
+```powershell
+AudioLibCli --database D:\Library\audio.db agent timbre style-status
+AudioLibCli --database D:\Library\audio.db agent timbre style-build
+AudioLibCli --database D:\Library\audio.db agent timbre search --refs $assetRef --style --map --limit 50
+AudioLibCli --database D:\Library\audio.db agent timbre search --paths D:\Ref\voice.wav --style --explore --limit 10
+AudioLibCli --database D:\Library\audio.db agent timbre search --refs $assetRef --map
+```
+
+- `style-status` 返回 `model`、`indexed`、`leased` 和 `total`。后三项以代表片段计。`style-build` 返回 `coverage`、`processed`、`skipped`、`backend` 及 `spectrum_bytes`。最后一项是本次处理的 Base64 频谱字节总数，本地模式下也会统计。
+- `--style` 只使用 Style 128 相似度。支持音频、帧范围、引用、分组及探索。不要同时传 DSP 专用的模式、权重、偏好、严格筛选、变调或 DTW。
+- `--map` 在任一通道增加 `data.map.nodes`，顺序与 `data.results` 相同。每个节点带三个浮点数 `xyz` 和近邻行号 `neighbors`（从 0 开始）。没有匹配时数组为空。省略这两个参数保留原 DSP 返回格式。
+
 ## Agent DSP
 
-DSP 目录第 2 版仍使用 Agent API v1。`agent dsp list` 返回 `catalog_revision`、`tool_count`、`clap_count` 以及每项的 `role/action/insertable/writes_files`。用 `describe` 的 `data.call.stdin` 构造带动作的完整 JSON，替换媒体和输出后交给 `agent dsp --input -`。仅拼接效果时使用 `data.effect`。按需用 `options.band` 和 `options.sample_rate` 限制参数清单并查询 Nyquist 上界。旧版没有这些字段。详见[调用步骤](dsp/README.md#让-agent-生成可执行请求)。
+支持 `synth` 的 CLI 可以在无音库、无宿主时直接合成。使用 `agent dsp describe --tool synth` 获取可执行模板。普通请求可在 `input`、`synth`、`project` 之间选一个。Take 可选 `input` 或 `synth`。合成结果可通过 `data.search.stdin` 交给 `agent audio_find_similar --input -` 进行独立的只读查询。读取参考录音沿用素材引用和源帧验证。详见[离线合成](../.agents/skills/audiolib-explorer/references/dsp.md#离线合成)。
+
+合成精度由 `synth.quality` 选择，默认 `ultra`。可用 `synth.oversampling` 指定内部倍率。外层 `quality.oversampling` 控制后续 DSP 效果。普通渲染的 `data.synthesis[]` 返回精度、实际倍率及 `working_rate`，重合成另报 `root_hz` 和 `sinc_taps`。
+
+DSP 目录第 3 版仍使用 Agent API v1。`agent dsp list` 返回 `catalog_revision`、`tool_count`、`clap_count` 以及每项的 `role/action/insertable/writes_files`。用 `describe` 的 `data.call.stdin` 构造带动作的完整 JSON，替换媒体和输出后交给 `agent dsp --input -`。仅拼接效果时使用 `data.effect`。按需用 `options.band` 和 `options.sample_rate` 限制参数清单并查询 Nyquist 上界。旧版没有这些字段。详见[调用步骤](dsp/README.md#让-agent-生成可执行请求)。
 
 先用 `agent dsp list` 检查当前版本的工具清单、调用文档及 Skill 位置。参数和预设用 `agent dsp describe --tool <id>` 获取。支持 `analyze`、`align`、`validate`、`render` 和 `export-rpp`，以及无需媒体的 [envelope 与 waveshaper](../.agents/skills/audiolib-explorer/references/envelopes.md)。输入可为显式 WAV/BWF 路径或同一库的 `asset_ref`。工程可使用相对媒体路径，渲染只创建新文件。单输入可用 `output.tail_ms` 延长末端。多段瞬态与色散使用 `multiband_transient_shaper` 和 `bass_drop_shaper`。参见 [Bass Drop 制作指南](dsp/Bass_Drop.md)。详细参数、限制、REAPER 维护方式及验证范围见 [DSP 调用 README](dsp/README.md) 与 [Skill 参考](../.agents/skills/audiolib-explorer/references/dsp.md)。
 

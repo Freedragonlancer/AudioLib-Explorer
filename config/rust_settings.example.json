@@ -15,6 +15,7 @@
   "search_scope": "all",
   "audio_table": {
     "waveform_seek_enabled": true,
+    "tint_played_waveforms": true,
     "name_width": 360.0,
     "duration_width": 80.0,
     "format_width": 100.0,
@@ -26,6 +27,7 @@
     "page_size": 200
   },
   "window_layout": {
+    "folder_auto_expand": true,
     "sidebar_visible": true
   },
   "playback": {

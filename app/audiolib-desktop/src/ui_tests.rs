@@ -779,6 +779,29 @@ fn list_options_control_selection_and_both_audition_modes() {
             choose_list_option(&ui, if chinese { "全选" } else { "Select all" });
             assert!(selected.get());
             ui.set_sort_index(2);
+            assert!(ui.get_tint_played_waveforms());
+            choose_list_option(
+                &ui,
+                if chinese {
+                    "已听波形变色"
+                } else {
+                    "Tint played waveforms"
+                },
+            );
+            assert!(!ui.get_tint_played_waveforms());
+            let reset = Rc::new(std::cell::Cell::new(false));
+            let observed = reset.clone();
+            ui.on_clear_session_plays(move || observed.set(true));
+            ui.set_has_session_plays(true);
+            choose_list_option(
+                &ui,
+                if chinese {
+                    "重置当前库的已听状态"
+                } else {
+                    "Reset played colors for this library"
+                },
+            );
+            assert!(reset.get());
             for (descending, label) in [
                 (
                     true,
@@ -859,6 +882,658 @@ pub(crate) fn choose_list_option(ui: &AppWindow, label: &str) {
         ui,
         slint::LogicalPosition::new(x + pos.x + size.width / 2.0, y + pos.y + size.height / 2.0),
     );
+}
+
+#[test]
+fn timbre_sidebar_context_actions_preserve_navigation_and_scope_guards() {
+    crate::ui_scale_tests::init_software_backend();
+    for theme in ["default", "studio"] {
+        let ui = AppWindow::new().unwrap();
+        crate::theme::apply_theme(&ui, theme);
+        ui.set_chinese(false);
+        ui.window().set_size(slint::LogicalSize::new(1280., 900.));
+        ui.set_folders(ModelRc::new(VecModel::from(vec![
+            FolderRow {
+                id: "21".into(),
+                name: "Unselected".into(),
+                path: "/Unselected".into(),
+                count: "321".into(),
+                ..Default::default()
+            },
+            FolderRow {
+                id: "22".into(),
+                name: "1_Boom".into(),
+                path: "/1_Boom".into(),
+                count: "80562".into(),
+                has_children: true,
+                expanded: true,
+                ..Default::default()
+            },
+            FolderRow {
+                id: "23".into(),
+                name: "Alien Life".into(),
+                path: "/1_Boom/Alien Life".into(),
+                count: "761".into(),
+                depth: 1,
+                ..Default::default()
+            },
+        ])));
+        ui.set_albums(ModelRc::new(VecModel::from(vec![
+            crate::AlbumRow {
+                id: "22".into(),
+                name: "Rain".into(),
+                count: "77".into(),
+                ..Default::default()
+            },
+            crate::AlbumRow {
+                id: "24".into(),
+                name: "Wind".into(),
+                count: "129".into(),
+                ..Default::default()
+            },
+        ])));
+        ui.set_sidebar_index_ready(true);
+        ui.on_sidebar_index_state(|album, id, _, _| match (album, id.as_str()) {
+            (false, "22") | (true, "24") => 1,
+            (false, "23") => 2,
+            _ => 0,
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        ui.on_sidebar_index_request(move |album, id, identity| {
+            observed
+                .borrow_mut()
+                .push((album, id.to_string(), identity.to_string()))
+        });
+        let navigation = Rc::new(RefCell::new(Vec::new()));
+        let folders = navigation.clone();
+        ui.on_folder_clicked(move |index| folders.borrow_mut().push(format!("folder {index}")));
+        let albums = navigation.clone();
+        ui.on_album_selected(move |id| albums.borrow_mut().push(format!("album {id}")));
+        ui.show().unwrap();
+        let paint = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(30));
+            ui.window().take_snapshot().unwrap();
+        };
+        let hover_mark = |count: &str| {
+            paint();
+            let number = ElementHandle::find_by_accessible_label(&ui, count)
+                .next()
+                .unwrap();
+            let at = number.absolute_position();
+            let position = slint::LogicalPosition::new(at.x + 5., at.y + number.size().height / 2.);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1000));
+            paint();
+            crate::ui_scale_tests::save_snapshot(&ui, &format!("index-hover-{theme}-{count}.png"));
+        };
+        let choose = |count: &str, title: &str| {
+            paint();
+            let number = ElementHandle::find_by_accessible_label(&ui, count)
+                .next()
+                .expect("visible count");
+            let origin = number.absolute_position();
+            let size = number.size();
+            let position = slint::LogicalPosition::new(
+                origin.x + size.width / 2.,
+                origin.y + size.height / 2.,
+            );
+            let button = slint::platform::PointerEventButton::Right;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            let item = ElementHandle::find_by_accessible_label(&ui, title)
+                .next()
+                .unwrap_or_else(|| panic!("Missing {title} for {count}"));
+            if ui.get_sidebar_index_enabled() && !ui.get_remote_mode() {
+                crate::ui_scale_tests::save_snapshot(
+                    &ui,
+                    &format!("index-menu-{theme}-{count}.png"),
+                );
+            }
+            let offset = item.absolute_position();
+            let size = item.size();
+            click_at(
+                &ui,
+                slint::LogicalPosition::new(
+                    position.x + offset.x + size.width / 2.,
+                    position.y + offset.y + size.height / 2.,
+                ),
+            );
+            if ElementHandle::find_by_element_type_name(&ui, "MenuFrame")
+                .next()
+                .is_some()
+            {
+                send_keys(&ui, &[slint::platform::Key::Escape.into()]);
+            }
+        };
+        choose("80562", "Timbre indexing (off in Settings)");
+        assert!(events.borrow().is_empty());
+        ui.set_sidebar_index_enabled(true);
+        ui.set_chinese(true);
+        ui.set_selected_folder(1);
+        paint();
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("index-folders-{theme}.png"));
+        hover_mark("80562");
+        hover_mark("761");
+        choose("761", "音色特征索引（继承上级目录）");
+        assert!(events.borrow().is_empty());
+        choose("80562", "音色特征索引");
+        assert!(navigation.borrow().is_empty());
+        click_label(&ui, "80562");
+        ui.set_library_sidebar_page(2);
+        ui.set_album_filter_id("24".into());
+        paint();
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("index-albums-{theme}.png"));
+        hover_mark("129");
+        choose("77", "音色特征索引");
+        click_label(&ui, "77");
+        assert_eq!(&*navigation.borrow(), &["folder 1", "album 22"]);
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                (false, "22".into(), "/1_Boom".into()),
+                (true, "22".into(), "Rain".into())
+            ]
+        );
+        ui.set_remote_mode(true);
+        ui.set_server_can_manage(false);
+        ui.set_chinese(false);
+        ui.set_album_large_cover(true);
+        paint();
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("index-covers-{theme}.png"));
+        choose("129", "Timbre indexing");
+        assert_eq!(events.borrow().len(), 2);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
+    crate::ui_scale_tests::init_software_backend();
+    for (theme, chinese, width, height) in [
+        ("default", true, 1500., 960.),
+        ("studio", false, 1280., 850.),
+        ("default", false, 1080., 700.),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        crate::theme::apply_theme(&ui, theme);
+        ui.set_chinese(chinese);
+        ui.window().set_size(slint::LogicalSize::new(width, height));
+        ui.set_query("original text".into());
+        ui.set_search_tasks(ModelRc::new(VecModel::from(vec![crate::SearchTaskRow {
+            id: "one".into(),
+            name: "Dogs".into(),
+            active: true,
+            ..Default::default()
+        }])));
+        ui.set_timbre_total(4);
+        ui.set_timbre_overview(crate::TimbreOverview {
+            state: 1,
+            folders: "1".into(),
+            albums: "124".into(),
+            files: "80559".into(),
+        });
+        ui.set_sidebar_index_ready(true);
+        ui.set_sidebar_index_enabled(true);
+        ui.set_timbre_scopes(ModelRc::new(VecModel::from(vec![crate::TimbreScope {
+            folder: true,
+            scope_id: "1".into(),
+            identity: "/Library/1_Boom".into(),
+            inherited: false,
+        }])));
+        ui.set_timbre_folders(ModelRc::new(VecModel::from(vec![
+            FolderRow {
+                id: "1".into(),
+                name: "1_Boom".into(),
+                count: "4".into(),
+                has_children: true,
+                expanded: true,
+                ..Default::default()
+            },
+            FolderRow {
+                id: "2".into(),
+                name: "Dogs".into(),
+                count: "3".into(),
+                depth: 1,
+                ..Default::default()
+            },
+            FolderRow {
+                id: "3".into(),
+                name: "Animals".into(),
+                count: "1".into(),
+                depth: 1,
+                ..Default::default()
+            },
+        ])));
+        let inputs = Rc::new(VecModel::from(
+            (0..16)
+                .map(|i| crate::TimbreReference {
+                    name: match i {
+                        0 => "Border Collie (Cameron) Bark 1.wav".into(),
+                        1 => "Growl.wav [0.400–1.450s]".into(),
+                        2 => "Dog running.wav".into(),
+                        15 => "REAPER · #1".into(),
+                        _ => format!("Bark {}.wav", i + 1).into(),
+                    },
+                    kind: match i {
+                        1 => 1,
+                        2 => 2,
+                        15 => 3,
+                        _ => 0,
+                    },
+                })
+                .collect::<Vec<_>>(),
+        ));
+        ui.set_timbre_references(ModelRc::from(inputs.clone()));
+        let audition = Rc::new(std::cell::Cell::new(-1));
+        let called = audition.clone();
+        ui.set_timbre_rows(ModelRc::new(VecModel::from(
+            ["Bark.wav", "Growl.wav", "Spaniel.wav", "Wolf.wav"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| crate::TimbreRow {
+                    id: (700 + i).to_string().into(),
+                    name: name.into(),
+                    score: format!("#{}", i + 1).into(),
+                    favorite: i == 1,
+                    format: "2.01 s  ·  96 kHz  ·  2 ch".into(),
+                    ordinal: "#1".into(),
+                    detail: "0.210 – 1.320 s   ·   DSP #1   ·   910 Hz".into(),
+                })
+                .collect::<Vec<_>>(),
+        )));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let capture = opened.clone();
+        ui.on_theme_load(move |id| capture.borrow_mut().push(id.to_string()));
+        let weak = ui.as_weak();
+        ui.on_timbre_action(move |action, row| {
+            let w = weak.unwrap();
+            match action {
+                0 => {
+                    w.set_timbre_tab_open(true);
+                    w.set_timbre_visible(true);
+                }
+                1 => {
+                    w.set_timbre_visible(false);
+                    w.set_timbre_tab_open(false);
+                }
+                39 => w.set_timbre_visible(false),
+                41 => called.set(row),
+                42 => {
+                    inputs.remove(row as usize);
+                }
+                20 => {
+                    let matched = w.get_timbre_rows().row_data(row as usize).unwrap();
+                    w.set_timbre_selected(row);
+                    w.set_selected_name(matched.name);
+                    w.set_selected_id(matched.id);
+                    w.set_selected_format(matched.format);
+                    w.set_has_selection(true);
+                }
+                _ => {}
+            }
+        });
+        ui.show().unwrap();
+        let paint = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(40));
+            ui.window().take_snapshot().unwrap();
+        };
+        paint();
+        click_label(
+            &ui,
+            if chinese {
+                "找近似声音"
+            } else {
+                "Find similar sounds"
+            },
+        );
+        paint();
+        assert!(ui.get_timbre_visible() && !ui.get_background_blocked());
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("sound-tab-{theme}-{width}.png"));
+        let action = |name: &str| {
+            ElementHandle::find_by_accessible_label(&ui, name)
+                .next()
+                .unwrap_or_else(|| panic!("Missing {name}"))
+                .invoke_accessible_default_action()
+        };
+        if chinese {
+            let style = ElementHandle::find_by_accessible_label(&ui, "AI 音色 · Style 128")
+                .next()
+                .unwrap();
+            let origin = style.absolute_position();
+            let position = slint::LogicalPosition::new(origin.x + 12., origin.y + 10.);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1100));
+            paint();
+            crate::ui_scale_tests::save_snapshot(&ui, "style-help.png");
+        }
+        let name = if chinese {
+            "管理参考音"
+        } else {
+            "Manage references"
+        };
+        let anchor = ElementHandle::find_by_accessible_label(&ui, name)
+            .next()
+            .unwrap();
+        let origin = anchor.absolute_position();
+        let position = slint::LogicalPosition::new(origin.x + 8., origin.y + 10.);
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        paint();
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("refs-hover-{theme}-{width}.png"));
+        click_label(
+            &ui,
+            if chinese {
+                "试听参考音 · Border Collie (Cameron) Bark 1.wav"
+            } else {
+                "Preview reference · Border Collie (Cameron) Bark 1.wav"
+            },
+        );
+        assert_eq!(audition.get(), 0);
+        // The play button follows the name and may sit at the center of the row.
+        // Open the menu through the dedicated disclosure at the trailing edge.
+        click_at(
+            &ui,
+            slint::LogicalPosition::new(
+                origin.x + anchor.size().width - 11.,
+                origin.y + anchor.size().height / 2.,
+            ),
+        );
+        paint();
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("refs-open-{theme}-{width}.png"));
+        action(if chinese {
+            "试听参考音 2"
+        } else {
+            "Preview reference 2"
+        });
+        assert_eq!(audition.get(), 1);
+        action(if chinese {
+            "移除参考音 3"
+        } else {
+            "Remove reference 3"
+        });
+        assert_eq!(ui.get_timbre_references().row_count(), 15);
+        action(if chinese {
+            "收起参考音"
+        } else {
+            "Close references"
+        });
+        paint();
+        click_label(
+            &ui,
+            if chinese {
+                "收藏标签：Bark.wav"
+            } else {
+                "Favorite label: Bark.wav"
+            },
+        );
+        assert_eq!(ui.get_theme_stage(), 1);
+        assert_eq!(&*opened.borrow(), &["700"]);
+        assert_eq!(ui.get_timbre_selected(), -1);
+        ui.set_theme_stage(0);
+        paint();
+        if chinese {
+            let matched = ElementHandle::find_by_accessible_label(&ui, "Growl.wav")
+                .next()
+                .unwrap();
+            let origin = matched.absolute_position();
+            let position = slint::LogicalPosition::new(
+                origin.x + matched.size().width / 3.,
+                origin.y + matched.size().height / 2.,
+            );
+            let button = slint::platform::PointerEventButton::Right;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            let item = ElementHandle::find_by_accessible_label(&ui, "加入收藏标签…")
+                .next()
+                .unwrap();
+            let offset = item.absolute_position();
+            click_at(
+                &ui,
+                slint::LogicalPosition::new(
+                    position.x + offset.x + item.size().width / 2.,
+                    position.y + offset.y + item.size().height / 2.,
+                ),
+            );
+            assert_eq!(&*opened.borrow(), &["700", "701"]);
+            assert_eq!(ui.get_timbre_selected(), -1);
+            ui.set_theme_stage(0);
+            paint();
+        }
+        click_label(&ui, "Bark.wav");
+        assert_eq!(ui.get_timbre_selected(), 0);
+        assert!(ui.get_inspector_visible() && !ui.get_filters_visible());
+        paint();
+        crate::ui_scale_tests::save_snapshot(
+            &ui,
+            &format!("sound-tab-{theme}-{width}-selected.png"),
+        );
+        for drawer in if chinese {
+            ["匹配设置", "管理索引"]
+        } else {
+            ["Options", "Manage index"]
+        } {
+            click_label(&ui, drawer);
+            paint();
+            crate::ui_scale_tests::save_snapshot(
+                &ui,
+                &format!("sound-tab-{theme}-{width}-{drawer}.png"),
+            );
+        }
+        if chinese {
+            click_label(&ui, "索引设置");
+            assert!(ui.get_settings_visible());
+            assert_eq!(ui.get_settings_page(), 2);
+            ui.set_settings_visible(false);
+            paint();
+        }
+        click_label(
+            &ui,
+            if chinese {
+                "搜索任务：Dogs"
+            } else {
+                "Search task: Dogs"
+            },
+        );
+        assert!(ui.get_timbre_tab_open() && !ui.get_timbre_visible());
+        assert_eq!(ui.get_query(), "original text");
+        paint();
+        click_label(
+            &ui,
+            if chinese {
+                "以声搜声"
+            } else {
+                "Similar sounds"
+            },
+        );
+        paint();
+        assert_eq!(ui.get_timbre_rows().row_count(), 4);
+        click_label(
+            &ui,
+            if chinese {
+                "关闭以声搜声"
+            } else {
+                "Close similar sounds"
+            },
+        );
+        assert!(!ui.get_timbre_tab_open());
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn folder_locator_and_played_preview_repaint_only_their_own_views() {
+    crate::ui_scale_tests::init_software_backend();
+    let peaks = (0..128)
+        .flat_map(|i| {
+            let envelope = (-(i % 43) as f32 / 17.0).exp();
+            let amplitude = 1500 + (envelope * (6800 + (i * 7193 % 21800)) as f32) as i16;
+            [-amplitude, amplitude]
+        })
+        .collect();
+    let waveform = audiolib_core::ListWaveform::new(512, peaks).unwrap();
+    let wave = slint::Image::from_rgba8(
+        crate::list_waveforms::render_list_waveform(&waveform, 1.0).unwrap(),
+    );
+    for (theme, chinese, cell_id) in [
+        ("default", true, "AppWindow::table-wave-cell"),
+        ("studio", false, "AppWindow::studio-table-wave-cell"),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        crate::theme::apply_theme(&ui, theme);
+        ui.set_chinese(chinese);
+        ui.window().set_size(slint::LogicalSize::new(1440.0, 860.0));
+        ui.set_sidebar_preferred_width(170.0);
+        ui.set_rows(crate::ui_scale_tests::synthetic_rows());
+        for (index, mut row) in ui.get_rows().iter().enumerate() {
+            row.wave = wave.clone();
+            row.wave_state = if index == 3 { 4 } else { 1 };
+            row.played = matches!(index, 1..=3);
+            ui.get_rows().set_row_data(index, row);
+        }
+        ui.set_selected_row(2);
+        let folders = (0..100)
+            .map(|i| FolderRow {
+                id: i.to_string().into(),
+                name: format!("Ambience {i}").into(),
+                count: "12".into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        ui.set_folders(ModelRc::new(VecModel::from(vec![folders[0].clone()])));
+        ui.set_selected_folder(-1);
+        ui.set_selected_folder_id("80".into());
+        ui.set_selected_folder_path("Ambience 80".into());
+        ui.set_folder_locatable(true);
+        let weak = ui.as_weak();
+        let expanded = ModelRc::new(VecModel::from(folders));
+        ui.on_locate_folder_requested(move || {
+            let ui = weak.unwrap();
+            if ui.get_selected_folder() < 0 {
+                // The controller publishes the new rows and scrolls in the same turn.
+                ui.set_selected_folder(80);
+                ui.set_folders(expanded.clone());
+            }
+            ui.invoke_reveal_current_folder();
+        });
+        ui.show().unwrap();
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+            ui.window().take_snapshot().unwrap();
+        }
+        let locate = if chinese {
+            "定位当前目录"
+        } else {
+            "Locate current folder"
+        };
+        assert!(ui.get_can_locate_folder());
+        click_label(&ui, locate);
+        ui.window().take_snapshot().unwrap();
+        let y = ui.get_task_folder_scroll_y();
+        assert!(y < 0.0);
+        let visible = if chinese {
+            "文件夹：Ambience 80"
+        } else {
+            "Folder: Ambience 80"
+        };
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, visible)
+                .next()
+                .is_some()
+        );
+        click_label(&ui, locate);
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        assert_eq!(ui.get_task_result_scroll_y(), 0.0);
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("audition-{theme}.png"));
+        let preview = |index| {
+            let cell = ElementHandle::find_by_element_id(&ui, cell_id)
+                .nth(index)
+                .unwrap();
+            let origin = cell.absolute_position();
+            let size = cell.size();
+            let snap = ui.window().take_snapshot().unwrap();
+            let stride = snap.width() as usize;
+            let left = origin.x.ceil() as usize;
+            let right = (origin.x + size.width).floor() as usize;
+            (origin.y.ceil() as usize..(origin.y + size.height).floor() as usize)
+                .flat_map(|row| &snap.as_slice()[row * stride + left..row * stride + right])
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        let tinted = [0, 1, 2, 3].map(preview);
+        // The tab keeps the sidebars and player interactive, without moving the underlying list.
+        let window = ui.as_weak();
+        ui.on_timbre_action(move |action, _| match action {
+            0 => window.unwrap().set_timbre_visible(true),
+            1 => window.unwrap().set_timbre_visible(false),
+            _ => {}
+        });
+        click_label(
+            &ui,
+            if chinese {
+                "找近似声音"
+            } else {
+                "Find similar sounds"
+            },
+        );
+        ui.window().take_snapshot().unwrap();
+        assert!(ui.get_timbre_visible() && !ui.get_background_blocked());
+        assert!(!ui.get_can_locate_folder());
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        ui.invoke_timbre_action(1, 0);
+        ui.window().take_snapshot().unwrap();
+        assert!(ui.get_can_locate_folder());
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        assert_eq!(ui.get_selected_row(), 2);
+        assert_eq!(tinted[1], preview(1));
+        click_label(&ui, locate);
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        ui.set_tint_played_waveforms(false);
+        let original = [0, 1, 2, 3].map(preview);
+        for i in 0..4 {
+            assert_eq!(tinted[i] != original[i], i == 1, "preview {i} in {theme}");
+        }
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        click_label(
+            &ui,
+            if chinese {
+                "目录树选项"
+            } else {
+                "Folder tree options"
+            },
+        );
+        let toggle = ElementHandle::find_by_accessible_label(
+            &ui,
+            if chinese {
+                "单击目录时自动展开"
+            } else {
+                "Expand folders on click"
+            },
+        )
+        .next()
+        .unwrap();
+        assert!(ui.get_folder_auto_expand());
+        let captured = Rc::new(std::cell::Cell::new(None));
+        let observed = captured.clone();
+        let window = ui.as_weak();
+        ui.on_pane_layout_changed(move || {
+            observed.set(Some(window.unwrap().get_folder_auto_expand()));
+        });
+        toggle.invoke_accessible_default_action();
+        assert!(!ui.get_folder_auto_expand());
+        assert_eq!(captured.get(), Some(false));
+        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("folder-options-{theme}.png"));
+        ui.hide().unwrap();
+    }
 }
 
 #[test]
@@ -1982,6 +2657,82 @@ fn folder_menu_modal_focus_keeps_path_input_and_tabs_out_of_background_metadata(
         assert_eq!(*edits.borrow(), 1);
         ui.hide().unwrap();
     }
+}
+
+#[test]
+fn server_release_requires_confirmation_and_new_consent_after_back() {
+    i_slint_backend_testing::init_no_event_loop();
+    for chinese in [false, true] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+        ui.set_chinese(chinese);
+        ui.set_remote_mode(true);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let observed = calls.clone();
+        ui.on_server_release_action(move |action| observed.borrow_mut().push(action));
+        ui.show().unwrap();
+        let label = |cn, en| if chinese { cn } else { en };
+        click_menu_item(
+            &ui,
+            label("音效库", "Library"),
+            label("更新服务器…", "Update server…"),
+        );
+        assert_eq!(&*calls.borrow(), &[0]);
+        ui.set_server_release_visible(true);
+        ui.set_server_release_offered(true);
+        ui.set_server_release_development(true);
+        let deploy = label("部署并重启…", "Deploy and restart…");
+        let confirm = label("确认更新并迁移", "Confirm and migrate");
+        click_label(&ui, deploy);
+        assert!(ui.get_server_release_confirm());
+        click_label(&ui, confirm);
+        assert_eq!(&*calls.borrow(), &[0]);
+        ui.set_server_release_ack(true);
+        click_label(&ui, label("返回", "Back"));
+        assert!(!ui.get_server_release_ack());
+        click_label(&ui, deploy);
+        ui.set_server_release_ack(true);
+        click_label(&ui, confirm);
+        assert_eq!(&*calls.borrow(), &[0, 2]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn server_release_does_not_treat_double_click_as_consent_and_escape_stays_in_modal() {
+    crate::ui_scale_tests::init_software_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1200.0, 800.0));
+    ui.set_chinese(true);
+    ui.set_remote_mode(true);
+    ui.set_server_release_host("https://audio.example.test".into());
+    ui.set_server_release_version("Beta  ·  1.6.1-beta.1   →   v1.6.1".into());
+    ui.set_server_release_message("更新前请让其他用户保存修改并结束建库任务。".into());
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let observed = calls.clone();
+    ui.on_server_release_action(move |action| observed.borrow_mut().push(action));
+    ui.show().unwrap();
+    ui.set_server_release_visible(true);
+    ui.set_server_release_offered(true);
+    crate::ui_scale_tests::save_snapshot(&ui, "server-release.png");
+    let button = ElementHandle::find_by_accessible_label(&ui, "部署并重启…")
+        .next()
+        .unwrap();
+    let point = button.absolute_position();
+    let size = button.size();
+    let position =
+        slint::LogicalPosition::new(point.x + size.width / 2., point.y + size.height / 2.);
+    click_at(&ui, position);
+    assert!(ui.get_server_release_confirm());
+    crate::ui_scale_tests::save_snapshot(&ui, "server-confirm.png");
+    click_at(&ui, position);
+    assert!(calls.borrow().is_empty());
+    send_keys(&ui, &[slint::platform::Key::Escape.into()]);
+    assert!(!ui.get_server_release_confirm());
+    assert!(calls.borrow().is_empty());
+    send_keys(&ui, &[slint::platform::Key::Escape.into()]);
+    assert_eq!(&*calls.borrow(), &[3]);
+    ui.hide().unwrap();
 }
 
 #[test]

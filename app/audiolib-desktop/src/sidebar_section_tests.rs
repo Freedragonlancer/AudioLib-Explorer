@@ -327,7 +327,7 @@ fn selected_folder_row_stays_clear_of_the_hovered_scrollbar() {
                     .collect::<Vec<_>>(),
             )));
             let weak = ui.as_weak();
-            ui.on_folder_requested(move |index| weak.unwrap().set_selected_folder(index));
+            ui.on_folder_clicked(move |index| weak.unwrap().set_selected_folder(index));
             // The Studio layout restores its scroll position across two timer turns.
             for _ in 0..3 {
                 i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));

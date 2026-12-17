@@ -2,7 +2,7 @@
 //! Blocking HTTP client for the AudioLib server API (`<server_url>/api/v1`).
 use crate::abort::Timeouts;
 use crate::error::{RemoteError, Result};
-use audiolib_core::AudioFile;
+use audiolib_core::{AudioFile, style as style_api};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -531,6 +531,336 @@ impl RemoteClient {
         source
     }
 
+    /// Read aggregate DSP coverage from the bound audio host, never from the local snapshot.
+    pub fn timbre_coverage(&self) -> Result<audiolib_core::timbre::IndexCoverage> {
+        self.style_library_id()?;
+        let value: audiolib_core::timbre::IndexCoverage =
+            self.json_on(&self.library, "/timbre/coverage", true)?;
+        if value.root_folders > value.files || value.albums > value.files {
+            return Err(RemoteError::Validation("Invalid timbre coverage".into()));
+        }
+        Ok(value)
+    }
+
+    /// Read index status or submit an identity-bound managed job on the audio host.
+    pub fn timbre_control(
+        &self,
+        action: audiolib_core::timbre::Action,
+    ) -> Result<audiolib_core::timbre::Progress> {
+        if self.expected_library_id.is_none() {
+            return Err(RemoteError::Validation(
+                "Bind audio search to a snapshot".into(),
+            ));
+        }
+        if action == audiolib_core::timbre::Action::Status {
+            self.json("/timbre/status", true)
+        } else {
+            self.write(
+                "POST",
+                "/timbre/jobs",
+                Some(&serde_json::json!({"action":action})),
+            )
+        }
+    }
+    /// Scope an explicit DSP build to a library folder, never a client-supplied path.
+    pub fn timbre_build(&self, folder: Option<i64>) -> Result<audiolib_core::timbre::Progress> {
+        self.timbre_build_selected(
+            audiolib_core::similarity::Scope {
+                folder_id: folder,
+                album_id: None,
+            },
+            None,
+        )
+    }
+    /// A scan ID selects only the completed scan's directory. Never send a filesystem path.
+    pub fn timbre_build_selected(
+        &self,
+        scope: audiolib_core::similarity::Scope,
+        session: Option<i64>,
+    ) -> Result<audiolib_core::timbre::Progress> {
+        self.style_library_id()?;
+        scope
+            .validate()
+            .map_err(|e| RemoteError::Validation(e.to_string()))?;
+        if session.is_some_and(|s| s <= 0 || scope.selected()) {
+            return Err(RemoteError::Validation("Invalid scan selection".into()));
+        }
+        let mut body = serde_json::json!({"action":"build"});
+        for (key, id) in [
+            ("folder_id", scope.folder_id),
+            ("album_id", scope.album_id),
+            ("scan_session_id", session),
+        ] {
+            if let Some(id) = id {
+                body[key] = serde_json::json!(id);
+            }
+        }
+        let p: audiolib_core::timbre::Progress = self.write("POST", "/timbre/jobs", Some(&body))?;
+        if p.album_id != scope.album_id
+            || (session.is_none() && p.folder_id != scope.folder_id)
+            || (session.is_some() && p.folder_id.is_none())
+        {
+            return Err(RemoteError::Protocol("Unexpected build scope".into()));
+        }
+        Ok(p)
+    }
+
+    /// Require bounded, source-bound ranks and intervals on every returned hit.
+    pub fn audio_assist(
+        &self,
+        q: &audiolib_core::similarity::Request,
+    ) -> Result<audiolib_core::similarity::Response> {
+        self.style_library_id()?;
+        q.validate()
+            .map_err(|e| RemoteError::Validation(e.to_string()))?;
+        let out: audiolib_core::similarity::Response = crate::style::retry_busy(|| {
+            self.write("POST", "/timbre/assist", Some(&serde_json::json!(q)))
+        })?;
+        Self::validate_hits(
+            out.results.iter().map(|r| r.hit.clone()).collect(),
+            q.query.options.limit,
+            q.query.options.transpose,
+        )?;
+        if out.results.iter().any(|r| {
+            let e = &r.evidence;
+            e.dsp_rank.is_none() && e.style_rank.is_none()
+                || [e.dsp_rank, e.style_rank]
+                    .into_iter()
+                    .flatten()
+                    .any(|i| !(1..=100).contains(&i))
+                || [
+                    e.dsp_score,
+                    e.style_score,
+                    Some(e.rank_score),
+                    Some(e.keyword_fraction),
+                    Some(e.positive),
+                    Some(e.negative),
+                    e.summary.tonal,
+                    e.summary.noise,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|n| !(0.0..=1.0).contains(&n))
+                || (q.hints.scope.selected() && !q.hints.prefer && !e.in_scope)
+                || q.query
+                    .refs
+                    .iter()
+                    .chain(&q.hints.negative)
+                    .any(|x| x.id == r.hit.id)
+        }) {
+            return Err(RemoteError::Protocol("Invalid similarity evidence".into()));
+        }
+        Ok(out)
+    }
+    /// Only accept the exact requested IDs, versions and bounded original frame ranges.
+    pub fn audio_clips(
+        &self,
+        q: &audiolib_core::similarity::Clips,
+    ) -> Result<Vec<audiolib_core::similarity::Clip>> {
+        self.style_library_id()?;
+        q.validate()
+            .map_err(|e| RemoteError::Validation(e.to_string()))?;
+        let out: Vec<audiolib_core::similarity::Clip> = crate::style::retry_busy(|| {
+            self.write("POST", "/timbre/clips", Some(&serde_json::json!(q)))
+        })?;
+        if out.len() != q.refs.len()
+            || out.iter().zip(&q.refs).any(|(clip, r)| {
+                let a = &clip.reference;
+                let rate = clip.sample_rate;
+                a.id != r.id
+                    || a.stamp != r.stamp
+                    || !(1000..=768000).contains(&rate)
+                    || a.range.start < r.range.start
+                    || a.range.end <= a.range.start
+                    || (r.range.end > 0 && a.range.end > r.range.end)
+                    || match (q.preview_ms, &clip.wav_base64) {
+                        (Some(ms), Some(wav)) => {
+                            clip.summary.is_some()
+                                || a.range.start != r.range.start
+                                || a.range.end - a.range.start > rate as u64 * ms as u64 / 1000
+                                || audiolib_audio::timbre::preview::validate(wav, ms).is_err()
+                        }
+                        (None, None) => clip.summary.is_none(),
+                        _ => true,
+                    }
+            })
+        {
+            return Err(RemoteError::Protocol("Invalid audio preview".into()));
+        }
+        Ok(out)
+    }
+    /// Send only bounded acoustic features or server-side references. No paths or PCM.
+    pub fn timbre_search(
+        &self,
+        query: &audiolib_core::timbre::Query,
+    ) -> Result<Vec<audiolib_core::timbre::Hit>> {
+        if self.expected_library_id.is_none() {
+            return Err(RemoteError::Validation(
+                "Bind audio search to a snapshot".into(),
+            ));
+        }
+        query
+            .validate()
+            .map_err(|e| RemoteError::Validation(e.to_string()))?;
+        let hits: Vec<audiolib_core::timbre::Hit> = crate::style::retry_busy(|| {
+            self.write("POST", "/timbre/search", Some(&serde_json::json!(query)))
+        })?;
+        Self::validate_hits(hits, query.options.limit, query.options.transpose)
+    }
+    fn validate_hits(
+        hits: Vec<audiolib_core::timbre::Hit>,
+        limit: usize,
+        transpose: bool,
+    ) -> Result<Vec<audiolib_core::timbre::Hit>> {
+        if hits.len() > limit
+            || hits.iter().any(|h| {
+                h.rate == 0
+                    || h.stamp.len() != 64
+                    || h.matches.is_empty()
+                    || h.matches.len() > audiolib_core::timbre::MAX_HITS
+                    || h.events > 32768
+                    || h.representatives == 0
+                    || h.representatives > h.events
+                    || h.matches.iter().any(|m| {
+                        m.range.start >= m.range.end
+                            || !(0.0..=1.0).contains(&m.score)
+                            || !audiolib_core::timbre::SHIFTS.contains(&m.semitones)
+                            || (!transpose && m.semitones != 0)
+                            || !(1..=h.events).contains(&m.ordinal)
+                            || !(1..=h.events).contains(&m.representative)
+                    })
+            })
+        {
+            return Err(RemoteError::Protocol(
+                "Invalid acoustic search results".into(),
+            ));
+        }
+        Ok(hits)
+    }
+
+    // These endpoints were introduced with mandatory server-side identity guards.
+    // Never request whole-library statistics before every eight-vector batch.
+    fn style_library_id(&self) -> Result<String> {
+        if self.library_changed.load(Ordering::Acquire) {
+            return Err(RemoteError::LibraryChanged(
+                "Refresh the audio library snapshot".into(),
+            ));
+        }
+        self.expected_library_id
+            .clone()
+            .ok_or_else(|| RemoteError::Validation("Bind audio search to a snapshot".into()))
+    }
+    /// Coverage of the authoritative Style companion. No model is required.
+    pub fn style_status(&self) -> Result<style_api::Coverage> {
+        self.style_status_in(None)
+    }
+    /// Coverage restricted to the DSP job's server-side plan.
+    pub fn style_status_in(&self, job: Option<&str>) -> Result<style_api::Coverage> {
+        self.style_library_id()?;
+        let mut url = String::from("/timbre/style/status");
+        if let Some(job) = job {
+            if job.len() != 36 || !job.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+                return Err(RemoteError::Protocol("Invalid DSP job".into()));
+            }
+            url.push_str("?job=");
+            url.push_str(job);
+        }
+        let status: style_api::Coverage = crate::style::retry_busy(|| self.json(&url, true))?;
+        if status.model != style_api::MODEL
+            || status.total.checked_add(status.quiet).is_none()
+            || status.indexed > status.total
+            || status.leased > status.total - status.indexed
+        {
+            return Err(RemoteError::Protocol("Invalid Style 128 coverage".into()));
+        }
+        Ok(status)
+    }
+    /// Lease CPU-prepared inputs for inference on this machine.
+    pub fn style_claim(&self, after: i64) -> Result<style_api::Batch> {
+        self.style_claim_in(after, None)
+    }
+    /// Claim only from the specified plan, retaining the legacy request shape for a full pass.
+    pub fn style_claim_in(&self, after: i64, job: Option<&str>) -> Result<style_api::Batch> {
+        let request = style_api::Claim {
+            model: style_api::MODEL.into(),
+            after,
+            job: job.map(str::to_owned),
+        };
+        let batch: style_api::Batch = self.write(
+            "POST",
+            "/timbre/style/claim",
+            Some(&serde_json::json!(request)),
+        )?;
+        if batch.next < after
+            || batch.token.len() != 36
+            || batch.spectra.len() > style_api::BATCH
+            || batch.spectra.iter().any(|s| s.len() > 100_000)
+            || batch.skipped > style_api::BATCH as u32
+            || batch.quiet > batch.skipped
+            || batch.skipped as usize + batch.spectra.len() > style_api::BATCH
+            || batch.done != (batch.spectra.is_empty() && batch.skipped == 0)
+            || (!batch.done && batch.spectra.is_empty() && batch.next == after)
+        {
+            return Err(RemoteError::Protocol("Invalid Style 128 batch".into()));
+        }
+        Ok(batch)
+    }
+    /// Upload only the ticket and quantized vectors. An empty upload abandons the ticket.
+    pub fn style_submit(&self, job: &style_api::Submit) -> Result<usize> {
+        let n: usize = self.write(
+            "POST",
+            "/timbre/style/submit",
+            Some(&serde_json::json!(job)),
+        )?;
+        if n != job.vectors.len() {
+            return Err(RemoteError::Protocol("Invalid Style 128 receipt".into()));
+        }
+        Ok(n)
+    }
+    /// A guarded library reference or selection, never a server pathname.
+    pub fn style_seed(&self, item: &audiolib_core::timbre::Reference) -> Result<style_api::Seed> {
+        let seed: style_api::Seed = crate::style::retry_busy(|| {
+            self.write(
+                "POST",
+                "/timbre/style/seed",
+                Some(&serde_json::json!({"model":style_api::MODEL,"reference":item})),
+            )
+        })?;
+        let ok = match &seed {
+            style_api::Seed::Indexed(v) => {
+                (1..=16).contains(&v.len()) && v.iter().all(|v| v.validate().is_ok())
+            }
+            style_api::Seed::Spectra(s) => {
+                (1..=16).contains(&s.len()) && s.iter().all(|s| s.len() <= 100_000)
+            }
+        };
+        if !ok {
+            return Err(RemoteError::Protocol("Invalid Style 128 reference".into()));
+        }
+        Ok(seed)
+    }
+    /// Search the server's Style bank without uploading PCM or downloading the bank.
+    pub fn style_search(&self, q: &style_api::Search) -> Result<Vec<audiolib_core::timbre::Hit>> {
+        q.validate()
+            .map_err(|e| RemoteError::Validation(e.to_string()))?;
+        Self::validate_hits(
+            crate::style::retry_busy(|| {
+                self.write("POST", "/timbre/style/search", Some(&serde_json::json!(q)))
+            })?,
+            q.limit,
+            false,
+        )
+    }
+    /// Fetch three coordinates and up to four nearest neighbors per displayed result.
+    pub fn timbre_map(&self, q: &style_api::MapRequest) -> Result<style_api::Map> {
+        let map: style_api::Map = crate::style::retry_busy(|| {
+            self.write("POST", "/timbre/map", Some(&serde_json::json!(q)))
+        })?;
+        map.validate(q.points.len())
+            .map_err(|e| RemoteError::Protocol(e.to_string()))?;
+        Ok(map)
+    }
+
     pub fn api_url(&self) -> &str {
         &self.api
     }
@@ -580,6 +910,7 @@ impl RemoteClient {
                 if path.starts_with("/audio/")
                     || path.starts_with("/scans/")
                     || path.starts_with("/waveforms")
+                    || path.starts_with("/timbre/")
                 {
                     request = request.header(LIBRARY_ID_HEADER, identity);
                 }
@@ -692,7 +1023,11 @@ impl RemoteClient {
             None => None,
         };
         let authorization = (!self.token.is_empty()).then(|| format!("Bearer {}", self.token));
-        let library_id = self.write_library_id()?;
+        let library_id = if path.starts_with("/timbre/style/") || path == "/timbre/map" {
+            self.style_library_id()?
+        } else {
+            self.write_library_id()?
+        };
         let compatibility = crate::compatibility::client_header()?;
         let result = match method {
             "PATCH" => {
@@ -1027,6 +1362,15 @@ impl RemoteClient {
         action: &str,
         can_manage: bool,
     ) -> Result<audiolib_core::server_upgrade::MigrationStatus> {
+        self.migration_action_if(action, can_manage, || true)
+    }
+
+    pub(crate) fn migration_action_if(
+        &self,
+        action: &str,
+        can_manage: bool,
+        active: impl FnOnce() -> bool,
+    ) -> Result<audiolib_core::server_upgrade::MigrationStatus> {
         if !audiolib_core::server_upgrade::migration_actions(can_manage).contains(&action) {
             return Err(if can_manage {
                 RemoteError::Validation(format!("unknown migration action: {action}"))
@@ -1044,13 +1388,17 @@ impl RemoteClient {
         if self.expected_library_id.is_some() {
             request = request.header(LIBRARY_ID_HEADER, self.write_library_id()?);
         }
+        // The library identity check can block across a source change.
+        if !active() {
+            return Err(RemoteError::Cancelled);
+        }
         let response = request
             .send("{}")
             .map_err(|error| RemoteError::from_transport(error, &url))?;
         self.read_admin_json(response, &format!("POST {path}"))
     }
 
-    fn read_admin_json<T: serde::de::DeserializeOwned>(
+    pub(crate) fn read_admin_json<T: serde::de::DeserializeOwned>(
         &self,
         response: ureq::http::Response<ureq::Body>,
         context: &str,

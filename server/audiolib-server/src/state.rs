@@ -919,6 +919,7 @@ impl AppState {
                 roots_db: Mutex::new(roots_db),
             }),
         };
+        // Optional analysis runs only for explicit user jobs, even on a previously indexed library.
         crate::list_waveform::spawn_workers(&state);
         Ok(state)
     }
@@ -1020,6 +1021,7 @@ impl AppState {
         self.inner.stopping.store(true, Ordering::Release);
         self.inner.snapshot_registry.close();
         self.inner.list.shutdown();
+        self.provider().stop_timbre();
         if let Some(wfdb) = self.inner.list.wfdb() {
             wfdb.close_bundles();
         }
@@ -1036,7 +1038,8 @@ impl AppState {
             .flatten()
             .filter_map(std::sync::Weak::upgrade)
             .collect();
-        while jobs.iter().any(|job| job.finished().is_none())
+        while self.provider().stop_timbre()
+            || jobs.iter().any(|job| job.finished().is_none())
             || self.inner.stats.refreshing.load(Ordering::Acquire)
         {
             if started.elapsed() >= timeout {
@@ -1811,6 +1814,14 @@ impl AppState {
         let monitor = self.root_monitor();
         (0..monitor.roots().len())
             .map(|index| self.root_response(&monitor, index, monitor.status(index)))
+            .collect()
+    }
+
+    pub(crate) fn timbre_roots(&self) -> Vec<std::path::PathBuf> {
+        self.root_monitor()
+            .roots()
+            .iter()
+            .map(|root| root.server_path.clone())
             .collect()
     }
 

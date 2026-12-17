@@ -1970,10 +1970,16 @@ impl Controller {
         };
         let (generation, request_token) = self.begin_manage_request(&ui);
         ui.set_sm_manage_error(false);
+        let analysis = ui.get_sm_scan_dsp().then_some(ui.get_sm_scan_style());
+        ui.set_sm_scan_dsp(false);
+        ui.set_sm_scan_style(false);
         ui.set_sm_manage_message(cn_or(chinese, "正在开始扫描…", "Starting the scan…").into());
         let c = self.clone();
         std::thread::spawn(move || {
             let started = client.start_scan(&request);
+            if let (Some(style), Ok(scan)) = (analysis, &started) {
+                c.watch_optional_index(client.clone(), snapshot.clone(), scan.clone(), style);
+            }
             let c2 = c.clone();
             post(c.ui.clone(), move |ui| {
                 if !c2.finish_manage_request(&ui, request_token)
@@ -2016,6 +2022,81 @@ impl Controller {
                     }
                 }
             });
+        });
+    }
+
+    // Independent of which settings tab is visible. Never adopt a job started by a different client.
+    fn watch_optional_index(
+        self: &Arc<Self>,
+        client: RemoteClient,
+        source: CacheState,
+        mut scan: ServerScan,
+        style: bool,
+    ) {
+        let id = scan.progress.session_id;
+        let c = self.clone();
+        std::thread::spawn(move || {
+            let failed = || {
+                post(c.ui.clone(), |ui| {
+                    ui.set_status(
+                        if ui.get_chinese() {
+                            "无法确认本次扫描，未开始音色建库"
+                        } else {
+                            "Could not verify scan. Audio indexing skipped."
+                        }
+                        .into(),
+                    )
+                });
+            };
+            if id <= 0 {
+                failed();
+                return;
+            }
+            while scan.active {
+                if c.shutdown.load(Ordering::Acquire)
+                    || c.closing.load(Ordering::Acquire)
+                    || !c.remote_snapshot_current(&source)
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+                match client.scan_status(id) {
+                    Ok(s) if s.progress.session_id == id => scan = s,
+                    _ => {
+                        failed();
+                        return;
+                    }
+                }
+            }
+            if scan.progress.state == ScanState::Completed && !scan.cancel_requested {
+                let c2 = c.clone();
+                post(c.ui.clone(), move |_| {
+                    c2.wait_for_scan_sync(source, id, style)
+                });
+            }
+        });
+    }
+    fn wait_for_scan_sync(self: &Arc<Self>, source: CacheState, id: i64, style: bool) {
+        let c = self.clone();
+        slint::Timer::single_shot(Duration::from_millis(1200), move || {
+            let Some(ui) = c.ui.upgrade() else { return };
+            if c.closing.load(Ordering::Acquire)
+                || c.shutdown.load(Ordering::Acquire)
+                || !c.remote_read_only()
+            {
+                return;
+            }
+            let same = c.remote.lock().unwrap().state.as_ref().is_some_and(|s| {
+                s.library_id == source.library_id && s.server_url == source.server_url
+            });
+            if !same {
+                return;
+            }
+            if ui.get_ds_syncing() || ui.get_ds_source_syncing() {
+                c.wait_for_scan_sync(source, id, style);
+            } else {
+                c.index_scanned(&ui, id, style)
+            }
         });
     }
 

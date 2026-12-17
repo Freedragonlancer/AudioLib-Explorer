@@ -282,6 +282,8 @@ pub struct AudioTablePreferences {
     pub tags_width: f32,
     /// Clicking the result Waveform auditions from the pointer's relative position.
     pub waveform_seek_enabled: bool,
+    /// Tint played previews using the filename’s played color.
+    pub tint_played_waveforms: bool,
     /// Search ordering; this includes the existing Modified ordering.
     pub order_by: SortOrder,
     /// Reverse the selected ordering when true.
@@ -304,6 +306,7 @@ impl Default for AudioTablePreferences {
             channels_width: 64.0,
             tags_width: 160.0,
             waveform_seek_enabled: true,
+            tint_played_waveforms: true,
             order_by: SortOrder::Relevance,
             descending: false,
             pagination_enabled: false,
@@ -332,6 +335,7 @@ impl AudioTablePreferences {
             ),
             tags_width: normalize_table_width(self.tags_width, 80.0, defaults.tags_width),
             waveform_seek_enabled: self.waveform_seek_enabled,
+            tint_played_waveforms: self.tint_played_waveforms,
             order_by: self.order_by,
             descending: self.descending,
             pagination_enabled: self.pagination_enabled,
@@ -410,6 +414,26 @@ fn deserialize_tags_width<'de, D: serde::Deserializer<'de>>(
     deserialize_table_width(deserializer, 80.0, 160.0)
 }
 
+/// Explicit sidebar indexing choices. A library identity separates local and server IDs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimbreSidebar {
+    /// Enables the sidebar controls without starting an indexing job.
+    pub enabled: bool,
+    /// Only user-selected scopes, never derived descendants or coverage counts.
+    pub libraries: std::collections::BTreeMap<String, TimbreSelections>,
+}
+
+/// Bind numeric identities to the path or name displayed when the user opted in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimbreSelections {
+    /// Folder IDs and full paths, including ancestors that cover their descendants.
+    pub folders: std::collections::BTreeMap<i64, String>,
+    /// Album IDs and labels in their own namespace.
+    pub albums: std::collections::BTreeMap<i64, String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppConfig {
     pub paths: AppPaths,
@@ -431,6 +455,9 @@ pub struct AppConfig {
     /// Show embedded album artwork in local and server mode. Images stay outside libraries.
     #[serde(default = "default_true")]
     pub show_album_artwork: bool,
+    /// Opt-in sidebar shortcuts for timbre indexing.
+    #[serde(default)]
+    pub timbre_sidebar: TimbreSidebar,
     /// Opt-in local cover cache warmup on launch. Existing settings stay off.
     #[serde(default)]
     pub pregenerate_album_artwork: bool,
@@ -514,6 +541,8 @@ struct SavedPreferences {
     play_history_limit: u32,
     #[serde(default = "default_true")]
     show_album_artwork: bool,
+    #[serde(default)]
+    timbre_sidebar: TimbreSidebar,
     #[serde(default)]
     pregenerate_album_artwork: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -904,6 +933,7 @@ impl AppConfig {
             stop_playback_on_focus_loss: false,
             play_history_limit: PLAY_HISTORY_LIMIT_PER_LIBRARY,
             show_album_artwork: true,
+            timbre_sidebar: Default::default(),
             pregenerate_album_artwork: false,
             slice_export_directory: None,
             pregenerate_list_waveforms: true,
@@ -967,6 +997,7 @@ impl AppConfig {
             config.stop_playback_on_focus_loss = saved.stop_playback_on_focus_loss;
             config.play_history_limit = saved.play_history_limit;
             config.show_album_artwork = saved.show_album_artwork;
+            config.timbre_sidebar = saved.timbre_sidebar;
             config.pregenerate_album_artwork = saved.pregenerate_album_artwork;
             config.slice_export_directory = saved.slice_export_directory;
             config.pregenerate_list_waveforms = saved.pregenerate_list_waveforms;
@@ -1030,6 +1061,7 @@ impl AppConfig {
             stop_playback_on_focus_loss: self.stop_playback_on_focus_loss,
             play_history_limit: self.play_history_limit,
             show_album_artwork: self.show_album_artwork,
+            timbre_sidebar: self.timbre_sidebar.clone(),
             pregenerate_album_artwork: self.pregenerate_album_artwork,
             slice_export_directory: self.slice_export_directory.clone(),
             pregenerate_list_waveforms: self.pregenerate_list_waveforms,
@@ -1657,6 +1689,7 @@ mod tests {
             channels_width: 72.0,
             tags_width: 245.0,
             waveform_seek_enabled: false,
+            tint_played_waveforms: false,
             order_by: SortOrder::Modified,
             descending: true,
             pagination_enabled: true,
@@ -1775,6 +1808,29 @@ mod tests {
     }
 
     #[test]
+    fn timbre_sidebar_is_opt_in_and_keeps_library_scopes_separate() {
+        let root = tempfile::tempdir().unwrap();
+        let load = || AppConfig::load_with_roots(root.path().to_owned(), &[]).unwrap();
+        let mut config = load();
+        assert_eq!(config.timbre_sidebar, TimbreSidebar::default());
+        config.timbre_sidebar.enabled = true;
+        let libraries = &mut config.timbre_sidebar.libraries;
+        let local = libraries.entry("local-one".into()).or_default();
+        local.folders.insert(1, "/music".into());
+        local.albums.insert(1, "Music".into());
+        libraries
+            .entry("server-two".into())
+            .or_default()
+            .folders
+            .insert(1, "/sfx".into());
+        config.save().unwrap();
+        assert_eq!(load().timbre_sidebar, config.timbre_sidebar);
+        config.timbre_sidebar.enabled = false;
+        config.save().unwrap();
+        assert_eq!(load().timbre_sidebar, config.timbre_sidebar);
+    }
+
+    #[test]
     fn window_layout_round_trips_and_bad_values_keep_other_preferences() {
         use crate::window_layout::WindowLayoutPreferences;
         let directory = tempfile::tempdir().unwrap();
@@ -1794,6 +1850,7 @@ mod tests {
             filters_visible: Some(true),
             folders_section_expanded: Some(false),
             folder_show_rating: Some(false),
+            folder_auto_expand: Some(false),
             libraries_section_expanded: Some(true),
             album_show_cover: Some(true),
             album_large_cover: Some(true),

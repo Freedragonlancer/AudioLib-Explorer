@@ -28,9 +28,13 @@ pub mod path_repair;
 pub mod profiles;
 pub mod ratings;
 pub mod search_workspace;
+pub mod server_release;
 pub mod server_upgrade;
 pub mod server_url;
+pub mod similarity;
+pub mod style;
 pub mod tag_filter;
+pub mod timbre;
 pub mod vendor_import;
 pub mod waveform_cache;
 pub mod waveform_rate;
@@ -917,6 +921,28 @@ pub trait DataProvider: Send + Sync {
         result
     }
     fn get_audio(&self, id: i64) -> Result<AudioFile>;
+
+    /// Keyset traversal for derived acoustic indexes. No text matching or annotation reads.
+    fn timbre_sources(&self, _after: Option<i64>) -> Result<Vec<timbre::Source>> {
+        Err(Error::Validation("Audio indexing unavailable".into()))
+    }
+    /// Build a stable ID plan from the intersection of authorized roots and an optional folder or album.
+    fn timbre_plan(
+        &self,
+        _roots: &[std::path::PathBuf],
+        _scope: similarity::Scope,
+        _cancel: &AtomicBool,
+    ) -> Result<Vec<i64>> {
+        Err(Error::Validation(
+            "Acoustic index planning unavailable".into(),
+        ))
+    }
+    /// Load metadata only for a bounded group of planned IDs.
+    fn timbre_page(&self, _ids: &[i64]) -> Result<Vec<timbre::Source>> {
+        Err(Error::Validation(
+            "Acoustic index paging unavailable".into(),
+        ))
+    }
     /// Search-scoped album counts; clear both album filters for cross-navigation.
     fn album_facets(&self, _request: &SearchRequest) -> Result<Vec<AlbumFacet>> {
         Err(Error::Validation(

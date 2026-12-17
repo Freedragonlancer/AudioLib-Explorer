@@ -52,9 +52,12 @@ mod snapshot_schema9;
 mod space;
 pub mod sqlite_engine;
 mod sqlite_mmap;
+mod timbre_plan;
 pub mod vendor_import;
 mod wal;
 pub use wal::CheckpointStage;
+#[cfg(feature = "scanner")]
+pub mod timbre;
 mod waveforms_db;
 
 #[cfg(feature = "scanner")]
@@ -302,6 +305,8 @@ pub struct SqliteProvider {
     derived_tags: AtomicBool,
     /// Session state of local list Waveforms (computed file versions, decode failures).
     list_waveform_memory: list_waveforms::ListWaveformMemory,
+    #[cfg(feature = "scanner")]
+    timbre_index: Mutex<Option<Arc<timbre::Index>>>,
     dir_index: dir_search::DirIndexCache,
     pending_main: Mutex<Option<scoped_search::PendingMain>>,
     scoped_folders: Mutex<Option<Arc<scoped_search::FolderIndex>>>,
@@ -760,6 +765,8 @@ impl SqliteProvider {
             read_gate: RwLock::new(()),
             derived_tags: AtomicBool::new(derived),
             list_waveform_memory: Default::default(),
+            #[cfg(feature = "scanner")]
+            timbre_index: Default::default(),
             dir_index: Default::default(),
             pending_main: Default::default(),
             scoped_folders: Default::default(),
@@ -1097,6 +1104,8 @@ impl SqliteProvider {
             read_gate: RwLock::new(()),
             derived_tags: AtomicBool::new(derived),
             list_waveform_memory: Default::default(),
+            #[cfg(feature = "scanner")]
+            timbre_index: Default::default(),
             dir_index: Default::default(),
             pending_main: Default::default(),
             scoped_folders: Default::default(),
@@ -3209,6 +3218,37 @@ impl DataProvider for SqliteProvider {
         result
     }
 
+    fn timbre_sources(&self, after: Option<i64>) -> Result<Vec<audiolib_core::timbre::Source>> {
+        let reader = self.reader()?;
+        let mut stmt=reader.prepare(
+            "SELECT id,file_path,COALESCE(file_size,0),source_mtime_ns,COALESCE(sample_rate,0),COALESCE(channels,0)
+             FROM audio_files WHERE id>?1 AND missing=0 ORDER BY id LIMIT 512"
+        ).map_err(db_error)?;
+        stmt.query_map([after.unwrap_or(i64::MIN)], |r| {
+            Ok(audiolib_core::timbre::Source {
+                id: r.get(0)?,
+                path: r.get(1)?,
+                size: r.get::<_, i64>(2)?.max(0) as u64,
+                mtime: r.get(3)?,
+                rate: r.get(4)?,
+                channels: r.get(5)?,
+            })
+        })
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_error)
+    }
+    fn timbre_plan(
+        &self,
+        roots: &[std::path::PathBuf],
+        scope: audiolib_core::similarity::Scope,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<i64>> {
+        timbre_plan::select(self, roots, scope, cancel)
+    }
+    fn timbre_page(&self, ids: &[i64]) -> Result<Vec<audiolib_core::timbre::Source>> {
+        timbre_plan::page(self, ids)
+    }
     fn get_audio(&self, id: i64) -> Result<AudioFile> {
         let reader = self.reader()?;
         let projection = audio_projection(&reader)?;

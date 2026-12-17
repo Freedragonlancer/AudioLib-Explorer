@@ -326,7 +326,7 @@ fn run() -> Result<()> {
         .map_err(anyhow::Error::msg)
         .context("Install native desktop Quit handling")?
     };
-    window_repaint::install(ui.window());
+    window_repaint::install(ui.window(), ui.as_weak());
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     ui.set_chinese(appearance::chinese(&config.language));
     ui.set_language_index(appearance::language_index(&config.language));
@@ -413,6 +413,35 @@ fn run() -> Result<()> {
             .unwrap_or_default();
         {
             match smoke_view.as_str() {
+                "timbre" | "timbre-custom" | "timbre-style" | "timbre-map" | "timbre-hybrid" => {
+                    ui.invoke_timbre_action(0, 0);
+                    if smoke_view == "timbre-hybrid" {
+                        ui.invoke_timbre_action(30, 2);
+                        if let Some(value) = arguments
+                            .windows(2)
+                            .find(|v| v[0] == "--smoke-timbre-keyword")
+                        {
+                            ui.set_timbre_keyword(value[1].clone().into());
+                        }
+                    }
+                    if smoke_view == "timbre-style" {
+                        ui.invoke_timbre_action(30, 1);
+                    }
+                    if matches!(smoke_view.as_str(), "timbre-style" | "timbre-map") {
+                        ui.invoke_timbre_action(31, 0);
+                    }
+                    if smoke_view == "timbre-custom" {
+                        ui.set_timbre_mode(5);
+                        ui.set_timbre_transpose(true);
+                    }
+                    if let Some(arg) = arguments
+                        .windows(2)
+                        .find(|p| p[0] == "--smoke-timbre-reference")
+                    {
+                        ui.invoke_timbre_drop(arg[1].clone().into());
+                        ui.invoke_timbre_action(6, 0);
+                    }
+                }
                 "library-progress" => {
                     ui.invoke_open_library(0);
                     ui.set_library_busy(true);

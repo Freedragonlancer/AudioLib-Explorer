@@ -1891,6 +1891,141 @@ fn dsp_all_catalog_requests_work_without_implied_flags() {
 }
 
 #[test]
+fn dsp_synth_batch_carries_selected_library_into_similarity_query() {
+    let tmp = tempfile::tempdir().unwrap();
+    fixture(tmp.path());
+    let patch = json!({"duration":0.02,"generators":[{"id":"s","type":"sine"}]});
+    let out = call(
+        tmp.path(),
+        &["agent", "dsp", "render"],
+        Some(
+            json!({"source":"local:default","jobs":[{"synth":patch,"output":{"destination":"out","filename":"tone.wav"}}]}),
+        ),
+        0,
+    );
+    let result = &out["data"]["items"][0]["result"];
+    assert_eq!(result["search"]["stdin"]["source"], "local:default");
+    assert_eq!(result["search"]["stdin"]["paths"][0], result["path"]);
+}
+
+#[test]
+fn dsp_synth_source_timbre_query_and_library_resynthesis() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let sounds = fixture(root);
+    let patch = json!({"duration":0.48,"sample_rate":24000,"generators":[{"type":"harmonic","id":"partial","frequency_hz":250,"harmonics":[1,0.35,0.2]}]});
+    let args = ["agent", "dsp", "render"];
+    let generated = call(
+        root,
+        &args,
+        Some(json!({"synth":patch,"output":{"destination":sounds,"filename":"probe.wav"}})),
+        0,
+    );
+    assert_eq!(generated["data"]["frames"], 11520);
+    let report = &generated["data"]["synthesis"][0];
+    assert_eq!(report["quality"], "ultra");
+    assert_eq!(report["working_rate"], 24000 * 16);
+    let next = &generated["data"]["search"];
+    assert_eq!(next["operation"], "audio_find_similar");
+    assert_eq!(
+        call(root, &["agent", "audio_index_status"], None, 0)["data"]["dsp"]["indexed"],
+        0
+    );
+    call(
+        root,
+        &["agent", "scan", "--path", sounds.to_str().unwrap()],
+        None,
+        0,
+    );
+    call(root, &["agent", "audio_index_control", "build"], None, 0);
+    let hits = call(
+        root,
+        &["agent", "audio_find_similar"],
+        Some(next["stdin"].clone()),
+        0,
+    );
+    let hit = &hits["data"]["results"][0];
+    assert_eq!(hit["filename"], "probe.wav", "{hits}");
+    let media = json!({"asset_ref":hit["asset_ref"],"start_frame":1200,"end_frame":9600});
+    let resynth = json!({"duration":0.15,"generators":[{"type":"resynthesis","id":"rs","input":media,"frequency_hz":450,"frame_count":5,"morph":"spectral"}]});
+    let out = call(
+        root,
+        &args,
+        Some(
+            json!({"synth":resynth,"effects":[{"type":"saturator","drive_db":3}],"output":{"destination":"resynth"}}),
+        ),
+        0,
+    );
+    let hz = out["data"]["synthesis"][0]["generators"][0]["root_hz"]
+        .as_f64()
+        .unwrap();
+    assert!((hz - 250.).abs() < 1.);
+    assert!(out["data"]["rms"].as_f64().unwrap() > 0.01);
+    let exported = call(
+        root,
+        &["agent", "dsp", "export-rpp"],
+        Some(
+            json!({"project":{"sample_rate":24000,"tracks":[{"id":"layer","items":[{"takes":[{"synth":patch},{"input":media}]}]}]},"output":{"destination":"export","stems":true}}),
+        ),
+        0,
+    );
+    let dir = Path::new(exported["data"]["path"].as_str().unwrap());
+    assert!(dir.join("SoundProject.rpp").is_file());
+    assert!(
+        Path::new(
+            exported["data"]["search"]["stdin"]["paths"][0]
+                .as_str()
+                .unwrap()
+        )
+        .is_file()
+    );
+    let project = dir.join("project.json");
+    let copy = call(
+        root,
+        &args,
+        Some(json!({"project_file":project,"output":{"destination":"copy"}})),
+        0,
+    );
+    let master = |x: &Value| {
+        fs::read(Path::new(x["data"]["path"].as_str().unwrap()).join("Renders/Master.wav")).unwrap()
+    };
+    assert_eq!(master(&exported), master(&copy));
+}
+
+#[test]
+fn dsp_synth_tables_preview_and_invalid_combinations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let src =
+        json!({"type":"wavetable","id":"w","frames":[{"expr":"sin(phase)"},{"harmonics":[1,0.5]}]});
+    let table = json!({"synth":{"table_frames":4,"generators":[src]},"output":{"destination":"tables","filename":"w.wav"}});
+    call(root, &["agent", "dsp", "validate"], Some(table.clone()), 0);
+    assert!(!root.join("tables").exists());
+    let r = call(root, &["agent", "dsp", "render"], Some(table), 0);
+    assert_eq!(r["data"]["frames"], 8192);
+    assert!(r["data"].get("search").is_none());
+    let patch = json!({"duration":0.0625,"generators":[{"type":"wavetable","id":"w","input":{"path":r["data"]["path"]},"position":0.5}]});
+    let a = call(
+        root,
+        &["agent", "dsp", "analyze"],
+        Some(json!({"synth":patch,"quality":{"oversampling":8},"options":{"audio_preview":true}})),
+        0,
+    );
+    assert_eq!(a["data"]["audio_preview"]["frames"], 3000);
+    assert_eq!(a["data"]["synthesis"][0]["oversampling"], 16);
+    for bad in [
+        json!({"synth":patch,"input":{"path":"unused.wav"}}),
+        json!({"synth":{"table_frames":2,"generators":[src]},"effects":[{"type":"eq"}]}),
+        json!({"synth":{"duration":1,"generators":[src],"modulations":[{"source":"missing","target":"w.phase","depth":1}]}}),
+        json!({"synth":{"duration":1,"generators":[src],"envelopes":[{"target":"w.level","points":[[0,1],[0,0]]}]}}),
+        json!({"synth":{"duration":1,"generators":[{"type":"resynthesis","id":"x","input":{"path":"a.wav","asset_ref":"fake"}}]}}),
+    ] {
+        let e = call(root, &["agent", "dsp", "validate"], Some(bad), 2);
+        assert_eq!(e["error_code"], "INVALID_INPUT");
+    }
+}
+
+#[test]
 fn dsp_bad_options_and_inaudible_requests_are_actionable_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -1987,4 +2122,302 @@ fn design_theme_cli_round_trip_and_guarded_deletion() {
     let list = call(root, &["agent", "theme", "list"], None, 0);
     assert_eq!(list["data"]["themes"].as_array().unwrap().len(), 1);
     assert_eq!(list["data"]["themes"][0]["name"], "Default");
+}
+
+#[test]
+fn timbre_agent_build_query_selection_and_original_slice() {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path();
+    let folder = fixture(p);
+    let args = ["agent", "timbre"];
+    let build = call(p, &args, Some(json!({"action":"build"})), 0);
+    assert_eq!(build["data"]["failed"], 0);
+    assert_eq!(build["data"]["indexed"], 5);
+    let status = call(p, &["agent", "timbre", "status"], None, 0);
+    assert_eq!(status["data"]["indexed"], 5);
+    let style = call(p, &["agent", "timbre", "style-status"], None, 0);
+    assert_eq!(style["data"]["indexed"], 0);
+    assert!(style["data"]["total"].as_u64().unwrap() > 0);
+    let search = call(
+        p,
+        &args,
+        Some(
+            json!({"action":"search","paths":[folder.join("metal door 开.wav"),folder.join("wood door.BWF")],"limit":3,"mode":"movement","bias":"noise","map":true}),
+        ),
+        0,
+    );
+    let hits = search["data"]["results"].as_array().unwrap();
+    assert_eq!(hits.len(), 3);
+    assert_eq!(search["data"]["map"]["nodes"].as_array().unwrap().len(), 3);
+    let record = hits.iter().find(|h| h["sample_rate"] == 8000).unwrap();
+    let shifted = call(
+        p,
+        &args,
+        Some(
+            json!({"action":"search","paths":[folder.join("metal door 开.wav")],"transpose":true,"dtw":true,
+        "mode":"custom","weights":{"timbre":60,"movement":20,"envelope":20,"pitch":0,"overall":0}}),
+        ),
+        0,
+    );
+    assert_eq!(shifted["data"]["results"][0]["matches"][0]["semitones"], 0);
+    let expanded = call(
+        p,
+        &args,
+        Some(json!({"action":"search","refs":[record["asset_ref"]],"explore":true})),
+        0,
+    );
+    assert!(
+        expanded["data"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["id"] != record["id"])
+    );
+    let invalid = call(
+        p,
+        &args,
+        Some(json!({"action":"search","weights":{"pitch":112}})),
+        2,
+    );
+    assert_eq!(invalid["error_code"], "INVALID_INPUT");
+    let other = call(
+        p,
+        &args,
+        Some(
+            json!({"action":"search","refs":[record["asset_ref"]],"start_frame":300,"end_frame":5000,"group_files":false}),
+        ),
+        0,
+    );
+    assert!(other["data"]["returned_count"].as_u64().unwrap() > 0);
+    assert!(
+        other["data"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["id"] != record["id"])
+    );
+    let range = &record["matches"][0]["range"];
+    let slice = call(
+        p,
+        &["agent", "export"],
+        Some(
+            json!({"destination":p.join("exports"),"items":[{"asset_ref":record["asset_ref"],"mode":"slice","start_frame":range["start"],"end_frame":range["end"],"filename":"candidate.wav"}]}),
+        ),
+        0,
+    );
+    assert_eq!(slice["success"], true);
+    let rendered = audiolib_audio::probe(&p.join("exports/candidate.wav")).unwrap();
+    assert_eq!(
+        rendered.frames,
+        range["end"].as_u64().unwrap() - range["start"].as_u64().unwrap()
+    );
+    call(p, &args, Some(json!({"action":"search","limit":101})), 2);
+    call(
+        p,
+        &args,
+        Some(json!({"action":"search","query":"unrelated"})),
+        2,
+    );
+}
+
+#[test]
+fn timbre_p3_opt_in_tools_scope_feedback_and_preview() {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path();
+    let sounds = fixture(p);
+    let tools = call(p, &["agent", "audio_tools"], None, 0);
+    assert_eq!(tools["data"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(tools["data"]["review"]["enabled"], false);
+    for t in tools["data"]["tools"].as_array().unwrap() {
+        let schema = call(
+            p,
+            &["agent", "describe", t["name"].as_str().unwrap()],
+            None,
+            0,
+        );
+        assert_eq!(schema["data"]["input_schema"], t["inputSchema"]);
+    }
+    let empty = call(p, &["agent", "audio_index_status"], None, 0);
+    assert_eq!(empty["data"]["dsp"]["indexed"], 0);
+    assert!(!fs::read_dir(p.join("profile")).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".timbre.")
+    }));
+    let path = sounds.join("water");
+    std::fs::create_dir_all(&path).unwrap();
+    wav(&path.join("bubble.wav"), 12);
+    call(
+        p,
+        &["agent", "scan", "--path", path.to_str().unwrap()],
+        None,
+        0,
+    );
+    let built = call(
+        p,
+        &[
+            "agent",
+            "audio_index_control",
+            "build",
+            "--folder-path",
+            path.to_str().unwrap(),
+        ],
+        None,
+        0,
+    );
+    assert_eq!(built["data"]["total"], 1);
+    let folder = &built["data"]["folder_id"];
+    let seed = sounds.join("metal door 开.wav");
+    let search = call(
+        p,
+        &["agent", "audio_find_similar"],
+        Some(json!({"paths":[seed],"folder_id":folder,"keyword":"bubble"})),
+        0,
+    );
+    assert_eq!(search["warnings"][0], "DSP_ONLY");
+    let item = &search["data"]["results"][0];
+    assert_eq!(item["filename"], "bubble.wav");
+    assert_eq!(item["evidence"]["keyword_fraction"], 1.);
+    let id = &item["asset_ref"];
+    let file = call(
+        p,
+        &["agent", "info", "--ref", id.as_str().unwrap()],
+        None,
+        0,
+    );
+    let album = &file["data"]["album_id"];
+    assert!(album.is_number());
+    let album_build = call(
+        p,
+        &["agent", "timbre"],
+        Some(json!({"action":"build","album_id":album})),
+        0,
+    );
+    assert_eq!(album_build["data"]["total"], 1);
+    call(
+        p,
+        &["agent", "audio_index_control"],
+        Some(json!({"action":"build","album_id":album,"folder_id":folder})),
+        2,
+    );
+    call(
+        p,
+        &["agent", "audio_index_control"],
+        Some(json!({"action":"build","folder_path":"unavailable"})),
+        2,
+    );
+    let clip = json!({"asset_ref":id,"start_frame":800,"end_frame":4000});
+    let preview = call(
+        p,
+        &["agent", "audio_preview_batch"],
+        Some(json!({"items":[clip.clone(),clip],"preview_ms":200})),
+        0,
+    );
+    assert_eq!(preview["data"]["returned_count"], 2);
+    assert_eq!(preview["data"]["items"][0]["end_frame"], 2400);
+    assert!(
+        preview["data"]["items"][0]["wav_base64"]
+            .as_str()
+            .unwrap()
+            .starts_with("UklG")
+    );
+    call(
+        p,
+        &["agent", "audio_preview_batch"],
+        Some(json!({"refs":[id],"preview_ms":5001})),
+        2,
+    );
+    call(
+        p,
+        &["agent", "audio_preview_batch"],
+        Some(json!({"refs":[id],"action":"build"})),
+        2,
+    );
+    let analysis = call(
+        p,
+        &["agent", "audio_analyze"],
+        Some(json!({"asset_ref":id})),
+        0,
+    );
+    assert!(analysis["data"]["items"][0]["summary"]["duration_ms"].is_number());
+    let comparison = call(
+        p,
+        &["agent", "audio_compare"],
+        Some(json!({"refs":[id],"paths":[seed]})),
+        0,
+    );
+    assert!(comparison["data"]["items"][1]["versus_first"]["envelope_distance"].is_number());
+    call(
+        p,
+        &["agent", "scan", "--path", sounds.to_str().unwrap()],
+        None,
+        0,
+    );
+    let unchanged = call(p, &["agent", "timbre", "status"], None, 0);
+    assert_eq!(unchanged["data"]["indexed"], 1);
+    call(p, &["agent", "timbre", "build"], None, 0);
+    let refine = call(
+        p,
+        &["agent", "audio_refine"],
+        Some(json!({"paths":[seed],"negative":[clip],"keyword":"glass","channel":"dsp384"})),
+        0,
+    );
+    let hits = refine["data"]["results"].as_array().unwrap();
+    assert!(!hits.is_empty() && hits.iter().all(|r| r["asset_ref"] != *id));
+    call(
+        p,
+        &["agent", "audio_refine"],
+        Some(json!({"asset_ref":id})),
+        2,
+    );
+    call(
+        p,
+        &["agent", "audio_find_similar"],
+        Some(json!({"asset_ref":id,"keyword":"人".repeat(501)})),
+        2,
+    );
+}
+
+#[test]
+#[ignore = "requires local Style 128 model pack"]
+fn timbre_local_joint_style_reuses_both_indexes() {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path();
+    let sounds = fixture(p);
+    let folder = sounds.join("joint");
+    fs::create_dir_all(&folder).unwrap();
+    for i in 0..18 {
+        wav(&folder.join(format!("{i}.wav")), i);
+    }
+    call(
+        p,
+        &["agent", "scan", "--path", folder.to_str().unwrap()],
+        None,
+        0,
+    );
+    let run = || {
+        call(
+            p,
+            &[
+                "agent",
+                "audio_index_control",
+                "joint-build",
+                "--folder-path",
+                folder.to_str().unwrap(),
+            ],
+            None,
+            0,
+        )
+    };
+    let first = run();
+    let data = &first["data"];
+    assert_eq!(data["dsp"]["total"], 18);
+    assert_eq!(data["dsp"]["failed"], 0);
+    assert_eq!(data["style"]["coverage"]["leased"], 0);
+    assert_eq!(data["style"]["processed"], 18);
+    let second = run();
+    assert_eq!(second["data"]["style"]["processed"], 0);
+    assert_eq!(second["data"]["style"]["spectrum_bytes"], 0);
+    assert_eq!(second["data"]["dsp"]["input_bytes"], 0);
 }

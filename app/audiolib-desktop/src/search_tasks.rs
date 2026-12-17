@@ -179,6 +179,21 @@ fn folder_ref(folder: &Folder) -> SearchFolderRef {
     }
 }
 
+/// Keep cold-restored paths until their facets arrive. Resolve known IDs in
+/// one pass so saving a deeply expanded workspace stays linear.
+fn expanded_folder_refs(tree: &TreeState, previous: &[SearchFolderRef]) -> Vec<SearchFolderRef> {
+    previous
+        .iter()
+        .filter(|item| tree.expanded.contains(&item.id) && !tree.known.contains_key(&item.id))
+        .cloned()
+        .chain(
+            tree.expanded
+                .iter()
+                .filter_map(|id| tree.known.get(id).map(|folder| folder_ref(folder))),
+        )
+        .collect()
+}
+
 fn fresh_task(
     order_by: SortOrder,
     descending: bool,
@@ -766,6 +781,7 @@ impl Controller {
 
     pub(super) fn init_search_workspace(self: &Arc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
+        self.set_sidebar_library(&ui, String::new());
         let epoch = {
             let mut state = self.task_workspace.lock().unwrap();
             state.epoch += 1;
@@ -898,7 +914,9 @@ impl Controller {
                     .unwrap_or_else(|| state.workspace.session.tasks[0].id.clone());
                 state.workspace.session.active_task_id = Some(id.clone());
                 let deferred_search = state.deferred_search.take();
+                let scope = state.workspace.library_scope.clone();
                 drop(state);
+                c2.set_sidebar_library(&ui, scope);
                 ui.set_search_workspace_loading(false);
                 if fresh_workspace {
                     // First-use workspaces adopt the already running initial view.
@@ -970,21 +988,12 @@ impl Controller {
             result_paging_policy: Some(paging_policy_key(&self.audio_table.lock().unwrap())),
             offset: request.offset,
             raw_inputs: raw,
-            expanded_folders: {
-                // A cold restore keeps validated expansion IDs before its facets
-                // hydrate `known`. Retain those owned path references until then.
-                let mut refs = previous
+            expanded_folders: expanded_folder_refs(
+                &tree,
+                previous
                     .as_ref()
-                    .map_or_else(Vec::new, |task| task.view.expanded_folders.clone());
-                refs.retain(|reference| tree.expanded.contains(&reference.id));
-                for id in &tree.expanded {
-                    if let Some(folder) = tree.known.get(id) {
-                        refs.retain(|reference| reference.id != *id);
-                        refs.push(folder_ref(folder));
-                    }
-                }
-                refs
-            },
+                    .map_or(&[], |task| task.view.expanded_folders.as_slice()),
+            ),
             folder_scroll_y: ui.get_task_folder_scroll_y(),
             list_scroll_y: scroll_y,
             list_scroll_x: ui.get_task_result_scroll_x(),
@@ -1348,6 +1357,7 @@ impl Controller {
 
     pub(super) fn switch_search_task(self: &Arc<Self>, id: &str) {
         let was_ai_batch = if let Some(ui) = self.ui.upgrade() {
+            self.leave_match_tab(&ui);
             let was_ai_batch = ui.get_ai_batch_searching();
             self.cancel_ai_task_batch(&ui);
             was_ai_batch
@@ -2028,6 +2038,7 @@ impl Controller {
 
     fn restore_search_task(self: &Arc<Self>, id: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
+        self.leave_match_tab(&ui);
         let Some((task, cache, epoch)) = self.prepare_search_task_restore(&ui, id) else {
             return;
         };
@@ -2154,6 +2165,7 @@ impl Controller {
             let tree = self.tree.lock().unwrap();
             (tree.visible.clone(), tree.expanded.clone())
         };
+        ui.set_folder_locatable(false);
         ui.set_folders(ModelRc::new(FolderTreeModel {
             visible,
             expanded,

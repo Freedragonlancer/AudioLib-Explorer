@@ -1,6 +1,6 @@
 ---
 name: audiolib-explorer
-description: 用 AudioLib Explorer（Audio Lib）查找、试听和导出音效，浏览收藏标签、交叉检索目录与音效库、查看评分，或用 Waveform、DSP 和 REAPER 设计声音。
+description: 用 AudioLib Explorer（Audio Lib）检索、试听和导出音效，按收藏或音色找素材，或用波表合成、录音重合成、DSP 和 REAPER 设计声音。
 ---
 
 # AudioLib Explorer
@@ -10,8 +10,10 @@ description: 用 AudioLib Explorer（Audio Lib）查找、试听和导出音效�
 ## 按需使用
 
 - **找素材**　Agent 自主构词，无需离线词表。`agent search` 查文件，`agent index` 交叉看目录和音效库，`agent theme list` / `show` 查收藏标签。目录和专辑评分可辅助选库，`0.0` 与 `null` 默认都按未评分处理，不影响优先级。见[检索示例](references/semantic-search.md)。
+- **以声搜声**　先查 `agent audio_tools` 和 `agent audio_index_status`，用 `audio_find_similar` 搜参考，按需要加关键词、选定目录或专辑。用 `audio_refine` 反馈，`audio_preview_batch` 取短试听。音色建库可能耗时数小时，只有用户明确选择时才发起，范围无效时保持原范围。见[相似音频协议](references/cli-api.md#相似音频工具)。
 - **听与选**　[Waveform](references/waveform.md) 定位片段，[桌面控制](references/desktop-control.md) 联动试听，[导出](references/asset-export.md) 交付原件或切片。区分 Metadata 推断、测量和实际听感，播放成功只能证明命令执行。
 - **设计与制作**　[声音设计](references/sound-design.md) 提供构思、循环和变体思路。[Audio Process](audio-process/SKILL.md) 介绍 DSP、修复、混音和工程。按请求交付，建议、音频、工程和游戏接入可以各自独立。
+- **从零发声**　用 `agent dsp describe --tool synth` 取模板，[自由设计波表、调制或重合成](references/dsp.md#离线合成)。默认 Ultra，无需先查库。也可拿合成结果找相近录音，再自由组合。
 - **整理音库**　[CLI 协议](references/cli-api.md) 说明来源、收藏、标签与评分读写。检索和评审保持只读。改库、外发素材或使用付费服务须有相应授权。
 
 ## 定位程序

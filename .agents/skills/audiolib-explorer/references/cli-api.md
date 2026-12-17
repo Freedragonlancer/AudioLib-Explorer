@@ -10,6 +10,7 @@
 - `agent stats` 看概况，`agent folders --parent <id>` 和 `agent albums` 浏览目录和专辑，`agent history --kind plays` 或 `scans` 查历史。按需用[交叉索引、收藏标签或直接检索](semantic-search.md)。
 - `agent rate --folder <folder_id>` 或 `agent rate --album-id <album_id>` 读取 `data.rating`。省略 `score` 和 `clear` 即只读。一次选一个目标。选库时 `0.0` 与 `null` 默认等同，均按未评分处理。查原始记录时保留返回值，无需把零分写回或清除。
 - `agent info --ref <asset_ref>` 查完整 Metadata。服务器路径不能直接当本机文件使用。分析见 [Waveform](waveform.md)，处理见 [DSP](dsp.md)。
+- `agent dsp list` 的 `data.synthesis` 列出[离线合成](dsp.md#离线合成)能力。可用 `synth` 代替普通输入或工程 Take 的 `input`。成品返回的 `search.stdin` 可交给 `agent audio_find_similar --input -`，批量结果取 `data.items[].result.search.stdin`。显式库来源随请求保留，无需自动建库。
 - 服务器模式检索本机已同步快照。遇到 `STALE_CURSOR`、`STALE_ASSET`、`SOURCE_CHANGED` 或 `STALE_SELECTION` 时核对来源，再取相应页面、引用或选区。服务升级期间的 `503 UNAVAILABLE` 可稍后重试。旧快照可能仅含 WAV。勿自行迁移或清理缓存。
 
 ## 仅在请求修改时使用
@@ -20,3 +21,12 @@
 - **素材标注**　`agent edit --input -` 可传 `{"refs":["<asset_ref>"],"favorite":true,"tags":"review","tag_mode":"append"}`。普通标签默认追加，也可 `remove` 或 `replace`。`notes`、`color` 会覆盖原值。移出指定收藏标签用 `theme remove`。
 - **共享评分**　桌面和 CLI 共用同一个值。`agent rate --input -` 可用 `index` 的 `data.source_key` 和目标 `identity` 保护写入。目录用 `folder` 指定 ID，`identity` 填完整 `path`。专辑用 `album_id` 指定 ID，`identity` 填 `album_name`。加 `score` 覆盖评分（0–10，最多一位小数），或加 `"clear":true` 清除。两者互斥。
 - **库维护**　`agent scan --path <dir>` 扫描本地目录，`agent sync` 同步服务器快照。
+
+## 相似音频工具
+
+选择与应用同一版本和数据目录的可信 CLI。先读 `agent capabilities`，若支持 `audio_tools`，用 `agent audio_tools` 获取七个工具的 `name`、`inputSchema`、只读提示。把输入 JSON 作为对应 `agent <name> --input -` 的标准输入。始终检查 `success`、`warnings`、`source_key`。缺少 P3 时可以按能力使用 `agent timbre search` 或 `--style` 单路查询，不能丢掉用户指定的范围。更老的程序可能没有音色检索。不要根据操作名自行切换音库、重建索引或上传音频。
+
+- `audio_index_status` 读取已提交覆盖。普通扫描不授权音色分析。只有用户明确同意时才调用 `audio_index_control`，建库 `action` 取 `build` 或 `joint-build`。目录及子目录用 `folder_id` 或库内完整 `folder_path`，指定专辑用 `album_id`，三者互斥。省略范围表示所有可访问目录。独立 `style-build` 适用于已有 DSP 的全库。服务端管理需要权限。
+- `audio_find_similar` 用 `asset_ref`、`refs` 或获准的本地 WAV `paths`，可带 `start_frame`、`end_frame`。默认 `channel=auto`、`limit=3`。可选择 `both`、`dsp384`、`style128`。关键词 `keyword` 只加分，支持空格分词。指定目录或专辑后默认只返回范围内素材，`prefer=true` 允许同库其他素材入选。以每个命中的 `evidence` 和源帧区间为准，排名得分不是概率。
+- `audio_refine` 附加 `positive`、`negative`，每个元素含 `asset_ref` 和可选的成对起止帧。也可用 `positive_refs`、`negative_refs` 选择完整素材。保持原参考和用户指定范围。正负例各最多 8 条。
+- `audio_analyze`、`audio_compare` 返回最长有效事件的结构化特征和相对首条的变化。用 `audio_preview_batch` 的 `items` 请求至多 12 个库内片段，每个元素含 `asset_ref` 和可选帧范围。默认每段最多 2 秒，`preview_ms` 范围 100–5000。解析 `wav_base64` 在本机试听。区分实际听感和摘要推断。向第三方发音频前需用户授权。P3.3 没有启用外部评审。

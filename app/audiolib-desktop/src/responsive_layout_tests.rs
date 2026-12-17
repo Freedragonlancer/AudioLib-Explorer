@@ -226,7 +226,7 @@ fn folder_and_album_indexes_stay_visible_and_clickable_in_small_windows() {
             ])));
             let folders = Rc::new(RefCell::new(Vec::new()));
             let observed = folders.clone();
-            ui.on_folder_requested(move |index| observed.borrow_mut().push(index));
+            ui.on_folder_clicked(move |index| observed.borrow_mut().push(index));
             let albums = Rc::new(RefCell::new(Vec::new()));
             let observed = albums.clone();
             ui.on_album_selected(move |identity| observed.borrow_mut().push(identity.to_string()));
@@ -382,7 +382,7 @@ fn folder_counts_keep_a_scrollbar_gutter_and_remain_clickable_when_sidebar_resiz
                 )));
                 let selections = Rc::new(RefCell::new(Vec::new()));
                 let observed = selections.clone();
-                ui.on_folder_requested(move |index| observed.borrow_mut().push(index));
+                ui.on_folder_clicked(move |index| observed.borrow_mut().push(index));
                 settle();
                 near(ui.get_sidebar_width(), sidebar_width);
                 let list = element(&ui, "AppWindow::folder-list");

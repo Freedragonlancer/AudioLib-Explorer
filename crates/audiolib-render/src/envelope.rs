@@ -113,7 +113,7 @@ fn expand_scope(obj: &mut Value, field: &str, rate: u32, source_rate: u32) -> Re
     map.insert(field.to_owned(), Value::Array(effects));
     Ok(())
 }
-pub(super) fn project(p: &mut Value, provider: &mut dyn Provider) -> Result<()> {
+pub(super) fn project(p: &mut Value, provider: &mut Session<'_>) -> Result<()> {
     let rate = u32::try_from(p["sample_rate"].as_u64().unwrap_or(48000))?;
     expand_scope(p, "master", rate, rate)?;
     if let Some(tracks) = p.get_mut("tracks").and_then(Value::as_array_mut) {

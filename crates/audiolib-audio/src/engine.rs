@@ -232,6 +232,12 @@ pub enum AudioCommand {
         range: AudioFrameRange,
         expected_generation: u64,
     },
+    /// One-shot pitch audition of an original interval, leaving normal playback settings intact.
+    TimbrePreview {
+        range: AudioFrameRange,
+        expected_generation: u64,
+        semitones: i8,
+    },
     /// Remove the selection without starting playback or changing its position.
     ClearRange,
     SetVolume(f32),
@@ -1323,6 +1329,7 @@ struct Worker {
     output_idle_since: Option<std::time::Instant>,
     needs_recovery: bool,
     session_open: AtomicBool,
+    timbre_session: Option<(u64, u64)>,
     subscribers: Subscribers,
 }
 impl Worker {
@@ -1348,6 +1355,7 @@ impl Worker {
             output_idle_since: None,
             needs_recovery: false,
             session_open: AtomicBool::new(session_open),
+            timbre_session: None,
             subscribers,
         }
     }
@@ -2062,6 +2070,32 @@ impl Worker {
                 self.command(AudioCommand::Seek(seconds))?;
                 self.command(AudioCommand::Play)?;
             }
+            AudioCommand::TimbrePreview {
+                range,
+                expected_generation,
+                semitones,
+            } => {
+                if !audiolib_core::timbre::SHIFTS.contains(&semitones) {
+                    return Err(Error::Validation("Invalid preview pitch".into()));
+                }
+                // The worker serializes admission. Only the prepared decoder takes these
+                // settings. The status and user's transport settings remain unchanged.
+                let saved = self.config.audition;
+                self.config.audition = AuditionSettings {
+                    pitch_semitones: f32::from(semitones),
+                    rate: 1.,
+                    loop_enabled: false,
+                    ..saved
+                };
+                let result = self.command(AudioCommand::PlayRange {
+                    range,
+                    expected_generation,
+                });
+                self.config.audition = saved;
+                result?;
+                let current = self.snapshot();
+                self.timbre_session = Some((current.generation, current.play_session_id));
+            }
             AudioCommand::PlayRange {
                 range,
                 expected_generation,
@@ -2098,6 +2132,7 @@ impl Worker {
                     }
                 });
                 self.command(AudioCommand::Play)?;
+                self.timbre_session = None;
             }
             AudioCommand::ClearRange => {
                 let status = self.snapshot();
@@ -2394,7 +2429,12 @@ impl Worker {
                 status.underruns = underruns;
                 status.buffering = buffering;
             });
-            if ended && self.config.audition.loop_enabled && self.snapshot().duration > 0.0 {
+            if ended && self.config.audition.loop_enabled && {
+                let status = self.snapshot();
+                status.duration > 0.
+                    && (status.playback_range.is_none()
+                        || self.timbre_session != Some((status.generation, status.play_session_id)))
+            } {
                 let start = playback_bounds(&self.snapshot()).0;
                 if let Err(error) = self.execute_command(AudioCommand::Seek(start)) {
                     self.update(|status| status.error = Some(error.to_string()));
