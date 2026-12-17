@@ -66,7 +66,7 @@ fn peak(a: &[Frame]) -> usize {
 pub fn run(
     s: &mut Source,
     r: &Request,
-    provider: &mut dyn Provider,
+    provider: &mut Session<'_>,
     check: &Check,
 ) -> Result<Value> {
     let v = &r.options;

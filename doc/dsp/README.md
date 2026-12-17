@@ -17,7 +17,7 @@ AudioLibCli agent describe dsp
 
 ## 工具状态
 
-1.6.0 的目录按 `role` 分为分析、设计、离线编辑、插入效果、渲染和工程六组。[工具分组](../../.agents/skills/audiolib-explorer/references/dsp.md#工具分组)列出各组 ID 和调用动作。14 项 `insert` 和 `envelope` 支持 CLAP。另有 3 项离线编辑只能插在单输入或 Take 链开头。`waveshaper` 可预览曲线，实际处理通过多段饱和实现。
+目录第 3 版按 `role` 分为合成、分析、设计、离线编辑、插入效果、渲染和工程七组。[工具分组](../../.agents/skills/audiolib-explorer/references/dsp.md#工具分组)列出各组 ID 和调用动作。14 项 `insert` 和 `envelope` 支持 CLAP。另有 3 项离线编辑只能插在单输入或 Take 链开头。`waveshaper` 可预览曲线，实际处理通过多段饱和实现。
 
 | ID | CLI | Windows x64 CLAP | 参数与用途 |
 | --- | --- | --- | --- |
@@ -43,9 +43,20 @@ AudioLibCli agent describe dsp
 | `analyze` / `align` | 可用 | 无 | 原件测量、原始样本、复数频谱查询、对齐建议 |
 | `mix` / `render` / `export_rpp` | 可用 | 工程 | `mix` 使用 `render` 的 project 输入。`export_rpp` 对应 CLI 动作 `export-rpp` |
 
+## 离线合成
+
+`synth`、`oscillator`、`wavetable`、`modulation` 和 `resynthesis` 是同一离线引擎的五个入口。工具只提供模板，Agent 自主组合发生器。可对合成干声使用 `analyze` 或 `align`，用 `validate` 检查完整合成与效果链，使用 `render` 或 `export-rpp` 生成成品和工程。详见[可执行请求和字段示例](../../.agents/skills/audiolib-explorer/references/dsp.md#离线合成)。
+
+- `synth.quality` 默认 `ultra`，根据调制目标与深度为整段选择 16×、32× 或 64×。`high` 使用对应倍率的一半，`preview` 使用 4×。普通渲染可用 `synth.oversampling` 单独指定 4、8、16、32、64。外层 `quality.oversampling` 仍控制效果链的 4× 或 8×。超出工作量预算时返回错误，不会自动降低精度。
+- 发生器按拓扑顺序传递声像前的单声道信号。控制先取关键帧，再叠加调制。线性 FM 用梯形积分，允许通过零点。锯齿和脉冲分别修正每个跳变，噪声使用固定的 4× 随机序列并插值。周期表采用双精度带限分层和周期插值。公式波形在 Ultra 下以 65536 点计算并检查错位采样误差。极端调制仍可能混叠。
+- 录音基频检测在原采样率上比较多个窗口，自动估计失败时可用 `root_hz`。周期抽取使用加窗 sinc，Preview、High、Ultra 分别为 32、64、128 抽头。`alignment` 支持 `original`、`fundamental`、`all`，与旧的 `align` 二选一。波表默认保留相位，重合成默认对齐基频。
+- 谐波、相位、公式、采样点可作为帧定义。移除直流，整表峰值超过 1 时统一缩放。频谱变形沿相邻帧的幅度与最短相位差插值。重合成按录音选区内的一个基频截取周期。立体声折叠严重相消时选较强声道。自动估计不稳定时指定 `root_hz`，返回的 `period_correlation` 是周期相关性。此模式提取音色与动态，无法忠实复原所有非周期瞬态。
+- 每个合成源限制 1–32 个发生器、每个最多 16 个 Unison 声部、合计最多 128 个声部、128 路调制和 128 条显式包络。每条最多 4096 点。一个源上限 8,388,608 帧，工作量还受采样率、倍率与路由数量限制。单请求最多 64 个合成源，录音读入和生成分别限 16,777,216 帧。按周期打包导出为单声道 float WAV，每周期 2048 点。
+- `validate` 在内存合成并核验，不发布文件。工程存放生成的 PCM，保留相对路径和已有实时效果。原始合成参数请保存为独立的输入 JSON，交接时检查录音路径和素材授权。宿主无需合成器插件。可选的音色搜索只返回后续调用参数，不自动建库或上传。
+
 ## 让 Agent 生成可执行请求
 
-`agent dsp list` 的 `data.catalog_revision=2` 表示支持完整样例。按实际 `tools[].id` 选择工具，用 `role`、`action`、`insertable` 和 `writes_files` 判断调用方式。当前有 24 项，其中 15 个可作 CLAP 插入。老版缺少这些字段时，只用其已有文档和已确认的能力。
+`agent dsp list` 的 `data.catalog_revision>=2` 表示支持完整样例。按实际 `tools[].id` 选择工具，用 `role`、`action`、`insertable` 和 `writes_files` 判断调用方式。第 3 版有 29 项，其中 15 个可作 CLAP 插入。老版缺少这些字段时，只用其已有文档和已确认的能力。
 
 1. 调用 `agent dsp describe --tool <id>`。保留已核验的 CLI 可执行文件。取 `data.call.stdin` 作为请求模板，替换所有媒体和输出占位符，包含嵌套 Take 和 reference。核对采样率、区间、尾音和写入目录。使用固定参数数组 `["agent","dsp","--input","-"]`，与 `data.call.args` 一致。把整个请求序列化一次写入 stdin。请求已有 `action`，不要再加位置动作。
 2. 组链时只提取 `insertable=true` 项的 `data.effect` 放入 `effects`。查看 `placement`、`band_count`、`accepts_external_key` 和 `guidance`。旧字段 `example` 可能只是片段。查询单段可向 `agent dsp describe --tool multiband_saturator --input -` 传 `{"options":{"band":2,"sample_rate":44100}}`。返回全局参数与第 2 段，仍须配置实际段数。频率同时满足参数范围和严格小于 `exclusive_max_hz` 的要求。检查 `multiple_of`、`allowed_values`、`choices`、`automation`。超采样统一在 `quality.oversampling` 设 4 或 8。

@@ -6,8 +6,34 @@ use measure::Meter;
 use sha2::{Digest, Sha256};
 use std::io::{BufWriter, Write};
 
+pub enum Reader {
+    File(Box<PcmReader64>),
+    Synth(std::sync::Arc<[Frame]>),
+}
+impl Reader {
+    pub fn verify(&self) -> Result<()> {
+        if let Self::File(file) = self {
+            file.verify()?;
+        }
+        Ok(())
+    }
+    pub fn read_at(&mut self, start: u64, buf: &mut [Frame]) -> Result<()> {
+        match self {
+            Self::File(file) => file.read_at(start, buf)?,
+            Self::Synth(pcm) => {
+                let start = usize::try_from(start)?;
+                let window = pcm
+                    .get(start..)
+                    .and_then(|s| s.get(..buf.len()))
+                    .context("invalid synth interval")?;
+                buf.copy_from_slice(window);
+            }
+        }
+        Ok(())
+    }
+}
 pub struct Source {
-    pub input: PcmReader64,
+    pub input: Reader,
     pub start: u64,
     pub offset: u64,
     pub frames: usize,
@@ -15,12 +41,22 @@ pub struct Source {
     pub channels: u16,
 }
 impl Source {
-    pub fn open(media: &Media, provider: &mut dyn Provider) -> Result<Self> {
+    pub fn open(media: &Media, provider: &mut Session<'_>) -> Result<Self> {
         media.validate()?;
-        let path = provider.resolve(media)?;
+        if let Some(raw) = media.path.as_ref().and_then(|p| provider.generated.get(p)) {
+            return Ok(Self {
+                input: Reader::Synth(raw.data.clone()),
+                rate: raw.rate,
+                channels: raw.channels,
+                frames: raw.data.len(),
+                offset: 0,
+                start: 0,
+            });
+        }
+        let path = provider.files.resolve(media)?;
         let (input, offset) = match PcmReader64::open(&path) {
             Ok(r) => (r, media.start_frame),
-            Err(_) => (PcmReader64::open(&provider.decode(&path, media)?)?, 0),
+            Err(_) => (PcmReader64::open(&provider.files.decode(&path, media)?)?, 0),
         };
         let m = input.metadata();
         let rate = m.sample_rate;
@@ -36,7 +72,7 @@ impl Source {
         );
         let frames = usize::try_from(end - media.start_frame)?;
         Ok(Self {
-            input,
+            input: Reader::File(Box::new(input)),
             start: media.start_frame,
             offset,
             frames,

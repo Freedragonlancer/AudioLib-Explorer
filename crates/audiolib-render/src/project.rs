@@ -26,7 +26,7 @@ fn level(db: f64, pan: f64) -> Result<()> {
 }
 // Resolve anchors before calculating the common extent. Varispeed points
 // are on the output clock; integrate the same source increments as convert().
-pub fn anchors(p: &mut Project, provider: &mut dyn Provider, check: &Check) -> Result<()> {
+pub fn anchors(p: &mut Project, provider: &mut Session<'_>, check: &Check) -> Result<()> {
     for track in &mut p.tracks {
         for item in &mut track.items {
             let Some(a) = item.anchor.take() else {
@@ -239,7 +239,7 @@ fn take_data(t: &Take, src: &mut Source, os: usize, check: &Check) -> Result<(Ve
 }
 pub fn validate(
     p: &Project,
-    provider: &mut dyn Provider,
+    provider: &mut Session<'_>,
     os: usize,
     check: &Check,
 ) -> Result<Value> {
@@ -320,7 +320,7 @@ pub fn assign_guids(p: &mut Project) -> Result<()> {
 }
 pub fn render(
     mut p: Project,
-    provider: &mut dyn Provider,
+    provider: &mut Session<'_>,
     dir: &Path,
     os: usize,
     out: &Output,

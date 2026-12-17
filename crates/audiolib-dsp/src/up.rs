@@ -72,11 +72,10 @@ pub(crate) struct Cascade {
 }
 impl Cascade {
     pub fn new(os: usize) -> Self {
-        let sizes = if os == 8 {
-            &[192, 48, 32][..]
-        } else {
-            &[192, 48][..]
-        };
+        // The synthesis-only stages also use integral base-rate delays.
+        // Keep the original 4x/8x filters for existing processors.
+        debug_assert!(matches!(os, 4 | 8 | 16 | 32 | 64));
+        let sizes = &[192, 48, 32, 32, 32, 64][..os.ilog2() as usize];
         Self {
             stages: sizes.iter().copied().map(Half::new).collect(),
             delay: sizes.iter().enumerate().map(|(i, n)| n >> (i + 1)).sum(),
@@ -90,6 +89,7 @@ impl Cascade {
         }
     }
     pub fn up(&mut self, x: Frame, b: &mut [Frame; 8]) {
+        debug_assert!(self.stages.len() <= 3);
         b[0] = x;
         for (i, s) in self.stages.iter_mut().enumerate() {
             let mut out = [[0.; 2]; 8];
@@ -99,7 +99,8 @@ impl Cascade {
             *b = out;
         }
     }
-    pub fn down(&mut self, b: &mut [Frame; 8]) -> Frame {
+    pub fn down(&mut self, b: &mut [Frame]) -> Frame {
+        debug_assert!(b.len() >= 1 << self.stages.len());
         for (i, s) in self.stages.iter_mut().enumerate().rev() {
             for j in 0..(1 << i) {
                 let [a, z] = s.step(b[2 * j], Some(b[2 * j + 1]));

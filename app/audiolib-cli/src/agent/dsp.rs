@@ -1,6 +1,7 @@
 // app/audiolib-cli/src/agent/dsp.rs
 //! Agent DSP adapter. Resolve existing sources on demand and never open a writer.
 mod catalog;
+mod synthesis;
 use super::*;
 use audiolib_core::dsp::Media;
 use audiolib_dsp::{TYPES, params};
@@ -19,11 +20,15 @@ const OTHER: [&str; 9] = [
     "export_rpp",
 ];
 pub(super) fn summary() -> Value {
-    json!({"version":1,"catalog_revision":2,"tool_count":TYPES.len()+OTHER.len(),"clap_count":TYPES.len(),"discovery":"agent dsp list",
+    json!({"version":1,"catalog_revision":3,"tool_count":TYPES.len()+OTHER.len()+synthesis::IDS.len(),"clap_count":TYPES.len(),"discovery":"agent dsp list",
+    "synthesis":{"tools":synthesis::IDS,"placement":["synth","project.tracks[].items[].takes[].synth"],"action":"render","guide":"references/dsp.md","quality":["preview","high","ultra"],"default_quality":"ultra","oversampling":[4,8,16,32,64]},
     "describe":"agent dsp describe --tool <id>","invocation":"Use data.call.args with data.call.stdin as JSON. Insert data.effect into effects only for insertable tools.",
     "min_sample_rate":8000,"offline_without_host":true,"oversampling":[4,8],"max_sample_rate":384000,"channels":[1,2],"readme":"doc/dsp/README.md","skill":".agents/skills/audiolib-explorer/SKILL.md","reference":"references/dsp.md","envelope_guide":"references/envelopes.md","process_skill":".agents/skills/audiolib-explorer/audio-process/SKILL.md","plugin":"AudioLibDSP.clap","plugin_platform":"windows-x86_64"})
 }
 fn describe(k: &str, full: bool) -> Result<Value> {
+    if synthesis::IDS.contains(&k) {
+        return Ok(synthesis::describe(k, full));
+    }
     let live = TYPES.contains(&k);
     ensure!(
         live || OTHER.contains(&k),
@@ -277,7 +282,7 @@ impl audiolib_render::Provider for Sources<'_> {
 }
 fn one(mut v: Value, cfg: &AppConfig, cancel: &AtomicBool) -> Result<Value> {
     let o = v.as_object_mut().context("INVALID_INPUT: job")?;
-    o.remove("source");
+    let source = o.remove("source");
     let mut root = std::env::current_dir()?;
     if let Some(file) = o.remove("project_file") {
         ensure!(
@@ -317,10 +322,12 @@ fn one(mut v: Value, cfg: &AppConfig, cancel: &AtomicBool) -> Result<Value> {
         stage: tempfile::tempdir()?,
         decoded: HashMap::new(),
     };
-    audiolib_render::execute(v, &mut s, &|| {
+    let mut result = audiolib_render::execute(v, &mut s, &|| {
         ensure!(!cancel.load(Ordering::Acquire), "CANCELLED");
         Ok(())
-    })
+    })?;
+    synthesis::add_search(&mut result, source);
+    Ok(result)
 }
 pub(super) fn run(v: &Value, db: &Option<PathBuf>, cancel: &AtomicBool) -> Result<Value> {
     match string(v, "action")? {
@@ -335,6 +342,7 @@ pub(super) fn run(v: &Value, db: &Option<PathBuf>, cancel: &AtomicBool) -> Resul
                 TYPES
                     .iter()
                     .chain(&OTHER)
+                    .chain(&synthesis::IDS)
                     .map(|k| describe(k, false))
                     .collect::<Result<_>>()?,
             );
@@ -425,6 +433,11 @@ pub(super) fn run(v: &Value, db: &Option<PathBuf>, cancel: &AtomicBool) -> Resul
         }
         let mut j = job.clone();
         j["action"] = json!("render");
+        // The follow-up similarity query needs the same explicit library
+        // as the batch. Individual jobs cannot override the batch source.
+        if let Some(source) = v.get("source") {
+            j["source"] = source.clone();
+        }
         match one(j, &cfg, cancel) {
             Ok(item) => rows.push(json!({"success":true,"result":item})),
             Err(e) => {
