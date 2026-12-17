@@ -370,20 +370,29 @@ fn scan_during_build_rechecks_changed_sources_once() {
     let index = db.timbre(None).unwrap();
     let (start, started) = std::sync::mpsc::channel::<()>();
     let (resume, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
     let first = db.timbre_sources(None).unwrap()[0].clone();
     index
-        .start(db.clone(), {
-            let count = std::sync::atomic::AtomicUsize::new(0);
+        .start_scoped(db.clone(), vec![], Scope::default(), {
+            let last = db.timbre_sources(None).unwrap().last().unwrap().id;
             move |s| {
-                if count.fetch_add(1, Ordering::AcqRel) == 16 {
+                if s.id == last {
                     start.send(()).unwrap();
-                    wait.recv_timeout(Duration::from_secs(10)).unwrap();
+                    wait.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(10))
+                        .unwrap();
                 }
                 open(s)
             }
         })
         .unwrap();
     started.recv_timeout(Duration::from_secs(10)).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while index.control(Action::Status).unwrap().checked < 16 {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
     sample(Path::new(&first.path), &[200., 310., 400., 500., 700.]);
     ScanService::new(db.clone())
         .scan(
@@ -631,6 +640,7 @@ fn style_batch_continues_inside_one_file() {
     index.build(&*db, open, &cancel).unwrap();
     let total = index.style_status().unwrap().total;
     assert!(total > 12);
+    let mut split_seen = false;
     let mut after = 0;
     let mut count = 0;
     loop {
@@ -639,6 +649,9 @@ fn style_batch_continues_inside_one_file() {
             break;
         }
         assert!(batch.spectra.len() <= BATCH && batch.skipped == 0);
+        let partial:bool=index.style_connection().unwrap().query_row("SELECT EXISTS (SELECT 1 FROM embeddings WHERE token=?1 AND length(data)+quota*128<expected*128)",[&batch.token],|r|r.get(0)).unwrap();
+        assert_eq!(batch.prefetch, !partial);
+        split_seen |= partial;
         after = batch.next;
         let job = Submit {
             model: MODEL.into(),
@@ -648,6 +661,7 @@ fn style_batch_continues_inside_one_file() {
         count += index.style_submit(&*db, &job, open).unwrap() as u64;
         assert!(count <= total);
     }
+    assert!(split_seen);
     assert_eq!(count, total);
     assert_eq!(index.style_status().unwrap().indexed, total);
 }
@@ -822,4 +836,184 @@ fn assist_album_scope_keyword_feedback_and_bounded_previews() {
     );
     req.hints.scope.album_id = Some(album);
     assert!(idx.assist(&*db, &req, open, &cancel).is_err());
+}
+
+#[test]
+#[ignore = "timing probe with simulated per-open SMB delay, no network access"]
+fn timbre_pipeline_probe() {
+    use audiolib_core::style::{MODEL, Submit, Vector};
+    use std::time::Instant;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("wav");
+    fs::create_dir(&root).unwrap();
+    for i in 0..32 {
+        let hz = 230. + 20. * i as f32;
+        sample(
+            &root.join(format!("{i:02}.wav")),
+            &vec![hz; if i % 11 == 0 { 10 } else { 1 }],
+        );
+    }
+    let db = Arc::new(SqliteProvider::open(&dir.path().join("index.db")).unwrap());
+    ScanService::new(db.clone())
+        .scan(
+            &root,
+            &ScanOptions {
+                workers: 1,
+                ..Default::default()
+            },
+            &ScanCancellation::default(),
+            |_| {},
+        )
+        .unwrap();
+    let index = db.timbre(None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let slow = |s: &Source| {
+        std::thread::sleep(Duration::from_millis(25));
+        open(s)
+    };
+    let start = Instant::now();
+    let (ready, gate) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel();
+    let held = Mutex::new(Some(wait));
+    let job = index
+        .start_scoped(db.clone(), vec![], Scope::default(), move |s| {
+            let first = held.lock().unwrap().take();
+            if let Some(rx) = first {
+                ready.send(()).unwrap();
+                rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            slow(s)
+        })
+        .unwrap()
+        .job
+        .unwrap();
+    gate.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(
+        index
+            .style_claim_in(&*db, 0, Some(&job), slow, &cancel)
+            .unwrap()
+            .done
+    );
+    go.send(()).unwrap();
+    while index.control(Action::Status).unwrap().running {
+        assert!(start.elapsed() < Duration::from_secs(180));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let p = index.control(Action::Status).unwrap();
+    assert_eq!((p.indexed, p.failed), (32, 0));
+    let dsp_ms = start.elapsed().as_millis();
+    let mut spectra = Vec::new();
+    let mut cursor = 0;
+    let mut count = 0;
+    loop {
+        let batch = index
+            .style_claim_in(&*db, cursor, Some(&job), slow, &cancel)
+            .unwrap();
+        assert_eq!(batch.skipped, 0);
+        if batch.done {
+            break;
+        }
+        cursor = batch.next;
+        spectra.extend(batch.spectra.iter().cloned());
+        let input = Submit {
+            model: MODEL.into(),
+            token: batch.token,
+            vectors: vec![Vector(vec![127; 128]); batch.spectra.len()],
+        };
+        count += index.style_submit(&*db, &input, slow).unwrap();
+    }
+    let total = start.elapsed().as_millis();
+    assert_eq!(count as u64, p.representatives);
+    let conn = index.connection().unwrap();
+    let mut items = db.timbre_sources(None).unwrap();
+    items.sort_by_key(|s| s.id);
+    assert_eq!(spectra.len(), items.len());
+    let mut keyed = items.into_iter().zip(spectra).collect::<Vec<_>>();
+    keyed.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
+    let mut digest = Sha256::new();
+    for (source, spectrum) in keyed {
+        let (heads, tails): (Vec<u8>, Vec<u8>) = conn
+            .query_row(
+                "SELECT heads,tails FROM sounds WHERE id=?1",
+                [source.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(heads.len(), codec::FULL);
+        digest.update(spectrum);
+        digest.update(heads);
+        digest.update(tails);
+    }
+    eprintln!(
+        "probe files=32 vectors={count} dsp_ms={dsp_ms} style_ms={} total_ms={total} digest={:x}",
+        total - dsp_ms,
+        digest.finalize()
+    );
+}
+
+#[test]
+fn joint_handoff_preserves_spectra_rechecks_changed_files_and_drains() {
+    let (dir, db) = fixture();
+    let index = db.timbre(None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let (dsp, ()) = index
+        .build_joint(&*db, vec![], Scope::default(), open, &cancel, |job| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            while index.control(Action::Status)?.running {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let sources = db.timbre_sources(None)?;
+            assert_eq!(index.handoff().len(), 3);
+            sample(&dir.path().join("clips/01.wav"), &[707., 200.]);
+            let cached = index.style_claim_in(&*db, 0, Some(job), open, &cancel)?;
+            assert_eq!((cached.skipped, cached.spectra.len()), (1, 3));
+            assert_eq!(index.handoff().len(), 1);
+            let missing = sources.iter().find(|s| s.path.ends_with("01.wav")).unwrap();
+            assert!(
+                index
+                    .handoff()
+                    .take(job, missing.id, "wrong-version", 0)
+                    .is_none()
+            );
+            let release = |token| {
+                index.style_submit(
+                    &*db,
+                    &audiolib_core::style::Submit {
+                        token,
+                        model: audiolib_core::style::MODEL.into(),
+                        vectors: vec![],
+                    },
+                    open,
+                )
+            };
+            release(cached.token)?;
+            let uncached = index.style_claim_in(&*db, 0, Some(job), open, &cancel)?;
+            assert_eq!(cached.spectra, uncached.spectra);
+            release(uncached.token)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(dsp.indexed, 3);
+    assert_eq!(index.style_status().unwrap().leased, 0);
+    assert_eq!(index.handoff().len(), 0);
+}
+
+#[test]
+fn joint_consumer_failure_cancels_and_releases_the_local_job() {
+    let (_dir, db) = fixture();
+    let index = db.timbre(None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let fail = index.build_joint(
+        &*db,
+        vec![],
+        Scope::default(),
+        open,
+        &cancel,
+        |_| -> Result<()> { Err(Error::Validation("fixture model unavailable".into())) },
+    );
+    assert!(matches!(fail, Err(Error::Validation(_))));
+    assert!(!index.control(Action::Status).unwrap().running);
+    assert_eq!(index.build(&*db, open, &cancel).unwrap().indexed, 3);
+    assert_eq!(index.handoff().len(), 0);
 }

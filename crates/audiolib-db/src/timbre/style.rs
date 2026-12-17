@@ -340,7 +340,7 @@ impl Index {
         &self,
         db: &dyn DataProvider,
         after: i64,
-        open: impl Fn(&Source) -> Result<File>,
+        open: impl Fn(&Source) -> Result<File> + Sync,
         cancel: &AtomicBool,
     ) -> Result<api::Batch> {
         self.style_claim_in(db, after, None, open, cancel)
@@ -351,7 +351,7 @@ impl Index {
         db: &dyn DataProvider,
         after: i64,
         job: Option<&str>,
-        open: impl Fn(&Source) -> Result<File>,
+        open: impl Fn(&Source) -> Result<File> + Sync,
         cancel: &AtomicBool,
     ) -> Result<api::Batch> {
         if after < 0 {
@@ -360,41 +360,53 @@ impl Index {
         check(cancel)?;
         let (token, tasks, mut next) = self.reserve_style(after, job)?;
         let done = tasks.is_empty();
-        let mut skipped = 0;
-        let mut spectra = Vec::new();
-        // Keep task and vector order identical to the ticket even when a later file finishes first.
-        let result = std::thread::scope(|scope| -> Result<()> {
-            let mut jobs = std::collections::VecDeque::new();
-            let mut tasks = tasks.into_iter();
-            loop {
-                while jobs.len() < concurrency() {
-                    let Some(task) = tasks.next() else {
-                        break;
-                    };
-                    check(cancel)?;
-                    let file = verified_file(db, task.id, &task.stamp, Some(task.mtime), &open);
-                    let worker = std::thread::Builder::new()
-                        .name("timbre-mel".into())
-                        .spawn_scoped(scope, move || {
-                            audiolib_audio::timbre::style::spectra(file?, &task.ranges, cancel)
-                        })?;
-                    jobs.push_back((task.id, worker));
+        // With a split file, this cursor can advance only after the current ticket is submitted.
+        let prefetch = tasks.last().is_some_and(|t| next >= t.id);
+        if let Some(id) = job {
+            let state = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+            if state.job.as_deref() == Some(id) && !state.cancelled {
+                if !state.running && done {
+                    *self.handoff() = Default::default();
+                } else if state.running {
+                    self.handoff().follow(id);
                 }
-                let Some((id, worker)) = jobs.pop_front() else {
-                    break;
-                };
-                match worker.join().map_err(|_| invalid())? {
-                    Ok(mut items) => spectra.append(&mut items),
+            }
+        }
+        let mut skipped = 0;
+        // Validate the current path, permissions, stamp and physical version even on a RAM hit.
+        // No SQLite writer is held during opens, decoding, or the ordered gather.
+        let mut parts = vec![Vec::new(); tasks.len()];
+        let result = pipeline::parallel(
+            "timbre-mel",
+            &tasks,
+            |task| {
+                check(cancel)?;
+                let file = verified_file(db, task.id, &task.stamp, Some(task.mtime), &open);
+                Ok(file.and_then(|file| {
+                    if let Some(wav) =
+                        job.and_then(|j| self.handoff().take(j, task.id, &task.stamp, task.mtime))
+                    {
+                        wav.spectra(&task.ranges, cancel)
+                    } else {
+                        audiolib_audio::timbre::style::spectra(file, &task.ranges, cancel)
+                    }
+                }))
+            },
+            |slot, result| {
+                match result {
+                    Ok(items) => parts[slot] = items,
                     Err(Error::Cancelled) => return Err(Error::Cancelled),
                     Err(_) => {
+                        let id = tasks[slot].id;
                         self.release(&token, Some(id))?;
                         skipped += 1;
                         next = next.max(id);
                     }
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            },
+        )
+        .and_then(|_| check(cancel));
         if let Err(err) = result {
             self.release(&token, None)?;
             return Err(err);
@@ -404,7 +416,8 @@ impl Index {
             next,
             done,
             skipped,
-            spectra,
+            prefetch,
+            spectra: parts.into_iter().flatten().collect(),
         })
     }
     fn release(&self, token: &str, id: Option<i64>) -> Result<()> {
@@ -416,7 +429,7 @@ impl Index {
         &self,
         db: &dyn DataProvider,
         input: &api::Submit,
-        open: impl Fn(&Source) -> Result<File>,
+        open: impl Fn(&Source) -> Result<File> + Sync,
     ) -> Result<usize> {
         api::check_model(&input.model)?;
         if uuid::Uuid::parse_str(&input.token).is_err() || input.vectors.len() > BATCH {
@@ -434,9 +447,12 @@ impl Index {
         if tasks.iter().map(|v| v.3).sum::<usize>() != input.vectors.len() {
             return Err(stale());
         }
-        for (id, key, mtime, _) in &tasks {
-            verified_file(db, *id, key, Some(*mtime), &open)?;
-        }
+        pipeline::parallel(
+            "timbre-verify",
+            &tasks,
+            |(id, key, mtime, _)| verified_file(db, *id, key, Some(*mtime), &open).map(drop),
+            |_, ()| Ok(()),
+        )?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;

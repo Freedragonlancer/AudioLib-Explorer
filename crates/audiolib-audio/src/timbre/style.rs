@@ -77,6 +77,15 @@ fn spectrum_with_info(
     range: Range,
     cancel: &AtomicBool,
 ) -> Result<String> {
+    spectrum_from_decoder(Decoder::open_analysis(file, info)?, range, cancel)
+}
+
+pub(super) fn spectrum_from_decoder(
+    decoder: Decoder,
+    range: Range,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    let info = &decoder.info;
     let rate = info.metadata.sample_rate;
     let channels = usize::from(info.metadata.channels);
     let end = if range.end == 0 {
@@ -93,7 +102,6 @@ fn spectrum_with_info(
             "Invalid Style 128 source interval".into(),
         ));
     }
-    let decoder = Decoder::open_analysis(file, info)?;
     let end = end.min(range.start.saturating_add(u64::from(rate) * 10));
     let mut reader = ResampledDecoder::new_bounded(decoder, RATE48 as u32, range.start, end)?;
     let mut samples = Vec::with_capacity(WINDOW48);

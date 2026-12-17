@@ -1,5 +1,6 @@
 // crates/audiolib-remote/src/style.rs
 //! Local inference only. Neither HTTP nor a database can supply model paths or executable code.
+mod pipeline;
 use audiolib_core::{Error, Result, style::*};
 use ort::{ep, session::Session, value::Tensor};
 use std::{path::PathBuf, sync::OnceLock};
@@ -208,7 +209,7 @@ impl Target<'_> {
                 }),
                 None => Err(fail("Unknown audio job")),
             },
-            Self::Server(client) => client.style_status_in(scope).map_err(fail),
+            Self::Server(client) => pipeline::remote(|| client.style_status_in(scope)),
         }
     }
     fn submit(self, job: &Submit) -> Result<usize> {
@@ -216,7 +217,7 @@ impl Target<'_> {
             Self::Local(db, roots) => db
                 .existing_timbre(None)?
                 .style_submit(db, job, |s| local_file(s, roots)),
-            Self::Server(client) => client.style_submit(job).map_err(fail),
+            Self::Server(client) => pipeline::remote(|| client.style_submit(job)),
         }
     }
     /// Resume missing rows only. A paused worker holds no tickets or SQLite locks.
@@ -245,7 +246,7 @@ impl Target<'_> {
         use audiolib_core::timbre::Action;
         let p = match self {
             Self::Local(db, _) => db.existing_timbre(None)?.control(Action::Status)?,
-            Self::Server(c) => c.timbre_control(Action::Status).map_err(fail)?,
+            Self::Server(c) => pipeline::remote(|| c.timbre_control(Action::Status))?,
         };
         if p.job.as_deref() != Some(job) || p.cancelled {
             return Err(Error::Cancelled);
@@ -290,115 +291,115 @@ impl Target<'_> {
             return Ok(work);
         }
         progress(&work);
-        let mut encoder: Option<Encoder> = None;
-        let mut after = 0;
-        let mut checked = None;
-        let mut last_coverage = Instant::now();
-        let mut drained = false;
-        let mut waiting = false;
-        let mut published = 0;
-        loop {
-            alive(cancel)?;
-            if paused.load(Ordering::Acquire) {
-                // Finish the in-flight ticket, then take a fresh denominator exactly once.
-                // The DSP job may have published many more clips since the last poll.
-                work.coverage = self.coverage(scope)?;
-                progress(&work);
-                while paused.load(Ordering::Acquire) {
-                    alive(cancel)?;
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                checked = None;
-            }
-            if let Some(job) = scope
-                && checked.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(2))
-            {
-                let p = self.job_state(job)?;
-                if p.paused {
-                    std::thread::sleep(Duration::from_millis(750));
-                    continue;
-                }
-                let refresh_total = p.updated != published
-                    && (work.coverage.indexed >= work.coverage.total
-                        || work.coverage.total < 10000);
-                if p.updated != published {
-                    waiting = false;
-                    published = p.updated;
-                }
-                let just_finished = !p.running && !drained;
-                if just_finished {
-                    // Revisit the prefix once: earlier missing IDs can be committed after later cached IDs.
-                    drained = true;
-                    after = 0;
-                }
-                checked = Some(Instant::now());
-                if refresh_total
-                    || last_coverage.elapsed() >= Duration::from_secs(6)
-                    || just_finished
-                {
-                    waiting = false;
+        pipeline::run(self, scope, cancel, |queue| {
+            let mut encoder: Option<Encoder> = None;
+            let mut after = 0;
+            let mut checked = None;
+            let mut last_coverage = Instant::now();
+            let mut drained = false;
+            let mut waiting = false;
+            let mut published = 0;
+            loop {
+                alive(cancel)?;
+                if paused.load(Ordering::Acquire) {
+                    queue.discard()?;
+                    // Finish the in-flight ticket, then take a fresh denominator exactly once.
+                    // The DSP job may have published many more clips since the last poll.
                     work.coverage = self.coverage(scope)?;
-                    last_coverage = Instant::now();
                     progress(&work);
+                    while paused.load(Ordering::Acquire) {
+                        alive(cancel)?;
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    checked = None;
                 }
-            }
-            if waiting && !drained {
-                // A caught-up worker only needs another claim after publication or a periodic
-                // retry, e.g. for an expired lease. Do not repeatedly scan a cached suffix.
-                std::thread::sleep(Duration::from_millis(200));
-                continue;
-            }
-            let batch = match self {
-                Self::Local(db, roots) => db.existing_timbre(None)?.style_claim_in(
-                    db,
-                    after,
-                    scope,
-                    |s| local_file(s, roots),
-                    cancel,
-                )?,
-                Self::Server(client) => client.style_claim_in(after, scope).map_err(fail)?,
-            };
-            if batch.done {
-                if scope.is_some() && !drained {
-                    waiting = true;
+                if let Some(job) = scope
+                    && checked.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(2))
+                {
+                    let p = self.job_state(job)?;
+                    if p.paused {
+                        queue.discard()?;
+                        std::thread::sleep(Duration::from_millis(750));
+                        continue;
+                    }
+                    let refresh_total = p.updated != published
+                        && (work.coverage.indexed >= work.coverage.total
+                            || work.coverage.total < 10000);
+                    if p.updated != published {
+                        waiting = false;
+                        published = p.updated;
+                    }
+                    let just_finished = !p.running && !drained;
+                    if just_finished {
+                        // Revisit the prefix once: earlier missing IDs can be committed after later cached IDs.
+                        queue.discard()?;
+                        drained = true;
+                        after = 0;
+                    }
+                    checked = Some(Instant::now());
+                    if refresh_total
+                        || last_coverage.elapsed() >= Duration::from_secs(6)
+                        || just_finished
+                    {
+                        waiting = false;
+                        work.coverage = self.coverage(scope)?;
+                        last_coverage = Instant::now();
+                        progress(&work);
+                    }
+                }
+                if waiting && !drained {
+                    // A caught-up worker only needs another claim after publication or a periodic
+                    // retry, e.g. for an expired lease. Do not repeatedly scan a cached suffix.
+                    std::thread::sleep(Duration::from_millis(200));
                     continue;
                 }
-                break;
-            }
-            after = batch.next;
-            work.skipped += u64::from(batch.skipped);
-            if !batch.spectra.is_empty() {
-                let mut job = Submit {
-                    model: MODEL.into(),
-                    token: batch.token,
-                    vectors: vec![],
-                };
-                let result = (|| {
+                let mut ticket = queue.next(after)?;
+                alive(cancel)?;
+                if paused.load(Ordering::Acquire) {
+                    continue;
+                }
+                let batch = &ticket.batch;
+                if batch.done {
+                    if scope.is_some() && !drained {
+                        waiting = true;
+                        continue;
+                    }
+                    break;
+                }
+                after = batch.next;
+                work.skipped += u64::from(batch.skipped);
+                if !batch.spectra.is_empty() {
                     if encoder.is_none() {
                         encoder = Some(Encoder::open()?);
                     }
                     let encoder = encoder.as_mut().unwrap();
-                    for s in batch.spectra {
+                    // A split file must finish before its continuation can be leased.
+                    if batch.prefetch && !paused.load(Ordering::Acquire) {
+                        queue.request(after)?;
+                    }
+                    let mut job = Submit {
+                        model: MODEL.into(),
+                        token: batch.token.clone(),
+                        vectors: Vec::with_capacity(batch.spectra.len()),
+                    };
+                    for s in &batch.spectra {
                         alive(cancel)?;
                         work.spectrum_bytes += s.len() as u64;
-                        job.vectors.push(encoder.encode(&s)?);
+                        job.vectors.push(encoder.encode(s)?);
                     }
                     alive(cancel)?;
-                    self.submit(&job)
-                })();
-                let n = result.inspect_err(|_| {
-                    job.vectors.clear();
-                    let _ = self.submit(&job);
-                })? as u64;
-                work.processed += n;
-                work.coverage.indexed += n;
-                work.coverage.total = work.coverage.total.max(work.coverage.indexed);
-                work.backend = encoder.as_ref().unwrap().backend();
+                    let n = self.submit(&job)? as u64;
+                    ticket.submitted = true;
+                    work.processed += n;
+                    work.coverage.indexed += n;
+                    work.coverage.total = work.coverage.total.max(work.coverage.indexed);
+                    work.backend = encoder.backend();
+                }
+                progress(&work);
             }
-            progress(&work);
-        }
-        work.coverage = self.coverage(scope)?;
-        Ok(work)
+            work.coverage = self.coverage(scope)?;
+            Ok(work)
+        })
     }
     /// Use stored library references directly. External WAVs and new selections stay on the client for inference.
     pub fn search(

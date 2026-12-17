@@ -147,6 +147,13 @@ impl Decoder {
         Self::open_file_with_buffer(file, info, 512 * 1024)
     }
 
+    /// Use the same decoder and frame math for a bounded, already validated WAV in RAM.
+    pub(crate) fn open_analysis_bytes(bytes: &Arc<[u8]>, info: WavInfo) -> Result<Self> {
+        Self::open_prepared(info, None, || {
+            Ok((Box::new(Cursor::new(bytes.clone())), bytes.len() as u64))
+        })
+    }
+
     fn open_file_with_buffer(file: std::fs::File, info: WavInfo, capacity: usize) -> Result<Self> {
         let len = file.metadata()?.len();
         Self::open_prepared(info, None, || {

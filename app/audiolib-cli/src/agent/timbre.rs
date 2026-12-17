@@ -66,6 +66,17 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
         } else {
             serde_json::from_value(input["action"].clone())?
         };
+        if joint && client.is_none() {
+            let (dsp, style) = lib.db.timbre(None)?.build_joint(
+                &lib.db,
+                lib.cfg.allowed_scan_roots.clone(),
+                selection,
+                open,
+                cancel,
+                |job| target.follow(job, cancel, &false.into(), |_| {}),
+            )?;
+            return Ok(json!({"dsp":dsp,"style":style,"source_key":lib.key}));
+        }
         let status = if let Some(c) = &client {
             if build {
                 c.timbre_build_selected(selection, None)?
@@ -86,17 +97,13 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
             ensure!(action == Action::Status, "INVALID_INPUT: no active index");
             Default::default()
         };
-        if joint {
+        if let Some(c) = client.as_ref().filter(|_| joint) {
             let job = status
                 .job
                 .as_deref()
                 .context("Upgrade server to use joint indexing")?;
             let style = target.follow(job, cancel, &false.into(), |_| {})?;
-            let dsp = if let Some(c) = client {
-                c.timbre_control(Action::Status)?
-            } else {
-                status
-            };
+            let dsp = c.timbre_control(Action::Status)?;
             return Ok(json!({"dsp":dsp,"style":style,"source_key":lib.key}));
         }
         return Ok(json!(status));
