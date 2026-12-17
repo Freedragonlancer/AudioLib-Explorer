@@ -21,6 +21,8 @@
 - 改进目录定位和单击展开，支持本轮已听音效的预览波形变色和重置。
 - Agent CLI 新增离线合成与再合成，更新 DSP 工具和技能说明。REAPER 选区查找可使用[配套脚本](https://github.com/Freedragonlancer/AudioLib-Explorer/blob/v1.7.0/tools/reaper/AudioLib%20-%20Find%20similar%20sounds.lua)。
 
+[下载 1.7.0](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.0) · [1.7.0 发布记录](Rust_Release_1.7.0.md)
+
 # 1.6.1 桌面刷新、Waveform 绘制与 Agent 技能更新
 
 程序 1.6.1 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
