@@ -168,6 +168,8 @@ AudioLibCli agent audio_compare --refs $a0 --refs $like
 
 ### 兼容命令
 
+查询 `audio_index_status` 时，`style.indexed` 为已写入的真实向量数，`style.total` 为当前可编码代表数，`style.quiet` 单独表示近静音数量。旧服务端缺失该字段时按 0 处理。联合任务完成后的 `style.coverage` 使用相同口径。未解决的暂时错误仍记入任务的 `skipped`。客户端已对短时繁忙做有限退避，最终收到 `BUSY` 时应等待后再试，避免重复启动建库。
+
 `agent timbre` 用音频查找相似片段。先在已有库执行一次 `build`，用 `status` 确认覆盖情况。与 `search` 的关键词条件及排序独立。用 `agent describe timbre` 读取请求结构。下例的库、文件与引用均需换成本机的有效值。
 
 ```powershell

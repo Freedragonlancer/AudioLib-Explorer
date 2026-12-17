@@ -6,7 +6,11 @@ use std::time::Duration;
 
 // Only an explicit negative response is retryable. A transport failure may hide a
 // successful write and must never cause a second claim or submit.
-pub(super) fn remote<T>(mut request: impl FnMut() -> crate::Result<T>) -> Result<T> {
+pub(super) fn remote<T>(request: impl FnMut() -> crate::Result<T>) -> Result<T> {
+    retry_busy(request).map_err(Error::from)
+}
+
+pub(crate) fn retry_busy<T>(mut request: impl FnMut() -> crate::Result<T>) -> crate::Result<T> {
     for backoff in [100u64, 250, 500] {
         match request() {
             Err(crate::RemoteError::Busy { retry_after, .. }) if retry_after.unwrap_or(0) <= 1 => {
@@ -16,10 +20,10 @@ pub(super) fn remote<T>(mut request: impl FnMut() -> crate::Result<T>) -> Result
                     backoff
                 }));
             }
-            other => return other.map_err(fail),
+            other => return other,
         }
     }
-    request().map_err(fail)
+    request()
 }
 
 pub(super) struct Ticket<'a> {
@@ -130,6 +134,13 @@ mod tests {
     }
     #[test]
     fn only_retry_explicit_busy_replies() {
+        let rejected: Result<()> = remote(|| {
+            Err(crate::RemoteError::Busy {
+                message: "queued".into(),
+                retry_after: Some(3),
+            })
+        });
+        assert!(matches!(rejected, Err(Error::Busy(_))));
         let mut attempts = 0;
         let ok = remote(|| {
             attempts += 1;

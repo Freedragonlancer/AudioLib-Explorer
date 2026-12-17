@@ -583,3 +583,97 @@ async fn prefetched_tickets_release_on_cancel_and_pause_over_http() {
     serving.await.unwrap();
     state.shutdown(Duration::from_secs(4)).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timbre_previews_and_status_remain_available_during_claim_and_submit() {
+    use audiolib_core::{
+        similarity::Clips,
+        style::{MODEL, Submit, Vector},
+    };
+    let (_root, _cfg, state) = setup_count("all", 16);
+    let db = state.provider().clone();
+    let index = db.timbre(Some(state.library_id())).unwrap();
+    let open = |s: &timbre::Source| Ok(fs::File::open(&s.path)?);
+    let cancel = AtomicBool::new(false);
+    index.build(&*db, open, &cancel).unwrap();
+    let source = db.timbre_sources(None).unwrap().remove(0);
+    let first = index.style_claim(&*db, 0, open, &cancel).unwrap();
+    assert_eq!(first.spectra.len(), 8);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(serve(
+        listener,
+        router(state.clone()),
+        async {
+            let _ = stopped.await;
+        },
+        ServeOptions {
+            shutdown_grace: Duration::from_secs(2),
+            ..Default::default()
+        },
+    ));
+    let library = state.library_id().to_owned();
+    tokio::task::spawn_blocking(move || {
+        let c = RemoteClient::new(&url, TEST_TOKEN)
+            .unwrap()
+            .with_library_id(&library)
+            .unwrap();
+        let reference = Reference {
+            id: source.id,
+            stamp: stamp(&source),
+            range: Range::default(),
+        };
+        let mut query = Query::new(Options::default());
+        query.refs.push(reference.clone());
+        let clips = Clips {
+            refs: vec![reference],
+            preview_ms: Some(150),
+        };
+        let barrier = std::sync::Barrier::new(5);
+        let submit = Submit {
+            model: MODEL.into(),
+            token: first.token,
+            vectors: vec![Vector(vec![127; 128]); 8],
+        };
+        let batch = std::thread::scope(|scope| {
+            let prepare = scope.spawn(|| {
+                barrier.wait();
+                c.style_claim(first.next).unwrap()
+            });
+            let commit = scope.spawn(|| {
+                barrier.wait();
+                c.style_submit(&submit).unwrap()
+            });
+            let status = scope.spawn(|| {
+                barrier.wait();
+                c.style_status().unwrap()
+            });
+            let preview = scope.spawn(|| {
+                barrier.wait();
+                c.audio_clips(&clips).unwrap()
+            });
+            barrier.wait();
+            let hits = c.timbre_search(&query).unwrap();
+            assert!(!hits.is_empty());
+            assert_eq!(preview.join().unwrap().len(), 1);
+            assert_eq!(status.join().unwrap().total, 16);
+            assert_eq!(commit.join().unwrap(), 8);
+            prepare.join().unwrap()
+        });
+        assert_eq!(batch.spectra.len(), 8);
+        c.style_submit(&Submit {
+            token: batch.token,
+            vectors: vec![],
+            ..submit
+        })
+        .unwrap();
+        let totals = c.style_status().unwrap();
+        assert_eq!((totals.indexed, totals.leased), (8, 0));
+    })
+    .await
+    .unwrap();
+    let _ = stop.send(());
+    serving.await.unwrap();
+    state.shutdown(Duration::from_secs(4)).unwrap();
+}

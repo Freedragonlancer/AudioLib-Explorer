@@ -363,6 +363,29 @@ async fn require_bearer(
         .get::<axum::extract::MatchedPath>()
         .is_some_and(|path| managed_route(request.method(), path.as_str()));
     let authorized = if managed {
+        // A prefetch and the preceding submit may arrive on different sockets at
+        // the same time. Serialize only their short settings-lease admission. No
+        // operation waits here holding an OS lock, nor is the policy check skipped.
+        static STYLE_ADMISSION: AudioLane = AudioLane::new(1);
+        let _turn = if request
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .is_some_and(|p| {
+                [
+                    "/timbre/style/claim",
+                    "/timbre/style/submit",
+                    "/timbre/jobs",
+                ]
+                .iter()
+                .any(|suffix| p.as_str().ends_with(suffix))
+            }) {
+            match STYLE_ADMISSION.enter().await {
+                Ok(permit) => Some(permit),
+                Err(err) => return err.into_response(),
+            }
+        } else {
+            None
+        };
         // Delegate before the old in-memory bearer check: another instance may
         // have either tightened or relaxed both policies since this one loaded them.
         authorize_managed(
@@ -1215,7 +1238,36 @@ async fn timbre_job(
     .await
     .map(Json)
 }
-static TIMBRE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+// A prefetch can overlap the preceding submit. Neither may take the last
+// interactive permit, and a preview must not have to wait for a large search.
+struct AudioLane {
+    active: tokio::sync::Semaphore,
+    queued: tokio::sync::Semaphore,
+}
+impl AudioLane {
+    const fn new(width: usize) -> Self {
+        Self {
+            active: tokio::sync::Semaphore::const_new(width),
+            queued: tokio::sync::Semaphore::const_new(4),
+        }
+    }
+    async fn enter(&self) -> Result<tokio::sync::SemaphorePermit<'_>, ApiError> {
+        let busy = || ApiError::from(audiolib_core::Error::Busy("Audio search busy".into()));
+        if let Ok(permit) = self.active.try_acquire() {
+            return Ok(permit);
+        }
+        let _waiting = self.queued.try_acquire().map_err(|_| busy())?;
+        tokio::time::timeout(std::time::Duration::from_millis(600), self.active.acquire())
+            .await
+            .map_err(|_| busy())?
+            .map_err(|_| busy())
+    }
+}
+static AUDIO_SEARCH: AudioLane = AudioLane::new(2);
+static AUDIO_PREVIEW: AudioLane = AudioLane::new(1);
+static AUDIO_STATUS: AudioLane = AudioLane::new(1);
+static STYLE_CLAIM: AudioLane = AudioLane::new(1);
+static STYLE_SUBMIT: AudioLane = AudioLane::new(1);
 use audiolib_core::style as style_api;
 
 #[derive(Deserialize)]
@@ -1229,9 +1281,7 @@ async fn style_status(
     Query(scope): Query<StyleScope>,
 ) -> Result<Json<style_api::Coverage>, ApiError> {
     require_timbre_binding(&headers)?;
-    let permit = TIMBRE_SLOTS
-        .try_acquire()
-        .map_err(|_| ApiError::from(audiolib_core::Error::Busy("Audio search busy".into())))?;
+    let permit = AUDIO_STATUS.enter().await?;
     blocking(move || {
         let _permit = permit;
         match state.provider().migrate_timbre(Some(state.library_id()))? {
@@ -1248,6 +1298,7 @@ async fn style_status(
 }
 
 async fn style_request<I: DeserializeOwned + Send + 'static, O: Send + 'static>(
+    lane: &'static AudioLane,
     state: AppState,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -1256,9 +1307,7 @@ async fn style_request<I: DeserializeOwned + Send + 'static, O: Send + 'static>(
     + 'static,
 ) -> Result<Json<O>, ApiError> {
     require_timbre_binding(&headers)?;
-    let permit = TIMBRE_SLOTS
-        .try_acquire()
-        .map_err(|_| ApiError::from(audiolib_core::Error::Busy("Audio search busy".into())))?;
+    let permit = lane.enter().await?;
     let body = body.map_err(|_| ApiError::validation("Invalid audio query body"))?;
     if body.len() > 65536 {
         return Err(ApiError::validation("Audio query exceeds 64 KiB"));
@@ -1281,6 +1330,7 @@ async fn style_claim(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<style_api::Batch>, ApiError> {
     style_request(
+        &STYLE_CLAIM,
         state,
         headers,
         body,
@@ -1303,6 +1353,7 @@ async fn style_submit(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<usize>, ApiError> {
     style_request(
+        &STYLE_SUBMIT,
         state,
         headers,
         body,
@@ -1318,6 +1369,7 @@ async fn style_seed(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<style_api::Seed>, ApiError> {
     style_request(
+        &AUDIO_SEARCH,
         state,
         headers,
         body,
@@ -1339,6 +1391,7 @@ async fn style_search(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Vec<audiolib_core::timbre::Hit>>, ApiError> {
     style_request(
+        &AUDIO_SEARCH,
         state,
         headers,
         body,
@@ -1360,6 +1413,7 @@ async fn timbre_assist(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<similarity_api::Response>, ApiError> {
     style_request(
+        &AUDIO_SEARCH,
         state,
         headers,
         body,
@@ -1380,9 +1434,7 @@ async fn timbre_clips(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Vec<similarity_api::Clip>>, ApiError> {
     require_timbre_binding(&headers)?;
-    let permit = TIMBRE_SLOTS
-        .try_acquire()
-        .map_err(|_| ApiError::from(audiolib_core::Error::Busy("Audio search busy".into())))?;
+    let permit = AUDIO_PREVIEW.enter().await?;
     let bytes = body.map_err(|_| ApiError::validation("Invalid audio query body"))?;
     if bytes.len() > 65536 {
         return Err(ApiError::validation("Audio query exceeds 64 KiB"));
@@ -1409,6 +1461,7 @@ async fn timbre_map(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<style_api::Map>, ApiError> {
     style_request(
+        &AUDIO_SEARCH,
         state,
         headers,
         body,
@@ -1429,9 +1482,7 @@ async fn timbre_search(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Vec<audiolib_core::timbre::Hit>>, ApiError> {
     require_timbre_binding(&headers)?;
-    let permit = TIMBRE_SLOTS
-        .try_acquire()
-        .map_err(|_| ApiError::from(audiolib_core::Error::Busy("Audio search busy".into())))?;
+    let permit = AUDIO_SEARCH.enter().await?;
     let body = body.map_err(|_| ApiError::validation("Invalid audio query body"))?;
     if body.len() > 65536 {
         return Err(ApiError::validation("Audio query exceeds 64 KiB"));
@@ -3676,5 +3727,33 @@ mod tests {
             filename_token("\u{7f}\0\"\n")
         );
         assert!(HeaderValue::from_str(&header).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod timbre_lane_tests {
+    use super::*;
+    #[tokio::test]
+    async fn simultaneous_style_claim_and_submit_leave_status_preview_and_search_available() {
+        let _claim = STYLE_CLAIM.enter().await.unwrap();
+        let _submit = STYLE_SUBMIT.enter().await.unwrap();
+        let _search = AUDIO_SEARCH.enter().await.unwrap();
+        let _other = AUDIO_SEARCH.enter().await.unwrap();
+        let _clips = AUDIO_PREVIEW.enter().await.unwrap();
+        let _status = AUDIO_STATUS.enter().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn audio_wait_is_bounded_and_cancellation_releases_queue_capacity() {
+        let lane = AudioLane::new(1);
+        let occupied = lane.enter().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_millis(10), lane.enter())
+            .await
+            .unwrap_err();
+        assert_eq!(lane.queued.available_permits(), 4);
+        let queued = lane.queued.try_acquire_many(4).unwrap();
+        assert!(lane.enter().await.is_err());
+        drop((queued, occupied));
+        assert!(lane.enter().await.is_ok());
     }
 }

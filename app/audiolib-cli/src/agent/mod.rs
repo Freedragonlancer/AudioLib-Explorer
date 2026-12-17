@@ -100,6 +100,13 @@ fn code(e: &anyhow::Error) -> &'static str {
         Some(audiolib_core::Error::Busy(_)) => "BUSY",
         Some(audiolib_core::Error::NotFound(_)) => "NOT_FOUND",
         _ if e.is::<audiolib_ai::AiError>() => "AI_FAILED",
+        _ if matches!(
+            e.downcast_ref::<audiolib_remote::RemoteError>(),
+            Some(audiolib_remote::RemoteError::Busy { .. })
+        ) =>
+        {
+            "BUSY"
+        }
         _ if e.is::<audiolib_remote::RemoteError>() => "REMOTE_FAILED",
         _ if e.is::<std::io::Error>() => "IO_ERROR",
         _ => "OPERATION_FAILED",

@@ -6,7 +6,24 @@ use audiolib_core::timbre::{Hit, Match, Reference};
 use rusqlite::{OpenFlags, TransactionBehavior};
 use std::time::SystemTime;
 const APP: i64 = 0x414c5331;
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
+const SPARSE: &str = "ALTER TABLE embeddings ADD COLUMN quiet BLOB NOT NULL DEFAULT X'';";
+/// Little-endian, zero-based indices among DSP heads. No fake vectors enter the cosine bank.
+fn quiet_slots(bytes: &[u8], expected: usize) -> Result<Vec<usize>> {
+    if expected > codec::MAX_EVENTS || bytes.len() > 2 * expected || !bytes.len().is_multiple_of(2)
+    {
+        return Err(invalid());
+    }
+    let mut slots = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let i = u16::from_le_bytes([pair[0], pair[1]]) as usize;
+        if i >= expected || slots.last().is_some_and(|&last| last >= i) {
+            return Err(invalid());
+        }
+        slots.push(i);
+    }
+    Ok(slots)
+}
 const SCHEMA:&str="CREATE TABLE info(owner TEXT PRIMARY KEY,model TEXT NOT NULL,dsp INTEGER NOT NULL,epoch INTEGER NOT NULL) WITHOUT ROWID;
  CREATE TABLE embeddings(id INTEGER PRIMARY KEY,stamp TEXT NOT NULL,mtime INTEGER NOT NULL,expected INTEGER NOT NULL,data BLOB NOT NULL);";
 const UPGRADE: &str = "ALTER TABLE embeddings ADD COLUMN token TEXT;
@@ -49,13 +66,17 @@ fn check_schema(c: &Connection, owner: &str, v: i64) -> Result<(String, u32)> {
     }
     let extra:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view') OR (type='table' AND name NOT IN ('info','embeddings') AND name NOT LIKE 'sqlite_%'))",[],|r|r.get(0)).map_err(db_error)?;
     let expected = [
-        "id", "stamp", "mtime", "expected", "data", "token", "expires", "quota",
+        "id", "stamp", "mtime", "expected", "data", "token", "expires", "quota", "quiet",
     ];
     if extra
         || c.prepare("SELECT * FROM embeddings LIMIT 0")
             .map_err(db_error)?
             .column_names()
-            != expected[..if v == 1 { 5 } else { 8 }]
+            != expected[..match v {
+                1 => 5,
+                2 => 8,
+                _ => 9,
+            }]
         || c.prepare("SELECT * FROM info LIMIT 0")
             .map_err(db_error)?
             .column_names()
@@ -122,6 +143,9 @@ impl Index {
             let (_, dsp) = check_schema(&tx, &self.owner, v)?;
             if v == 1 {
                 tx.execute_batch(UPGRADE).map_err(db_error)?;
+            }
+            if v < 3 {
+                tx.execute_batch(SPARSE).map_err(db_error)?;
             }
             if dsp < timbre::VERSION {
                 tx.execute("DELETE FROM embeddings", []).map_err(db_error)?;
@@ -211,9 +235,9 @@ impl Index {
         let mut conn = self.style_connection()?;
         let (first, last) = self.bind_selection(&conn, job)?;
         let c = conn.transaction().map_err(db_error)?;
-        let (indexed,leased):(i64,i64)=c.query_row("SELECT coalesce(sum(length(e.data)/?1),0),coalesce(sum(CASE WHEN e.expires>?2 THEN e.quota ELSE 0 END),0)
+        let (indexed,leased,quiet):(i64,i64,i64)=c.query_row("SELECT coalesce(sum(length(e.data)/?1),0),coalesce(sum(CASE WHEN e.expires>?2 THEN e.quota ELSE 0 END),0),coalesce(sum(length(e.quiet)/2),0)
           FROM embeddings e JOIN dsp.sounds s ON s.id=e.id AND s.stamp=e.stamp AND s.mtime=e.mtime AND length(s.heads)=e.expected*?3 WHERE e.id BETWEEN ?4 AND ?5 AND in_build(e.id)",
-          params![WIDTH as i64,now(),codec::FULL as i64,first,last],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_error)?;
+          params![WIDTH as i64,now(),codec::FULL as i64,first,last],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(db_error)?;
         let total: i64 = if job.is_some() {
             c.query_row(
                 "SELECT coalesce(sum(length(heads)),0)/?1 FROM dsp.sounds WHERE id BETWEEN ?2 AND ?3 AND in_build(id)",
@@ -223,7 +247,8 @@ impl Index {
         } else {
             c.query_row("SELECT head_bytes/?1 FROM dsp.timbre_meta", [codec::FULL as i64], |r| r.get(0))
         }.map_err(db_error)?;
-        if indexed < 0 || leased < 0 || indexed.saturating_add(leased) > total {
+        let total = total.checked_sub(quiet).ok_or_else(invalid)?;
+        if quiet < 0 || indexed < 0 || leased < 0 || indexed.saturating_add(leased) > total {
             return Err(invalid());
         }
         Ok(api::Coverage {
@@ -231,6 +256,7 @@ impl Index {
             indexed: indexed as u64,
             total: total as u64,
             leased: leased as u64,
+            quiet: quiet as u64,
         })
     }
 }
@@ -241,6 +267,8 @@ struct Task {
     mtime: i64,
     quota: usize,
     ranges: Vec<Range>,
+    slots: Vec<usize>,
+    quiet: Vec<usize>,
 }
 
 impl Index {
@@ -254,9 +282,9 @@ impl Index {
         let mut left = BATCH;
         let mut cursor = after;
         let mut tasks = vec![];
-        let mut stmt=tx.prepare("SELECT s.id,s.stamp,s.mtime,s.frames,s.heads,coalesce(length(e.data),0)
+        let mut stmt=tx.prepare("SELECT s.id,s.stamp,s.mtime,s.frames,s.heads,coalesce(length(e.data),0),coalesce(e.quiet,X'')
             FROM dsp.sounds s LEFT JOIN embeddings e ON s.id=e.id AND s.stamp=e.stamp AND s.mtime=e.mtime AND length(s.heads)=e.expected*?1
-            WHERE s.id>?2 AND s.id<=?6 AND in_build(s.id) AND length(s.heads)>0 AND (e.id IS NULL OR (length(e.data)<e.expected*?3 AND e.expires<=?4))
+            WHERE s.id>?2 AND s.id<=?6 AND in_build(s.id) AND length(s.heads)>0 AND (e.id IS NULL OR (length(e.data)<(e.expected-length(e.quiet)/2)*?3 AND e.expires<=?4))
             ORDER BY s.id LIMIT ?5").map_err(db_error)?;
         let mut rows = stmt
             .query(params![
@@ -287,12 +315,25 @@ impl Index {
             {
                 return Err(invalid());
             }
-            let quota = left.min(count - used / WIDTH);
-            let ranges = heads
-                .chunks_exact(codec::FULL)
-                .skip(used / WIDTH)
-                .take(quota)
-                .map(|h| {
+            let quiet = quiet_slots(&r.get::<_, Vec<u8>>(6).map_err(db_error)?, count)?;
+            let eligible = count - quiet.len();
+            if used / WIDTH >= eligible {
+                return Err(invalid());
+            }
+            let quota = left.min(eligible - used / WIDTH);
+            let slots = if quiet.is_empty() {
+                (used / WIDTH..used / WIDTH + quota).collect::<Vec<_>>()
+            } else {
+                (0..count)
+                    .filter(|i| quiet.binary_search(i).is_err())
+                    .skip(used / WIDTH)
+                    .take(quota)
+                    .collect()
+            };
+            let ranges = slots
+                .iter()
+                .map(|&slot| {
+                    let h = &heads[slot * codec::FULL..][..codec::FULL];
                     let start = u64::from_le_bytes(h[..8].try_into().unwrap());
                     let end = start
                         .checked_add(u64::from(u32::from_le_bytes(h[8..12].try_into().unwrap())))
@@ -303,7 +344,7 @@ impl Index {
                     Ok(Range { start, end })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            cursor = if used / WIDTH + quota == count {
+            cursor = if used / WIDTH + quota == eligible {
                 id
             } else {
                 id - 1
@@ -316,6 +357,8 @@ impl Index {
                     mtime,
                     quota,
                     ranges,
+                    slots,
+                    quiet,
                 },
                 count,
             ));
@@ -325,6 +368,7 @@ impl Index {
         for (task, count) in &tasks {
             tx.execute("INSERT INTO embeddings(id,stamp,mtime,expected,data,token,expires,quota) VALUES(?1,?2,?3,?4,X'',?5,?6,?7)
                 ON CONFLICT(id) DO UPDATE SET data=CASE WHEN stamp=excluded.stamp AND mtime=excluded.mtime AND expected=excluded.expected THEN data ELSE X'' END,
+                quiet=CASE WHEN stamp=excluded.stamp AND mtime=excluded.mtime AND expected=excluded.expected THEN quiet ELSE X'' END,
                 stamp=excluded.stamp,mtime=excluded.mtime,expected=excluded.expected,token=excluded.token,expires=excluded.expires,quota=excluded.quota",
                 params![task.id,task.stamp,task.mtime,*count as i64,token,now()+180,task.quota as i64]).map_err(db_error)?;
         }
@@ -358,67 +402,132 @@ impl Index {
             return Err(invalid());
         }
         check(cancel)?;
-        let (token, tasks, mut next) = self.reserve_style(after, job)?;
-        let done = tasks.is_empty();
-        // With a split file, this cursor can advance only after the current ticket is submitted.
-        let prefetch = tasks.last().is_some_and(|t| next >= t.id);
-        if let Some(id) = job {
-            let state = self.progress.lock().unwrap_or_else(|e| e.into_inner());
-            if state.job.as_deref() == Some(id) && !state.cancelled {
-                if !state.running && done {
-                    *self.handoff() = Default::default();
-                } else if state.running {
-                    self.handoff().follow(id);
+        loop {
+            check(cancel)?;
+            let (token, tasks, mut next) = self.reserve_style(after, job)?;
+            let done = tasks.is_empty();
+            // With a split file, this cursor can advance only after the current ticket is submitted.
+            let prefetch = tasks.last().is_some_and(|t| next >= t.id);
+            if let Some(id) = job {
+                let state = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+                if state.job.as_deref() == Some(id) && !state.cancelled {
+                    if !state.running && done {
+                        *self.handoff() = Default::default();
+                    } else if state.running {
+                        self.handoff().follow(id);
+                    }
                 }
             }
-        }
-        let mut skipped = 0;
-        // Validate the current path, permissions, stamp and physical version even on a RAM hit.
-        // No SQLite writer is held during opens, decoding, or the ordered gather.
-        let mut parts = vec![Vec::new(); tasks.len()];
-        let result = pipeline::parallel(
-            "timbre-mel",
-            &tasks,
-            |task| {
-                check(cancel)?;
-                let file = verified_file(db, task.id, &task.stamp, Some(task.mtime), &open);
-                Ok(file.and_then(|file| {
-                    if let Some(wav) =
-                        job.and_then(|j| self.handoff().take(j, task.id, &task.stamp, task.mtime))
-                    {
-                        wav.spectra(&task.ranges, cancel)
-                    } else {
-                        audiolib_audio::timbre::style::spectra(file, &task.ranges, cancel)
+            let mut skipped = 0;
+            let mut quiet_count = 0;
+            // Validate the current path, permissions, stamp and physical version even on a RAM hit.
+            // No SQLite writer is held during opens, decoding, or the ordered gather.
+            let mut parts = vec![Vec::new(); tasks.len()];
+            let result = pipeline::parallel(
+                "timbre-mel",
+                &tasks,
+                |task| {
+                    check(cancel)?;
+                    let file = verified_file(db, task.id, &task.stamp, Some(task.mtime), &open);
+                    Ok(file.and_then(|file| {
+                        if let Some(wav) = job
+                            .and_then(|j| self.handoff().take(j, task.id, &task.stamp, task.mtime))
+                        {
+                            wav.spectra(&task.ranges, cancel)
+                        } else {
+                            audiolib_audio::timbre::style::spectra(file, &task.ranges, cancel)
+                        }
+                    }))
+                },
+                |slot, result| {
+                    match result {
+                        Ok(items) => {
+                            let task = &tasks[slot];
+                            if items.len() != task.quota {
+                                return Err(invalid());
+                            }
+                            let mut quiet = task.quiet.clone();
+                            for (i, entry) in items.into_iter().enumerate() {
+                                if let Some(s) = entry {
+                                    parts[slot].push(s)
+                                } else {
+                                    quiet.push(task.slots[i]);
+                                }
+                            }
+                            if quiet.len() != task.quiet.len() {
+                                // Silence can survive lease expiry. Confirm the physical source again
+                                // before recording omissions, even if there is no vector to submit.
+                                check(cancel)?;
+                                verified_file(db, task.id, &task.stamp, Some(task.mtime), &open)?;
+                                self.mark_quiet(&token, task, quiet)?;
+                                quiet_count += (task.quota - parts[slot].len()) as u32;
+                            }
+                        }
+                        Err(Error::Cancelled) => return Err(Error::Cancelled),
+                        Err(_) => {
+                            let id = tasks[slot].id;
+                            self.release(&token, Some(id))?;
+                            skipped += 1;
+                            next = next.max(id);
+                        }
                     }
-                }))
-            },
-            |slot, result| {
-                match result {
-                    Ok(items) => parts[slot] = items,
-                    Err(Error::Cancelled) => return Err(Error::Cancelled),
-                    Err(_) => {
-                        let id = tasks[slot].id;
-                        self.release(&token, Some(id))?;
-                        skipped += 1;
-                        next = next.max(id);
-                    }
-                }
-                Ok(())
-            },
-        )
-        .and_then(|_| check(cancel));
-        if let Err(err) = result {
-            self.release(&token, None)?;
-            return Err(err);
+                    Ok(())
+                },
+            )
+            .and_then(|_| check(cancel));
+            if let Err(err) = result {
+                self.release(&token, None)?;
+                return Err(err);
+            }
+            // A completely quiet prefix of a split file must not produce an empty batch
+            // with an unchanged cursor (invalid for older clients). Its slots are now durable.
+            if !done && next == after && parts.iter().all(Vec::is_empty) {
+                continue;
+            }
+            return Ok(api::Batch {
+                token,
+                next,
+                done,
+                skipped: skipped + quiet_count,
+                quiet: quiet_count,
+                prefetch,
+                spectra: parts.into_iter().flatten().collect(),
+            });
         }
-        Ok(api::Batch {
-            token,
-            next,
-            done,
-            skipped,
-            prefetch,
-            spectra: parts.into_iter().flatten().collect(),
-        })
+    }
+    fn mark_quiet(&self, token: &str, task: &Task, mut slots: Vec<usize>) -> Result<()> {
+        let quota = task.quota - (slots.len() - task.quiet.len());
+        slots.sort_unstable();
+        let bytes: Vec<u8> = slots
+            .into_iter()
+            .flat_map(|i| (i as u16).to_le_bytes())
+            .collect();
+        let updated = self
+            .style_connection()?
+            .execute(
+                "UPDATE embeddings SET quiet=?1,quota=?2,
+                token=CASE WHEN ?2=0 THEN NULL ELSE token END,
+                expires=CASE WHEN ?2=0 THEN 0 ELSE expires END
+             WHERE id=?3 AND token=?4 AND expires>?5 AND quota=?6 AND stamp=?7 AND mtime=?8
+             AND EXISTS(SELECT 1 FROM dsp.sounds s WHERE s.id=?3 AND s.stamp=?7 AND s.mtime=?8
+                AND length(s.heads)=embeddings.expected*?9)",
+                params![
+                    bytes,
+                    quota as i64,
+                    task.id,
+                    token,
+                    now(),
+                    task.quota as i64,
+                    task.stamp,
+                    task.mtime,
+                    codec::FULL as i64
+                ],
+            )
+            .map_err(db_error)?;
+        if updated != 1 {
+            return Err(stale());
+        }
+        Ok(())
     }
     fn release(&self, token: &str, id: Option<i64>) -> Result<()> {
         self.style_connection()?.execute("UPDATE embeddings SET token=NULL,expires=0,quota=0 WHERE token=?1 AND (?2 IS NULL OR id=?2)",params![token,id]).map_err(db_error)?;
@@ -463,7 +572,7 @@ impl Index {
                 .flat_map(|v| v.0.iter().map(|&b| b as u8))
                 .collect();
             let inserted=tx.execute("UPDATE embeddings SET data=CAST(data || ?1 AS BLOB),token=NULL,expires=0,quota=0
-                WHERE id=?2 AND token=?3 AND expires>?4 AND quota=?5 AND stamp=?6 AND mtime=?7 AND length(data)+length(?1)<=expected*?8
+                WHERE id=?2 AND token=?3 AND expires>?4 AND quota=?5 AND stamp=?6 AND mtime=?7 AND length(data)+length(?1)<=(expected-length(quiet)/2)*?8
                 AND EXISTS (SELECT 1 FROM dsp.sounds s WHERE s.id=?2 AND s.stamp=?6 AND s.mtime=?7 AND length(s.heads)=embeddings.expected*?9)",
                 params![bytes,id,input.token,now(),quota as i64,key,mtime,WIDTH as i64,codec::FULL as i64]).map_err(db_error)?;
             if inserted != 1 {
@@ -566,6 +675,7 @@ pub(super) struct Indexed {
     pub rate: u32,
     pub events: Vec<codec::Candidate>,
     pub vectors: Vec<Vector>,
+    quiet: Vec<usize>,
 }
 impl Indexed {
     pub fn vector(&self, range: Range) -> Option<&Vector> {
@@ -578,17 +688,24 @@ impl Indexed {
             .iter()
             .filter(|e| e.ordinal == e.representative)
             .position(|e| e.ordinal == rep)
-            .and_then(|i| self.vectors.get(i))
+            .and_then(|i| {
+                self.quiet
+                    .binary_search(&i)
+                    .err()
+                    .and_then(|prior| self.vectors.get(i - prior))
+            })
     }
 }
 pub(super) fn indexed(c: &Connection, id: i64) -> Result<Option<Indexed>> {
-    let record=c.query_row("SELECT d.stamp,d.mtime,d.rate,d.frames,d.heads,d.tails,e.data FROM dsp.sounds d
+    let record=c.query_row("SELECT d.stamp,d.mtime,d.rate,d.frames,d.heads,d.tails,e.data,e.quiet FROM dsp.sounds d
         JOIN embeddings e ON e.id=d.id AND e.stamp=d.stamp AND e.mtime=d.mtime AND e.expected*?2=length(d.heads)
-        WHERE d.id=?1",params![id,codec::FULL as i64],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,i64>(3)?,r.get::<_,Vec<u8>>(4)?,r.get::<_,Vec<u8>>(5)?,r.get::<_,Vec<u8>>(6)?))).optional().map_err(db_error)?;
-    let Some((key, mtime, rate, frames, h, t, data)) = record else {
+        WHERE d.id=?1",params![id,codec::FULL as i64],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,i64>(3)?,r.get::<_,Vec<u8>>(4)?,r.get::<_,Vec<u8>>(5)?,r.get::<_,Vec<u8>>(6)?,r.get::<_,Vec<u8>>(7)?))).optional().map_err(db_error)?;
+    let Some((key, mtime, rate, frames, h, t, data, holes)) = record else {
         return Ok(None);
     };
-    if !data.len().is_multiple_of(WIDTH) || data.len() / WIDTH > h.len() / codec::FULL {
+    let quiet = quiet_slots(&holes, h.len() / codec::FULL)?;
+    if !data.len().is_multiple_of(WIDTH) || data.len() / WIDTH + quiet.len() > h.len() / codec::FULL
+    {
         return Err(invalid());
     }
     let events = codec::decode(&h, &t, frames.try_into().map_err(|_| invalid())?)?;
@@ -606,6 +723,7 @@ pub(super) fn indexed(c: &Connection, id: i64) -> Result<Option<Indexed>> {
         rate,
         events,
         vectors,
+        quiet,
     }))
 }
 impl Index {
@@ -626,7 +744,7 @@ impl Index {
         *cache = None;
         let mut stmt = c
             .prepare(
-                "SELECT e.id,e.expected,e.data FROM embeddings e JOIN dsp.sounds d
+                "SELECT e.id,e.expected,e.data,e.quiet FROM embeddings e JOIN dsp.sounds d
             ON e.id=d.id AND e.stamp=d.stamp AND e.mtime=d.mtime AND e.expected*?1=length(d.heads)
             WHERE length(data)>0 ORDER BY e.id",
             )
@@ -642,10 +760,14 @@ impl Index {
                 .map_err(db_error)?
                 .as_blob()
                 .map_err(|_| invalid())?;
-            if !data.len().is_multiple_of(WIDTH)
-                || expected > codec::MAX_EVENTS
-                || data.len() / WIDTH > expected
-            {
+            let omitted = quiet_slots(
+                r.get_ref(3)
+                    .map_err(db_error)?
+                    .as_blob()
+                    .map_err(|_| invalid())?,
+                expected,
+            )?;
+            if !data.len().is_multiple_of(WIDTH) || data.len() / WIDTH + omitted.len() > expected {
                 return Err(invalid());
             }
             rows.try_reserve(data.len() / WIDTH)
@@ -786,7 +908,10 @@ impl Index {
                 .iter()
                 .filter(|e| e.ordinal == e.representative);
             let representatives = reps.clone().count() as u32;
-            for (rep, v) in reps.zip(&indexed.vectors) {
+            let available = reps
+                .enumerate()
+                .filter_map(|(i, rep)| indexed.quiet.binary_search(&i).is_err().then_some(rep));
+            for (rep, v) in available.zip(&indexed.vectors) {
                 let best = features
                     .iter()
                     .map(|q| dot(&q.0, &v.0) * inv(&q.0) * inv(&v.0))
@@ -891,6 +1016,42 @@ mod tests {
                 timings[14],
                 timings[28]
             );
+        }
+    }
+    #[test]
+    fn v2_partial_upgrade_preserves_data_and_rejects_malformed_quiet_positions() {
+        let root = tempfile::tempdir().unwrap();
+        let db = SqliteProvider::open(&root.path().join("library.db")).unwrap();
+        let idx = db.timbre(None).unwrap();
+        let old = Connection::open(idx.style_path()).unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.execute_batch(UPGRADE).unwrap();
+        old.pragma_update(None, "application_id", APP).unwrap();
+        old.pragma_update(None, "user_version", 2).unwrap();
+        old.execute(
+            "INSERT INTO info VALUES(?1,?2,?3,11)",
+            params![idx.owner, MODEL, timbre::VERSION],
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO embeddings (id,stamp,mtime,expected,data) VALUES(1,'before',44,4,?1)",
+            [vec![127u8; WIDTH]],
+        )
+        .unwrap();
+        drop(old);
+        let conn = idx.style_connection().unwrap();
+        let (raw, quiet, epoch): (Vec<u8>, Vec<u8>, i64) = conn
+            .query_row(
+                "SELECT data,quiet,epoch FROM embeddings,info WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(raw, vec![127u8; WIDTH]);
+        assert!(quiet.is_empty());
+        assert_eq!(epoch, 11);
+        for bad in [&[1u8][..], &[4, 0], &[1, 0, 1, 0], &[2, 0, 1, 0]] {
+            assert!(quiet_slots(bad, 4).is_err());
         }
     }
     #[test]
