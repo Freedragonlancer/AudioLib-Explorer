@@ -1,0 +1,77 @@
+// app/audiolib-desktop/ui/favorite-star.slint
+import { Theme } from "theme.slint";
+
+// The row owns its selection background. Only the star indicates membership.
+export component FavoriteStar inherits Rectangle {
+    in property <string> audio-id;
+    in property <string> audio-name;
+    in property <bool> favorite;
+    in property <bool> chinese;
+    in property <bool> enabled;
+    in property <bool> legacy;
+    in property <string> label-id;
+    in property <string> labels;
+    callback lookup(string);
+    callback clicked;
+    width: 34px * Theme.ui-scale;
+    private property <color> saved-ink: Theme.muted.mix(Theme.text(2, 13, Theme.apricot), 0.62);
+    private property <string> target: hit.has-hover && root.favorite && !root.legacy ? root.audio-id : "";
+    private property <bool> requested;
+    private property <string> hint: !root.favorite ? (root.chinese ? "加入收藏标签…" : "Add to favorite label…")
+        : root.legacy ? (root.chinese ? "已收藏（旧版星标）" : "Starred (legacy library)")
+        : root.requested && root.target != "" && root.label-id == root.target
+            ? (root.chinese ? "收藏标签：" : "Favorite labels: ") + root.labels
+            : (root.chinese ? "已收藏" : "Favorited");
+    // Skip brief passes while scrolling, including rows reused under the pointer.
+    changed target => {
+        root.requested = false;
+        delay.running = root.target != "";
+        if delay.running { delay.restart(); }
+    }
+    delay := Timer {
+        running: false; interval: 120ms;
+        triggered => {
+            self.running = false;
+            if root.target != "" {
+                root.requested = true;
+                root.lookup(root.target);
+            }
+        }
+    }
+    accessible-role: button;
+    accessible-label: (root.chinese ? "收藏标签：" : "Favorite label: ") + root.audio-name;
+    accessible-description: root.hint;
+    accessible-checkable: true;
+    accessible-checked: root.favorite;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: star-focus;
+    border-radius: 4px * Theme.ui-scale;
+    border-width: star-focus.has-focus ? 1px : 0px;
+    border-color: Theme.accent;
+    Image {
+        // Match the column header while retaining the full click target.
+        x: (Theme.modern-style ? 14px : 13px) * Theme.ui-scale - self.width / 2;
+        width: 15px * Theme.ui-scale; height: self.width; image-fit: contain; accessible-role: none;
+        source: root.favorite ? @image-url("icons/task-star-filled.svg") : @image-url("icons/star.svg");
+        colorize: hit.has-hover && root.enabled ? Theme.ink : root.favorite ? root.saved-ink : Theme.muted;
+    }
+    star-focus := FocusScope {
+        enabled: root.enabled; focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return { root.clicked(); return accept; }
+            reject
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if root.enabled { root.clicked(); } }
+        pointer-event(event) => {
+            if root.enabled && event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                root.clicked();
+            }
+        }
+        scroll-event(event) => { reject }
+    }
+    Tooltip { text: @markdown("\{root.hint}"); }
+}

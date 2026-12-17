@@ -361,6 +361,7 @@ impl Controller {
     }
 
     pub(super) fn publish_favorite_row(&self, ui: &AppWindow, id: i64, favorite: bool) {
+        self.publish_match_favorite(ui, id, favorite);
         let Some(index) = self.result_row_index(id) else {
             return;
         };
@@ -377,6 +378,7 @@ impl Controller {
     }
 
     pub(super) fn publish_saved_row(&self, ui: &AppWindow, saved: &AudioFile) {
+        self.publish_match_favorite(ui, saved.id, saved.favorite);
         let Some(index) = self.result_row_index(saved.id) else {
             return;
         };

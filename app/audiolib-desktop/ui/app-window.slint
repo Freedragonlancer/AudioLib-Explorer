@@ -19,7 +19,8 @@ import {
     SettingsSectionHeader,
     SettingsTabButton,
 } from "settings-widgets.slint";
-import { SearchTaskTab, SearchSummary } from "search-task-tabs.slint";
+import { FavoriteStar } from "favorite-star.slint";
+import { SearchTaskTab, SearchSummary, TimbreTab } from "search-task-tabs.slint";
 import { AiSearchPanel, AiSearchAction, AiQuickSearch, AiSuggestion } from "ai-search-panel.slint";
 import { AiSidebarToggle } from "ai-sidebar-toggle.slint";
 export { AiSuggestion }
@@ -98,6 +99,7 @@ export struct TagChip { text: string, exclude: bool, index: int }
 export struct TagChipRow { chips: [TagChip] }
 
 component Action inherits Rectangle {
+    in property <bool> accent-icon;
     in property <int> text-module: 0;
     in property <string> label;
     in property <string> action-label: root.label;
@@ -145,7 +147,7 @@ component Action inherits Rectangle {
         width: 16px * Theme.ui-scale; height: self.width;
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
         source: root.icon; image-fit: contain; accessible-role: none;
-        colorize: button-focus.has-focus || hit.has-hover ? Theme.ink : Theme.dim;
+        colorize: root.accent-icon ? Theme.accent : button-focus.has-focus || hit.has-hover ? Theme.ink : Theme.dim;
     }
     if root.icon.width == 0: Text {
         x: root.navigation && Theme.classic-v2 ? 12px * Theme.ui-scale : 0px;
@@ -399,79 +401,6 @@ component CountBadge inherits Rectangle {
 
 // One icon of the list header's 筛选 | 详情 switch (sits on a Theme.trough track). Lit
 // (raised segment, accent icon) while its sidebar page shows, otherwise a grey icon.
-// The row owns its selection background. Only the star indicates membership.
-component FavoriteStar inherits Rectangle {
-    in property <AudioRow> audio;
-    in property <bool> chinese;
-    in property <bool> enabled;
-    in property <bool> legacy;
-    in property <string> label-id;
-    in property <string> labels;
-    callback lookup(string);
-    callback clicked;
-    width: 34px * Theme.ui-scale;
-    private property <color> saved-ink: Theme.muted.mix(Theme.text(2, 13, Theme.apricot), 0.62);
-    private property <string> target: hit.has-hover && root.audio.favorite && !root.legacy ? root.audio.id : "";
-    private property <bool> requested;
-    private property <string> hint: !root.audio.favorite ? (root.chinese ? "加入收藏标签…" : "Add to favorite label…")
-        : root.legacy ? (root.chinese ? "已收藏（旧版星标）" : "Starred (legacy library)")
-        : root.requested && root.target != "" && root.label-id == root.target
-            ? (root.chinese ? "收藏标签：" : "Favorite labels: ") + root.labels
-            : (root.chinese ? "已收藏" : "Favorited");
-    // Skip brief passes while scrolling, including rows reused under the pointer.
-    changed target => {
-        root.requested = false;
-        delay.running = root.target != "";
-        if delay.running { delay.restart(); }
-    }
-    delay := Timer {
-        running: false; interval: 120ms;
-        triggered => {
-            self.running = false;
-            if root.target != "" {
-                root.requested = true;
-                root.lookup(root.target);
-            }
-        }
-    }
-    accessible-role: button;
-    accessible-label: (root.chinese ? "收藏标签：" : "Favorite label: ") + root.audio.name;
-    accessible-description: root.hint;
-    accessible-checkable: true;
-    accessible-checked: root.audio.favorite;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.clicked(); } }
-    forward-focus: star-focus;
-    border-radius: 4px * Theme.ui-scale;
-    border-width: star-focus.has-focus ? 1px : 0px;
-    border-color: Theme.accent;
-    Image {
-        // Match the column header while retaining the full click target.
-        x: (Theme.modern-style ? 14px : 13px) * Theme.ui-scale - self.width / 2;
-        width: 15px * Theme.ui-scale; height: self.width; image-fit: contain; accessible-role: none;
-        source: root.audio.favorite ? @image-url("icons/task-star-filled.svg") : @image-url("icons/star.svg");
-        colorize: hit.has-hover && root.enabled ? Theme.ink : root.audio.favorite ? root.saved-ink : Theme.muted;
-    }
-    star-focus := FocusScope {
-        enabled: root.enabled; focus-on-click: false;
-        key-pressed(event) => {
-            if event.text == " " || event.text == Key.Return { root.clicked(); return accept; }
-            reject
-        }
-    }
-    hit := TouchArea {
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { if root.enabled { root.clicked(); } }
-        pointer-event(event) => {
-            if root.enabled && event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
-                root.clicked();
-            }
-        }
-        scroll-event(event) => { reject }
-    }
-    Tooltip { text: @markdown("\{root.hint}"); }
-}
-
 component IconSegment inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -876,6 +805,13 @@ component FolderRatingTip inherits Rectangle {
 // Separate from the editable text field and the AI submit button in both layouts.
 component SimilarSoundsAction inherits Action {
     in property <bool> chinese;
+    accent-icon: root.active;
+    accessible-checkable: true; accessible-checked: root.active;
+    if root.active: Rectangle {
+        border-width: 1px; border-color: Theme.accent;
+        border-radius: 5px * Theme.ui-scale; background: Theme.accent.with-alpha(0.09);
+        accessible-role: none;
+    }
     action-label: root.chinese ? "找近似声音" : "Find similar sounds";
     icon: @image-url("icons/find-similar.svg");
     height: 34px * Theme.ui-scale;
@@ -1777,7 +1713,43 @@ export component AppWindow inherits Window {
     in-out property <bool> style-paused;
     in-out property <string> style-coverage;
     callback timbre-rotate(float,float);
+    // The acoustic tab is transient. Switching back never rewrites the saved search task.
     in-out property <bool> timbre-visible;
+    in-out property <bool> timbre-tab-open;
+    in property <int> timbre-total;
+    in property <[FolderRow]> timbre-folders;
+    in property <[AlbumRow]> timbre-albums;
+    in property <int> timbre-folder-index: -1;
+    in property <string> timbre-album-id;
+    in property <string> timbre-filter;
+    callback timbre-browse(int, string);
+    private property <bool> browsing-matches: root.timbre-visible && root.timbre-total > 0;
+    private property <[FolderRow]> sidebar-folders: root.browsing-matches ? root.timbre-folders : root.folders;
+    private property <int> sidebar-folder-index: root.browsing-matches ? root.timbre-folder-index : root.selected-folder;
+    private property <[AlbumRow]> sidebar-albums: root.browsing-matches ? root.timbre-albums : root.albums;
+    private property <length> sound-tab-width: (root.chinese ? 157px : 188px) * Theme.ui-scale;
+    changed timbre-tab-open => { root.update-task-tabs-overflow(); }
+    changed sound-tab-width => { root.update-task-tabs-overflow(); }
+    changed timbre-visible => {
+        if root.timbre-visible { root.timbre-tab-open = true; }
+        else { root.reveal-search-task(root.active-search-task-index); }
+    }
+    function leave-sound-tab() {
+        if root.timbre-visible { root.timbre-action(39, 0); }
+    }
+    function browse-folder(index: int, action: int) {
+        if root.browsing-matches {
+            if index >= 0 && index < root.timbre-folders.length {
+                root.timbre-browse(action == 2 ? 2 : 1, root.timbre-folders[index].id);
+            }
+        } else if action == 2 { root.folder-toggle-requested(index); }
+        else if action == 1 { root.folder-clicked(index); }
+        else { root.folder-requested(index); }
+    }
+    function browse-all() {
+        if root.browsing-matches { root.timbre-browse(0, ""); }
+        else { root.design-theme-id = ""; root.favorites-only = false; root.all-library-requested(); }
+    }
     in-out property <bool> timbre-busy;
     in-out property <bool> timbre-indexing;
     in-out property <bool> timbre-paused;
@@ -2173,7 +2145,7 @@ export component AppWindow inherits Window {
     changed task-tabs-content-width => { root.update-task-tabs-overflow(); }
     changed task-tab-width => { root.reveal-search-task(root.active-search-task-index); }
     function update-task-tabs-overflow() {
-        root.task-tabs-available-width = max(0px, (Theme.modern-style ? studio-task-tabs-bar.width : task-tabs-bar.width) - 47px * Theme.ui-scale - root.ai-restore-reserve);
+        root.task-tabs-available-width = max(0px, (Theme.modern-style ? studio-task-tabs-bar.width : task-tabs-bar.width) - 47px * Theme.ui-scale - root.ai-restore-reserve - (root.timbre-tab-open ? root.sound-tab-width + 3px * Theme.ui-scale : 0px));
     }
     changed task-tabs-visible-width => { root.reveal-search-task(root.active-search-task-index); }
     function position-task-tabs(x: length) {
@@ -2231,7 +2203,7 @@ export component AppWindow inherits Window {
     in property <string> selected-folder-id: "";
     in property <string> selected-folder-path: "";
     in property <bool> folder-locatable: false;
-    out property <bool> can-locate-folder: root.folder-locatable && root.selected-folder-id != ""
+    out property <bool> can-locate-folder: !root.timbre-visible && root.folder-locatable && root.selected-folder-id != ""
         && root.library-sidebar-page == 0 && !root.background-blocked && !root.library-busy
         && !root.searching && !root.folder-counts-pending && !root.task-restoring && !root.task-viewport-pending;
     private property <length> folder-row-height: 34px * Theme.ui-scale;
@@ -3452,10 +3424,10 @@ export component AppWindow inherits Window {
     changed selected-id => { root.notes-visible = false; root.source-metadata-visible = false; }
     // A native menu remains outside the in-window overlays. Guard its items and
     // shortcuts too, so modal dialogs cannot launch overlapping operations.
-    property <bool> menu-ready: !root.server-release-visible && root.sidebar-index-prompt == "" && !root.timbre-visible && root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
+    property <bool> menu-ready: !root.server-release-visible && root.sidebar-index-prompt == "" && root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
     // An AI batch may wait for its own task restore, but never bypass another blocker.
     out property <bool> ai-batch-blocked: root.server-release-visible || root.theme-stage>0 || root.lu-state != 0 || root.vi-state != 0 || root.migration-visible || root.startup-busy || root.closing || root.library-busy || root.library-visible || root.confirmation-visible || root.batch-visible || root.import-visible || root.settings-visible || root.peaks-visible || root.about-visible || root.help-visible || root.debug-visible || root.update-visible || root.search-task-rename-visible;
-    out property <bool> background-blocked: root.sidebar-index-prompt != "" || root.timbre-visible || root.ai-batch-blocked || root.search-workspace-loading;
+    out property <bool> background-blocked: root.sidebar-index-prompt != "" || root.ai-batch-blocked || root.search-workspace-loading;
     in property <string> selected-id: "";
     property <AudioRow> context-file;
     private property <Point> context-anchor;
@@ -4143,7 +4115,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if root.sidebar-index-prompt != "" && event.text == Key.Escape {root.sidebar-index-answer(0);return accept;}
-            if root.timbre-visible && event.text == Key.Escape {root.timbre-action(1,0);return accept;}
+            if root.timbre-visible && !root.background-blocked && event.text == Key.Escape { root.leave-sound-tab(); return accept; }
             if root.ai-visible && (!root.background-blocked || root.ai-batch-restoring) && event.text == Key.Escape { root.ai-action(1,0); return accept; }
             if event.text == Key.Escape && root.dismiss-wave-selection() { return accept; }
             reject
@@ -4227,7 +4199,8 @@ main-scroll := ScrollView {
             SimilarSoundsAction {
                 y: (parent.height - self.height) / 2; chinese: root.chinese;
                 enabled: !root.background-blocked && !root.ai-visible;
-                clicked => { root.timbre-action(0,0); }
+                active: root.timbre-visible;
+                clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
             }
             if root.ai-quick-rows.length > 0: AiQuickSearch {
                 rows: root.ai-quick-rows; selected: root.ai-selected; chinese: root.chinese;
@@ -4296,7 +4269,7 @@ main-scroll := ScrollView {
                     viewport-width: root.task-tabs-content-width;
                     HorizontalLayout { y: 0px; height: (root.short-layout ? 32px : 36px) * Theme.ui-scale; spacing: 3px * Theme.ui-scale; alignment: start;
                         for task in root.search-tasks: SearchTaskTab {
-                            width: root.task-tab-width; name: task.name; active: task.active;
+                            width: root.task-tab-width; name: task.name; active: task.active && !root.timbre-visible;
                             tooltip-width: min(560px * Theme.ui-scale, root.width - 40px * Theme.ui-scale);
                             keywords: task.keywords; index-name: task.index-name; library-index: task.library-index; summary: task.summary; searched: task.searched;
                             favorite: task.favorite; modified: task.modified; chinese: root.chinese; compact: root.short-layout;
@@ -4304,7 +4277,7 @@ main-scroll := ScrollView {
                             editable: !root.search-workspace-read-only && !(root.ai-batch-searching && root.task-restoring);
                             favorite-enabled: !root.background-blocked && !root.search-workspace-read-only;
                             favorite-toggled => { root.search-task-favorite-toggled(task.id); }
-                            selected => { root.search-task-selected(task.id); }
+                            selected => { root.leave-sound-tab(); root.search-task-selected(task.id); }
                             closed => { root.search-task-closed(task.id); }
                             rename-requested => { root.begin-search-task-rename(task.id, task.name, false); }
                             context-requested(position) => {
@@ -4319,10 +4292,17 @@ main-scroll := ScrollView {
                     enabled: !root.background-blocked && root.task-tabs-x > min(0px, root.task-tabs-visible-width - root.task-tabs-content-width) + 1px;
                     clicked => { root.scroll-task-tabs(1); }
                 }
+                if root.timbre-tab-open: TimbreTab {
+                    width: root.sound-tab-width; height: (Theme.modern-style || root.short-layout ? 32px : 36px) * Theme.ui-scale;
+                    active: root.timbre-visible; enabled: !root.background-blocked && !root.ai-visible; chinese: root.chinese;
+                    count: root.timbre-total; busy: root.timbre-busy;
+                    selected => { if !root.timbre-visible { root.timbre-action(0, 0); } }
+                    closed => { root.timbre-action(1, 0); }
+                }
                 Action { text-module: 1; width: 36px * Theme.ui-scale; height: (root.short-layout ? 30px : 32px) * Theme.ui-scale; subtle: true;
                     icon: @image-url("icons/plus.svg"); action-label: root.chinese ? "新建搜索任务" : "New search task";
                     enabled: !root.background-blocked && !root.search-workspace-read-only && root.search-tasks.length < root.max-search-tasks;
-                    clicked => { root.search-task-created(); }
+                    clicked => { root.leave-sound-tab(); root.search-task-created(); }
                     Tooltip { text: @markdown("\{root.search-tasks.length}/\{root.max-search-tasks}"); }
                 }
             }
@@ -4360,9 +4340,9 @@ main-scroll := ScrollView {
                         }
                     }
                     if root.library-sidebar-page != 1: HorizontalLayout { spacing: 4px * Theme.ui-scale; height: 32px * Theme.ui-scale;
-                        Action { text-module: 1; horizontal-stretch: 1; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
+                        Action { text-module: 1; horizontal-stretch: 1; active: root.browsing-matches ? root.timbre-filter == "" : root.all-sounds-active; enabled: !root.background-blocked; label: root.browsing-matches ? (root.chinese ? "全部匹配 · " : "All matches · ") + root.timbre-total : (root.chinese ? "全部声音" : "All sounds"); clicked => { root.browse-all(); } }
                         // Share the toolbar row so progress never moves the folder viewport.
-                        if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
+                        if root.library-sidebar-page == 0 && !root.browsing-matches && root.folder-counts-pending: Label {
                             text-module: 1; text: root.sidebar-width < 220px * Theme.ui-scale ? "…" : root.folder-progress; font-size: Theme.font(9);
                             max-width: parent.width * 0.28; overflow: elide; color: Theme.text(1, 6, Theme.accent);
                             accessible-role: text; accessible-label: root.folder-progress;
@@ -4432,42 +4412,42 @@ main-scroll := ScrollView {
                             width: parent.width; height: parent.height;
                             visible: root.library-sidebar-page == 0; enabled: !root.background-blocked && root.library-sidebar-page == 0;
                             key-pressed(event) => {
-                                let index = clamp(root.selected-folder, 0, root.folders.length - 1);
-                                if root.folders.length == 0 { return reject; }
+                                let index = clamp(root.sidebar-folder-index, 0, root.sidebar-folders.length - 1);
+                                if root.sidebar-folders.length == 0 { return reject; }
                                 if event.text == Key.DownArrow || event.text == Key.UpArrow {
-                                    root.folder-requested(clamp(index + (event.text == Key.DownArrow ? 1 : -1), 0, root.folders.length - 1)); return accept;
+                                    root.browse-folder(clamp(index + (event.text == Key.DownArrow ? 1 : -1), 0, root.sidebar-folders.length - 1), 0); return accept;
                                 }
                                 if event.text == Key.LeftArrow {
-                                    if root.folders[index].expanded { root.folder-toggle-requested(index); } return accept;
+                                    if root.sidebar-folders[index].expanded { root.browse-folder(index, 2); } return accept;
                                 }
                                 if event.text == Key.RightArrow {
-                                    if root.folders[index].has-children && !root.folders[index].expanded { root.folder-toggle-requested(index); }
-                                    else if root.folders[index].expanded && index + 1 < root.folders.length { root.folder-requested(index + 1); } return accept;
+                                    if root.sidebar-folders[index].has-children && !root.sidebar-folders[index].expanded { root.browse-folder(index, 2); }
+                                    else if root.sidebar-folders[index].expanded && index + 1 < root.sidebar-folders.length { root.browse-folder(index + 1, 0); } return accept;
                                 }
-                                if event.text == Key.Return || event.text == " " { root.folder-requested(index); return accept; }
-                                if event.text == Key.Home { root.folder-requested(0); return accept; }
-                                if event.text == Key.End { root.folder-requested(root.folders.length - 1); return accept; }
+                                if event.text == Key.Return || event.text == " " { root.browse-folder(index, 0); return accept; }
+                                if event.text == Key.Home { root.browse-folder(0, 0); return accept; }
+                                if event.text == Key.End { root.browse-folder(root.sidebar-folders.length - 1, 0); return accept; }
                                 reject
                             }
                         folder-list := ListView { viewport-width: self.visible-width; accessible-role: list; accessible-label: root.chinese ? "音效文件夹" : "Sound folders";
-                            for folder[index] in root.folders: Rectangle {
+                            for folder[index] in root.sidebar-folders: Rectangle {
                                 x: 0px; width: max(0px, folder-list.visible-width - root.vertical-scrollbar-inset);
                                 height: root.folder-row-height; border-radius: 4px * Theme.ui-scale; accessible-role: list-item; accessible-label: (root.chinese ? "文件夹：" : "Folder: ") + folder.name;
-                                border-width: root.selected-folder == index ? (folder-highlight.running ? 2px : folder-focus.has-focus ? 1px : 0px) : 0px; border-color: Theme.accent;
-                                background: Theme.interactive-fill(root.selected-folder == index, folder-hit.has-hover || disclosure-hit.has-hover, folder-hit.pressed || disclosure-hit.pressed, transparent);
-                                if Theme.classic-v2 && root.selected-folder == index: Rectangle { x: 0px; y: 4px * Theme.ui-scale; width: 3px * Theme.ui-scale; height: parent.height - 8px * Theme.ui-scale; border-radius: 1.5px * Theme.ui-scale; background: Theme.accent; accessible-role: none; }
+                                border-width: root.sidebar-folder-index == index ? (folder-highlight.running ? 2px : folder-focus.has-focus ? 1px : 0px) : 0px; border-color: Theme.accent;
+                                background: Theme.interactive-fill(root.sidebar-folder-index == index, folder-hit.has-hover || disclosure-hit.has-hover, folder-hit.pressed || disclosure-hit.pressed, transparent);
+                                if Theme.classic-v2 && root.sidebar-folder-index == index: Rectangle { x: 0px; y: 4px * Theme.ui-scale; width: 3px * Theme.ui-scale; height: parent.height - 8px * Theme.ui-scale; border-radius: 1.5px * Theme.ui-scale; background: Theme.accent; accessible-role: none; }
                                 HorizontalLayout { spacing: 4px * Theme.ui-scale; padding-right: root.folder-row-right-padding;
                                     // Keep a readable name and count even in a narrow, deep folder tree.
                                     folder-indent := Rectangle { width: clamp(folder.depth * 10px * Theme.ui-scale, 0px, max(0px, parent.width - max(28px * Theme.ui-scale, folder-count.preferred-width) - root.folder-row-right-padding - 17px * Theme.ui-scale - 12px * Theme.ui-scale - 40px * Theme.ui-scale)); }
                                     Rectangle { width: 17px * Theme.ui-scale;
                                         Image { width: 15px * Theme.ui-scale; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                             source: folder.has-children ? (folder.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg")) : @image-url("icons/folder.svg");
-                                            colorize: disclosure-hit.has-hover || root.selected-folder == index ? Theme.accent : Theme.dim; accessible-role: none;
+                                            colorize: disclosure-hit.has-hover || root.sidebar-folder-index == index ? Theme.accent : Theme.dim; accessible-role: none;
                                         }
-                                        disclosure-hit := TouchArea { mouse-cursor: pointer; clicked => { folder-focus.focus(); if folder.has-children { root.folder-toggle-requested(index); } else { root.folder-clicked(index); } } }
+                                        disclosure-hit := TouchArea { mouse-cursor: pointer; clicked => { folder-focus.focus(); if folder.has-children { root.browse-folder(index, 2); } else { root.browse-folder(index, 1); } } }
                                     }
                                     RatedFolderName { name: folder.name;
-                                        ink: Theme.text(1, root.selected-folder == index ? 5 : folder-hit.has-hover ? 4 : 0, Theme.text(1,0,Theme.ink));
+                                        ink: Theme.text(1, root.sidebar-folder-index == index ? 5 : folder-hit.has-hover ? 4 : 0, Theme.text(1,0,Theme.ink));
                                         rating: root.folder-show-rating ? root.rating-text(false,folder.id,root.ratings-epoch) : "";
                                     }
                                     folder-count := SidebarCount {
@@ -4476,7 +4456,7 @@ main-scroll := ScrollView {
                                     }
                                 }
                                 folder-hit := TouchArea { x: folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - self.x); mouse-cursor: pointer;
-                                    clicked => { folder-focus.focus(); root.folder-clicked(index); }
+                                    clicked => { folder-focus.focus(); root.browse-folder(index, 1); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
                                     Tooltip { FolderRatingTip {
                                         folder: folder; chinese: root.chinese;
@@ -4522,7 +4502,7 @@ main-scroll := ScrollView {
                             width: parent.width; height: max(0px, parent.height - self.y);
                             visible: root.library-sidebar-page == 2;
                             viewport-width: self.visible-width; accessible-role: list;
-                            for album in root.albums: album-row := LibraryListRow {
+                            for album in root.sidebar-albums: album-row := LibraryListRow {
                                 tip: root.rating-tip(true,album.id,album.name);
                                 context(position) => { root.show-album-menu(album,position); }
                                 x: 0px; width: max(0px, album-list.visible-width - root.vertical-scrollbar-inset);
@@ -4530,8 +4510,8 @@ main-scroll := ScrollView {
                                 chinese: root.chinese;
                                 index-state: root.sidebar-index-state(true,album.id,album.name,root.sidebar-index-epoch);
                                 show-cover: root.album-show-cover; large-cover: root.album-large-cover; show-name: root.album-show-name; show-count: root.album-show-count;
-                                selected: !root.album-filter-unavailable && root.album-filter-id == album.id;
-                                enabled: !root.background-blocked; picked => { root.album-selected(album.id); }
+                                selected: root.browsing-matches ? root.timbre-album-id == album.id : !root.album-filter-unavailable && root.album-filter-id == album.id;
+                                enabled: !root.background-blocked; picked => { if root.browsing-matches { root.timbre-browse(3, album.id); } else { root.album-selected(album.id); } }
                             }
                         }
                     }
@@ -4544,7 +4524,7 @@ main-scroll := ScrollView {
                 finished => { root.pane-layout-changed(); }
             }
             results-column := VerticalLayout { horizontal-stretch: 1; min-width: 520px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
-                HorizontalLayout { height: 32px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
+                HorizontalLayout { visible: !root.timbre-visible; height: 32px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
                     if root.checked-count <= 1: Image { width: 18px * Theme.ui-scale; height: parent.height; image-fit: contain; source: @image-url("icons/peaks.svg"); colorize: Theme.dim; accessible-role: none; }
                     if root.checked-count <= 1: Text { horizontal-stretch: 1; min-width: 0px; overflow: elide; text: root.design-theme-id!="" ? root.design-theme-title : root.favorites-only ? (root.chinese ? "我的收藏" : "Favorites") : (root.chinese ? "声音列表" : "Sounds"); color: Theme.text(2, 0, Theme.ink); font-size: Theme.font(15); font-weight: 600; vertical-alignment: center; }
                     if root.checked-count <= 1: Label { text-module: 2; width: min(self.preferred-width, (root.wide-layout ? 225px : 190px) * Theme.ui-scale); text: root.result-heading; font-size: Theme.font(11); overflow: elide; Tooltip { text: @markdown("\{root.result-heading}"); } }
@@ -4578,7 +4558,7 @@ main-scroll := ScrollView {
                 }
                 // Above 1.0, keeps the sound list usable; the main view scrolls for the rest. At 1.0 the
                 // compact 1080x700 layout keeps fitting without scrolling; filters live in the sidebar.
-                results-panel := Rectangle { vertical-stretch: 1; min-height: root.results-panel-min-height; clip: true; border-radius: (Theme.classic-v2 ? 8px : 6px) * Theme.ui-scale; border-width: Theme.classic-v2 ? 1px : 0px; border-color: Theme.border; background: Theme.panel;
+                results-panel := Rectangle { visible: !root.timbre-visible; vertical-stretch: 1; min-height: root.results-panel-min-height; clip: true; border-radius: (Theme.classic-v2 ? 8px : 6px) * Theme.ui-scale; border-width: Theme.classic-v2 ? 1px : 0px; border-color: Theme.border; background: Theme.panel;
                     VerticalLayout { spacing: 0px;
                         Rectangle { height: 33px * Theme.ui-scale; background: Theme.classic-v2 ? Theme.classic-v2-header : Theme.raised; clip: true;
                             if Theme.classic-v2: Rectangle { y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.border; accessible-role: none; }
@@ -4676,7 +4656,7 @@ main-scroll := ScrollView {
                                 }
                             }
                         }
-                        results-focus := ResultShortcutScope { vertical-stretch: 1; min-height: 0px; focus-on-click: false; enabled: !root.background-blocked;
+                        results-focus := ResultShortcutScope { vertical-stretch: 1; min-height: 0px; focus-on-click: false; enabled: !root.background-blocked && !root.timbre-visible;
                             records: root.rows; row-height: root.classic-result-row-height; viewport-y: result-list.viewport-y;
                             key-pressed(event) => {
                                 if event.text == Key.DownArrow || event.text == Key.UpArrow {
@@ -4793,7 +4773,8 @@ main-scroll := ScrollView {
                                         }
                                     }
                                     FavoriteStar { x: 2px * Theme.ui-scale;
-                                        audio: row; chinese: root.chinese; enabled: root.theme-writable; legacy: root.legacy-favorites;
+                                        audio-id: row.id; audio-name: row.name; favorite: row.favorite;
+                                        chinese: root.chinese; enabled: root.theme-writable; legacy: root.legacy-favorites;
                                         label-id: root.hovered-label-id; labels: root.hovered-label-text;
                                         lookup(id) => { root.favorite-labels-requested(id); }
                                         clicked => { root.theme-picker("single",row.id,self.absolute-position.x,self.absolute-position.y+self.height); }
@@ -5172,7 +5153,8 @@ main-scroll := ScrollView {
                 SimilarSoundsAction {
                     y: (parent.height - self.height) / 2; chinese: root.chinese;
                     enabled: !root.background-blocked && !root.ai-visible;
-                    clicked => { root.timbre-action(0,0); }
+                    active: root.timbre-visible;
+                    clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
                 }
                 if root.ai-quick-rows.length > 0: AiQuickSearch {
                     rows: root.ai-quick-rows; selected: root.ai-selected; chinese: root.chinese;
@@ -5242,9 +5224,9 @@ main-scroll := ScrollView {
                     studio-library-page-tab := StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/collection.svg"); active: root.library-sidebar-page == 2; enabled: !root.background-blocked; label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; clicked => { root.library-sidebar-page = 2; if root.favorites-only || root.design-theme-id!="" { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } }
                     StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.library-sidebar-page == 1; enabled: !root.background-blocked; label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "我的收藏" : "My favorites"; clicked => { root.library-sidebar-page = 1; root.favorites-category = 0; root.theme-load(""); } }
                     if root.library-sidebar-page != 1: HorizontalLayout { spacing: 4px * Theme.ui-scale; height: 34px * Theme.ui-scale;
-                        StudioAction { text-module: 1; horizontal-stretch: 1; active: root.all-sounds-active; enabled: !root.background-blocked; label: root.chinese ? "全部声音" : "All sounds"; clicked => { root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
+                        StudioAction { text-module: 1; horizontal-stretch: 1; active: root.browsing-matches ? root.timbre-filter == "" : root.all-sounds-active; enabled: !root.background-blocked; label: root.browsing-matches ? (root.chinese ? "全部匹配 · " : "All matches · ") + root.timbre-total : (root.chinese ? "全部声音" : "All sounds"); clicked => { root.browse-all(); } }
                         // Share the toolbar row so progress never moves the folder viewport.
-                        if root.library-sidebar-page == 0 && root.folder-counts-pending: Label {
+                        if root.library-sidebar-page == 0 && !root.browsing-matches && root.folder-counts-pending: Label {
                             text-module: 1; text: root.sidebar-width < 220px * Theme.ui-scale ? "…" : root.folder-progress; font-size: Theme.font(9);
                             max-width: parent.width * 0.28; overflow: elide; color: Theme.text(1, 6, Theme.accent);
                             accessible-role: text; accessible-label: root.folder-progress;
@@ -5320,40 +5302,40 @@ main-scroll := ScrollView {
                             width: parent.width; height: parent.height;
                             visible: root.library-sidebar-page == 0; enabled: !root.background-blocked && root.library-sidebar-page == 0;
                             key-pressed(event) => {
-                                let index = clamp(root.selected-folder, 0, root.folders.length - 1);
-                                if root.folders.length == 0 { return reject; }
+                                let index = clamp(root.sidebar-folder-index, 0, root.sidebar-folders.length - 1);
+                                if root.sidebar-folders.length == 0 { return reject; }
                                 if event.text == Key.DownArrow || event.text == Key.UpArrow {
-                                    root.folder-requested(clamp(index + (event.text == Key.DownArrow ? 1 : -1), 0, root.folders.length - 1)); return accept;
+                                    root.browse-folder(clamp(index + (event.text == Key.DownArrow ? 1 : -1), 0, root.sidebar-folders.length - 1), 0); return accept;
                                 }
                                 if event.text == Key.LeftArrow {
-                                    if root.folders[index].expanded { root.folder-toggle-requested(index); } return accept;
+                                    if root.sidebar-folders[index].expanded { root.browse-folder(index, 2); } return accept;
                                 }
                                 if event.text == Key.RightArrow {
-                                    if root.folders[index].has-children && !root.folders[index].expanded { root.folder-toggle-requested(index); }
-                                    else if root.folders[index].expanded && index + 1 < root.folders.length { root.folder-requested(index + 1); } return accept;
+                                    if root.sidebar-folders[index].has-children && !root.sidebar-folders[index].expanded { root.browse-folder(index, 2); }
+                                    else if root.sidebar-folders[index].expanded && index + 1 < root.sidebar-folders.length { root.browse-folder(index + 1, 0); } return accept;
                                 }
-                                if event.text == Key.Return || event.text == " " { root.folder-requested(index); return accept; }
-                                if event.text == Key.Home { root.folder-requested(0); return accept; }
-                                if event.text == Key.End { root.folder-requested(root.folders.length - 1); return accept; }
+                                if event.text == Key.Return || event.text == " " { root.browse-folder(index, 0); return accept; }
+                                if event.text == Key.Home { root.browse-folder(0, 0); return accept; }
+                                if event.text == Key.End { root.browse-folder(root.sidebar-folders.length - 1, 0); return accept; }
                                 reject
                             }
                         studio-folder-list := ListView { viewport-width: self.visible-width; accessible-role: list; accessible-label: root.chinese ? "音效文件夹" : "Sound folders";
-                            for folder[index] in root.folders: Rectangle {
+                            for folder[index] in root.sidebar-folders: Rectangle {
                                 x: 0px; width: max(0px, studio-folder-list.visible-width - root.vertical-scrollbar-inset);
                                 height: root.folder-row-height; border-radius: 4px * Theme.ui-scale; accessible-role: list-item; accessible-label: (root.chinese ? "文件夹：" : "Folder: ") + folder.name;
-                                border-width: root.selected-folder == index ? (folder-highlight.running ? 2px : studio-folder-focus.has-focus ? 1px : 0px) : 0px; border-color: Theme.accent;
-                                background: root.selected-folder == index ? Theme.selected : (studio-folder-hit.has-hover ? Theme.raised : transparent);
-                                if root.selected-folder == index: Rectangle { x: 0px; width: 2px * Theme.ui-scale; background: Theme.accent; }
+                                border-width: root.sidebar-folder-index == index ? (folder-highlight.running ? 2px : studio-folder-focus.has-focus ? 1px : 0px) : 0px; border-color: Theme.accent;
+                                background: root.sidebar-folder-index == index ? Theme.selected : (studio-folder-hit.has-hover ? Theme.raised : transparent);
+                                if root.sidebar-folder-index == index: Rectangle { x: 0px; width: 2px * Theme.ui-scale; background: Theme.accent; }
                                 HorizontalLayout { spacing: 4px * Theme.ui-scale; padding-right: root.folder-row-right-padding;
                                     // Keep a readable name and count even in a narrow, deep folder tree.
                                     studio-folder-indent := Rectangle { width: clamp(folder.depth * 10px * Theme.ui-scale, 0px, max(0px, parent.width - max(28px * Theme.ui-scale, studio-folder-count.preferred-width) - root.folder-row-right-padding - 17px * Theme.ui-scale - 30px * Theme.ui-scale - 40px * Theme.ui-scale)); }
                                     Rectangle { width: 17px * Theme.ui-scale;
                                         Image { visible: folder.has-children; source: folder.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg"); colorize: Theme.dim; x: 5px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 7px * Theme.ui-scale; height: 7px * Theme.ui-scale; image-fit: contain; accessible-role: none; }
-                                        TouchArea { mouse-cursor: pointer; clicked => { studio-folder-focus.focus(); if folder.has-children { root.folder-toggle-requested(index); } else { root.folder-clicked(index); } } }
+                                        TouchArea { mouse-cursor: pointer; clicked => { studio-folder-focus.focus(); if folder.has-children { root.browse-folder(index, 2); } else { root.browse-folder(index, 1); } } }
                                     }
-                                    Image { width: 14px * Theme.ui-scale; source: @image-url("icons/folder.svg"); colorize: root.selected-folder == index ? Theme.accent : Theme.dim; image-fit: contain; accessible-role: none; }
+                                    Image { width: 14px * Theme.ui-scale; source: @image-url("icons/folder.svg"); colorize: root.sidebar-folder-index == index ? Theme.accent : Theme.dim; image-fit: contain; accessible-role: none; }
                                     RatedFolderName { name: folder.name;
-                                        ink: Theme.text(1, root.selected-folder == index ? 5 : studio-folder-hit.has-hover ? 4 : 0, Theme.text(1,0,Theme.ink));
+                                        ink: Theme.text(1, root.sidebar-folder-index == index ? 5 : studio-folder-hit.has-hover ? 4 : 0, Theme.text(1,0,Theme.ink));
                                         rating: root.folder-show-rating ? root.rating-text(false,folder.id,root.ratings-epoch) : "";
                                     }
                                     studio-folder-count := SidebarCount {
@@ -5362,7 +5344,7 @@ main-scroll := ScrollView {
                                     }
                                 }
                                 studio-folder-hit := TouchArea { x: studio-folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - self.x); mouse-cursor: pointer;
-                                    clicked => { studio-folder-focus.focus(); root.folder-clicked(index); }
+                                    clicked => { studio-folder-focus.focus(); root.browse-folder(index, 1); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
                                     Tooltip { FolderRatingTip {
                                         folder: folder; chinese: root.chinese;
@@ -5408,7 +5390,7 @@ main-scroll := ScrollView {
                             width: parent.width; height: max(0px, parent.height - self.y);
                             visible: root.library-sidebar-page == 2;
                             viewport-width: self.visible-width; accessible-role: list;
-                            for album in root.albums: studio-album-row := LibraryListRow {
+                            for album in root.sidebar-albums: studio-album-row := LibraryListRow {
                                 tip: root.rating-tip(true,album.id,album.name);
                                 context(position) => { root.show-album-menu(album,position); }
                                 x: 0px; width: max(0px, studio-album-list.visible-width - root.vertical-scrollbar-inset);
@@ -5416,8 +5398,8 @@ main-scroll := ScrollView {
                                 chinese: root.chinese;
                                 index-state: root.sidebar-index-state(true,album.id,album.name,root.sidebar-index-epoch);
                                 show-cover: root.album-show-cover; large-cover: root.album-large-cover; show-name: root.album-show-name; show-count: root.album-show-count;
-                                selected: !root.album-filter-unavailable && root.album-filter-id == album.id;
-                                enabled: !root.background-blocked; picked => { root.album-selected(album.id); }
+                                selected: root.browsing-matches ? root.timbre-album-id == album.id : !root.album-filter-unavailable && root.album-filter-id == album.id;
+                                enabled: !root.background-blocked; picked => { if root.browsing-matches { root.timbre-browse(3, album.id); } else { root.album-selected(album.id); } }
                             }
                         }
                     }
@@ -5451,7 +5433,7 @@ main-scroll := ScrollView {
                             viewport-width: root.task-tabs-content-width;
                             HorizontalLayout { y: 0px; height: 32px * Theme.ui-scale; spacing: 3px * Theme.ui-scale; alignment: start;
                                 for task in root.search-tasks: SearchTaskTab {
-                                    width: root.task-tab-width; height: 32px * Theme.ui-scale; name: task.name; active: task.active;
+                                    width: root.task-tab-width; height: 32px * Theme.ui-scale; name: task.name; active: task.active && !root.timbre-visible;
                                     tooltip-width: min(560px * Theme.ui-scale, root.width - 40px * Theme.ui-scale);
                                     keywords: task.keywords; index-name: task.index-name; library-index: task.library-index; summary: task.summary; searched: task.searched;
                                     favorite: task.favorite; modified: task.modified; chinese: root.chinese; compact: root.short-layout;
@@ -5459,7 +5441,7 @@ main-scroll := ScrollView {
                                     editable: !root.search-workspace-read-only && !(root.ai-batch-searching && root.task-restoring);
                                     favorite-enabled: !root.background-blocked && !root.search-workspace-read-only;
                                     favorite-toggled => { root.search-task-favorite-toggled(task.id); }
-                                    selected => { root.search-task-selected(task.id); }
+                                    selected => { root.leave-sound-tab(); root.search-task-selected(task.id); }
                                     closed => { root.search-task-closed(task.id); }
                                     rename-requested => { root.begin-search-task-rename(task.id, task.name, false); }
                                     context-requested(position) => {
@@ -5474,15 +5456,22 @@ main-scroll := ScrollView {
                             enabled: !root.background-blocked && root.task-tabs-x > min(0px, root.task-tabs-visible-width - root.task-tabs-content-width) + 1px;
                             clicked => { root.scroll-task-tabs(1); }
                         }
+                        if root.timbre-tab-open: TimbreTab {
+                            width: root.sound-tab-width; height: (Theme.modern-style || root.short-layout ? 32px : 36px) * Theme.ui-scale;
+                            active: root.timbre-visible; enabled: !root.background-blocked && !root.ai-visible; chinese: root.chinese;
+                            count: root.timbre-total; busy: root.timbre-busy;
+                            selected => { if !root.timbre-visible { root.timbre-action(0, 0); } }
+                            closed => { root.timbre-action(1, 0); }
+                        }
                         StudioAction { text-module: 1; width: 36px * Theme.ui-scale; height: (root.short-layout ? 30px : 32px) * Theme.ui-scale; subtle: true;
                             label: "+"; action-label: root.chinese ? "新建搜索任务" : "New search task";
                             enabled: !root.background-blocked && !root.search-workspace-read-only && root.search-tasks.length < root.max-search-tasks;
-                            clicked => { root.search-task-created(); }
+                            clicked => { root.leave-sound-tab(); root.search-task-created(); }
                             Tooltip { text: @markdown("\{root.search-tasks.length}/\{root.max-search-tasks}"); }
                         }
                     }
                 }
-                Rectangle { height: 32px * Theme.ui-scale; background: Theme.table-toolbar-surface;
+                studio-result-heading := Rectangle { visible: !root.timbre-visible; height: 32px * Theme.ui-scale; background: Theme.table-toolbar-surface;
                     HorizontalLayout { height: 32px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
                         if root.crumbs.length > 0: FolderBreadcrumbs {
                             items: root.crumbs; chinese: root.chinese;
@@ -5517,7 +5506,7 @@ main-scroll := ScrollView {
                 }
                 // Above 1.0, keeps the sound list usable; the main view scrolls for the rest. At 1.0 the
                 // compact 1080x700 layout keeps fitting without scrolling; filters live in the sidebar.
-                studio-results-panel := Rectangle { vertical-stretch: 1; min-height: root.results-panel-min-height; clip: true; border-width: 1px; border-color: Theme.border; border-radius: 4px * Theme.ui-scale; background: Theme.table-surface;
+                studio-results-panel := Rectangle { visible: !root.timbre-visible; vertical-stretch: 1; min-height: root.results-panel-min-height; clip: true; border-width: 1px; border-color: Theme.border; border-radius: 4px * Theme.ui-scale; background: Theme.table-surface;
                     VerticalLayout { spacing: 0px;
                         Rectangle { height: 32px * Theme.ui-scale; background: Theme.table-header-surface; clip: true;
                             // Both empty and populated results share the header's horizontal position.
@@ -5614,7 +5603,7 @@ main-scroll := ScrollView {
                                 }
                             }
                         }
-                        studio-results-focus := ResultShortcutScope { vertical-stretch: 1; min-height: 0px; focus-on-click: false; enabled: !root.background-blocked;
+                        studio-results-focus := ResultShortcutScope { vertical-stretch: 1; min-height: 0px; focus-on-click: false; enabled: !root.background-blocked && !root.timbre-visible;
                             records: root.rows; row-height: root.studio-result-row-height; viewport-y: studio-result-list.viewport-y;
                             key-pressed(event) => {
                                 if event.text == Key.DownArrow || event.text == Key.UpArrow {
@@ -5718,7 +5707,8 @@ main-scroll := ScrollView {
                                         }
                                     }
                                     FavoriteStar { x: 2px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 30px * Theme.ui-scale; height: 28px * Theme.ui-scale;
-                                        audio: row; chinese: root.chinese; enabled: root.theme-writable; legacy: root.legacy-favorites;
+                                        audio-id: row.id; audio-name: row.name; favorite: row.favorite;
+                                        chinese: root.chinese; enabled: root.theme-writable; legacy: root.legacy-favorites;
                                         label-id: root.hovered-label-id; labels: root.hovered-label-text;
                                         lookup(id) => { root.favorite-labels-requested(id); }
                                         clicked => { root.theme-picker("single",row.id,self.absolute-position.x,self.absolute-position.y+self.height); }
@@ -6056,6 +6046,60 @@ main-scroll := ScrollView {
         }
         } // audition workspace
     }
+    }
+
+    if root.timbre-visible && !root.closing: TimbrePanel {
+        x: (Theme.modern-style ? studio-results-panel.absolute-position.x : results-panel.absolute-position.x) - parent.absolute-position.x;
+        y: (Theme.modern-style ? studio-result-heading.absolute-position.y : results-column.absolute-position.y) - parent.absolute-position.y;
+        width: Theme.modern-style ? studio-results-panel.width : results-panel.width;
+        height: (Theme.modern-style ? studio-results-panel.absolute-position.y + studio-results-panel.height
+                                   : results-panel.absolute-position.y + results-panel.height) - self.absolute-position.y;
+        writable: root.theme-writable; legacy: root.legacy-favorites;
+        label-id: root.hovered-label-id; labels: root.hovered-label-text;
+        lookup(id) => { root.favorite-labels-requested(id); }
+        favorite(id, px, py) => { root.theme-picker("single", id, px, py); }
+        result-filter: root.timbre-filter; reset-filter => { root.timbre-browse(0, ""); }
+        chinese: root.chinese; busy: root.timbre-busy; style-mode: root.timbre-style;
+        show-map: root.timbre-map; stars: root.timbre-stars; links: root.timbre-links;
+        rotate(x,y) => {root.timbre-rotate(x,y);}
+        indexing: root.timbre-indexing || root.style-indexing;
+        dsp-running: root.timbre-indexing;
+        style-running: root.style-indexing;
+        paused: root.timbre-paused || root.style-paused;
+        command-pending: root.index-command-pending;
+        scoped <=> root.timbre-scoped;
+        album-scope <=> root.timbre-album-scope;
+        fixed-scope: root.sidebar-index-target != "";
+        album: self.fixed-scope ? (root.timbre-album-scope ? root.sidebar-index-target : "") : root.album-filter-id != "" && !root.album-filter-unavailable ? root.album-filter : "";
+        only <=> root.timbre-only;
+        hybrid:root.timbre-hybrid;
+        keyword <=> root.timbre-keyword;
+        feedback:root.timbre-feedback;
+        folder: self.fixed-scope ? (root.timbre-scoped ? root.sidebar-index-target : "") : root.selected-folder-id != "" ? root.selected-folder-path : "";
+        job-scope: root.timbre-job-scope;
+        speed: root.index-speed;
+        dsp-fraction: root.timbre-fraction;
+        style-fraction: root.style-fraction;
+        has-range: root.wave-selection-active; has-selection: root.selected-name != "";
+        references: root.timbre-references; has-references: root.timbre-references != "";
+        coverage: root.timbre-coverage; style-coverage:root.style-coverage; message: root.timbre-message; results: root.timbre-rows;
+        transpose <=> root.timbre-transpose;
+        dtw <=> root.timbre-dtw;
+        preview-shift <=> root.timbre-preview-shift;
+        back <=> root.timbre-back;
+        overall-weight <=> root.timbre-overall-weight;
+        colour-weight <=> root.timbre-colour-weight;
+        movement-weight <=> root.timbre-movement-weight;
+        envelope-weight <=> root.timbre-envelope-weight;
+        pitch-weight <=> root.timbre-pitch-weight;
+        mode <=> root.timbre-mode; bias <=> root.timbre-bias; duration <=> root.timbre-duration;
+        pitch <=> root.timbre-pitch; grouped <=> root.timbre-grouped;
+        selected: root.timbre-selected; variants: root.timbre-variants; variant: root.timbre-variant;
+        act(action,index) => {
+            if action == 20 || action == 25 || action == 38 { root.show-details-page(); }
+            if action == 25 && Theme.modern-player { root.expand-audition(true); }
+            root.timbre-action(action,index);
+        }
     }
 
     // This footer belongs to the native viewport, not either scrollable workbench.
@@ -9056,45 +9100,6 @@ main-scroll := ScrollView {
                 }
             }
         }
-    }
-    if root.timbre-visible && !root.closing: TimbrePanel {
-        chinese: root.chinese; busy: root.timbre-busy; style-mode: root.timbre-style;
-        show-map: root.timbre-map; stars: root.timbre-stars; links: root.timbre-links;
-        rotate(x,y) => {root.timbre-rotate(x,y);}
-        indexing: root.timbre-indexing || root.style-indexing;
-        dsp-running: root.timbre-indexing;
-        style-running: root.style-indexing;
-        paused: root.timbre-paused || root.style-paused;
-        command-pending: root.index-command-pending;
-        scoped <=> root.timbre-scoped;
-        album-scope <=> root.timbre-album-scope;
-        fixed-scope: root.sidebar-index-target != "";
-        album: self.fixed-scope ? (root.timbre-album-scope ? root.sidebar-index-target : "") : root.album-filter-id != "" && !root.album-filter-unavailable ? root.album-filter : "";
-        only <=> root.timbre-only;
-        hybrid:root.timbre-hybrid;
-        keyword <=> root.timbre-keyword;
-        feedback:root.timbre-feedback;
-        folder: self.fixed-scope ? (root.timbre-scoped ? root.sidebar-index-target : "") : root.selected-folder-id != "" ? root.selected-folder-path : "";
-        job-scope: root.timbre-job-scope;
-        speed: root.index-speed;
-        dsp-fraction: root.timbre-fraction;
-        style-fraction: root.style-fraction;
-        has-range: root.wave-selection-active; has-selection: root.selected-name != "";
-        references: root.timbre-references; has-references: root.timbre-references != "";
-        coverage: root.timbre-coverage; style-coverage:root.style-coverage; message: root.timbre-message; results: root.timbre-rows;
-        transpose <=> root.timbre-transpose;
-        dtw <=> root.timbre-dtw;
-        preview-shift <=> root.timbre-preview-shift;
-        back <=> root.timbre-back;
-        overall-weight <=> root.timbre-overall-weight;
-        colour-weight <=> root.timbre-colour-weight;
-        movement-weight <=> root.timbre-movement-weight;
-        envelope-weight <=> root.timbre-envelope-weight;
-        pitch-weight <=> root.timbre-pitch-weight;
-        mode <=> root.timbre-mode; bias <=> root.timbre-bias; duration <=> root.timbre-duration;
-        pitch <=> root.timbre-pitch; grouped <=> root.timbre-grouped;
-        selected: root.timbre-selected; variants: root.timbre-variants; variant: root.timbre-variant;
-        act(action,index) => {root.timbre-action(action,index);}
     }
     if root.closing: Rectangle {
         background: Theme.overlay;

@@ -216,8 +216,8 @@ impl Controller {
                 return;
             }
             c.timbre_open(&ui);
-            // Keep retries and joint builds bound to the confirmed row until the panel
-            // closes. The user's underlying text tab may point at a different folder.
+            // Bind retries to the confirmed row across tab switches. A new explicit
+            // right-click search replaces this scope without changing running jobs.
             ui.set_timbre_scoped(!choice.album);
             ui.set_timbre_album_scope(choice.album);
             ui.set_sidebar_index_target(choice.identity.clone().into());
@@ -246,6 +246,9 @@ impl Controller {
         self.timbre_open(ui);
         {
             let mut state = self.timbre.state.lock().unwrap();
+            if state.pinned.take().is_some() {
+                ui.set_sidebar_index_target("".into());
+            }
             if !state.seeds.refs.is_empty()
                 || !state.seeds.paths.is_empty()
                 || !state.seeds.imported.is_empty()

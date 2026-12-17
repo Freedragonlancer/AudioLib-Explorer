@@ -1037,6 +1037,207 @@ fn timbre_sidebar_context_actions_preserve_navigation_and_scope_guards() {
 }
 
 #[test]
+fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
+    crate::ui_scale_tests::init_software_backend();
+    for (theme, chinese, width, height) in [
+        ("default", true, 1500., 960.),
+        ("studio", false, 1280., 850.),
+        ("default", false, 1080., 700.),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        crate::theme::apply_theme(&ui, theme);
+        ui.set_chinese(chinese);
+        ui.window().set_size(slint::LogicalSize::new(width, height));
+        ui.set_query("original text".into());
+        ui.set_search_tasks(ModelRc::new(VecModel::from(vec![crate::SearchTaskRow {
+            id: "one".into(),
+            name: "Dogs".into(),
+            active: true,
+            ..Default::default()
+        }])));
+        ui.set_timbre_total(4);
+        ui.set_timbre_folders(ModelRc::new(VecModel::from(vec![
+            FolderRow {
+                id: "1".into(),
+                name: "1_Boom".into(),
+                count: "4".into(),
+                has_children: true,
+                expanded: true,
+                ..Default::default()
+            },
+            FolderRow {
+                id: "2".into(),
+                name: "Dogs".into(),
+                count: "3".into(),
+                depth: 1,
+                ..Default::default()
+            },
+            FolderRow {
+                id: "3".into(),
+                name: "Animals".into(),
+                count: "1".into(),
+                depth: 1,
+                ..Default::default()
+            },
+        ])));
+        ui.set_timbre_references("1 / 16  ·  Border Collie (Cameron) Bark 1.wav".into());
+        ui.set_timbre_rows(ModelRc::new(VecModel::from(
+            ["Bark.wav", "Growl.wav", "Spaniel.wav", "Wolf.wav"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| crate::TimbreRow {
+                    id: (700 + i).to_string().into(),
+                    name: name.into(),
+                    score: format!("#{}", i + 1).into(),
+                    favorite: i == 1,
+                    format: "2.01 s  ·  96 kHz  ·  2 ch".into(),
+                    ordinal: "#1".into(),
+                    detail: "0.210 – 1.320 s   ·   DSP #1   ·   910 Hz".into(),
+                })
+                .collect::<Vec<_>>(),
+        )));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let capture = opened.clone();
+        ui.on_theme_load(move |id| capture.borrow_mut().push(id.to_string()));
+        let weak = ui.as_weak();
+        ui.on_timbre_action(move |action, row| {
+            let w = weak.unwrap();
+            match action {
+                0 => {
+                    w.set_timbre_tab_open(true);
+                    w.set_timbre_visible(true);
+                }
+                1 => {
+                    w.set_timbre_visible(false);
+                    w.set_timbre_tab_open(false);
+                }
+                39 => w.set_timbre_visible(false),
+                20 => {
+                    let matched = w.get_timbre_rows().row_data(row as usize).unwrap();
+                    w.set_timbre_selected(row);
+                    w.set_selected_name(matched.name);
+                    w.set_selected_id(matched.id);
+                    w.set_selected_format(matched.format);
+                    w.set_has_selection(true);
+                }
+                _ => {}
+            }
+        });
+        ui.show().unwrap();
+        let paint = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(40));
+            ui.window().take_snapshot().unwrap();
+        };
+        paint();
+        click_label(
+            &ui,
+            if chinese {
+                "找近似声音"
+            } else {
+                "Find similar sounds"
+            },
+        );
+        paint();
+        assert!(ui.get_timbre_visible() && !ui.get_background_blocked());
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("sound-tab-{theme}-{width}.png"));
+        click_label(
+            &ui,
+            if chinese {
+                "收藏标签：Bark.wav"
+            } else {
+                "Favorite label: Bark.wav"
+            },
+        );
+        assert_eq!(ui.get_theme_stage(), 1);
+        assert_eq!(&*opened.borrow(), &["700"]);
+        assert_eq!(ui.get_timbre_selected(), -1);
+        ui.set_theme_stage(0);
+        paint();
+        if chinese {
+            let matched = ElementHandle::find_by_accessible_label(&ui, "Growl.wav")
+                .next()
+                .unwrap();
+            let origin = matched.absolute_position();
+            let position = slint::LogicalPosition::new(
+                origin.x + matched.size().width / 3.,
+                origin.y + matched.size().height / 2.,
+            );
+            let button = slint::platform::PointerEventButton::Right;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            let item = ElementHandle::find_by_accessible_label(&ui, "加入收藏标签…")
+                .next()
+                .unwrap();
+            let offset = item.absolute_position();
+            click_at(
+                &ui,
+                slint::LogicalPosition::new(
+                    position.x + offset.x + item.size().width / 2.,
+                    position.y + offset.y + item.size().height / 2.,
+                ),
+            );
+            assert_eq!(&*opened.borrow(), &["700", "701"]);
+            assert_eq!(ui.get_timbre_selected(), -1);
+            ui.set_theme_stage(0);
+            paint();
+        }
+        click_label(&ui, "Bark.wav");
+        assert_eq!(ui.get_timbre_selected(), 0);
+        assert!(ui.get_inspector_visible() && !ui.get_filters_visible());
+        paint();
+        crate::ui_scale_tests::save_snapshot(
+            &ui,
+            &format!("sound-tab-{theme}-{width}-selected.png"),
+        );
+        for drawer in if chinese {
+            ["匹配设置", "音色索引"]
+        } else {
+            ["Options", "Index"]
+        } {
+            click_label(&ui, drawer);
+            paint();
+            crate::ui_scale_tests::save_snapshot(
+                &ui,
+                &format!("sound-tab-{theme}-{width}-{drawer}.png"),
+            );
+        }
+        click_label(
+            &ui,
+            if chinese {
+                "搜索任务：Dogs"
+            } else {
+                "Search task: Dogs"
+            },
+        );
+        assert!(ui.get_timbre_tab_open() && !ui.get_timbre_visible());
+        assert_eq!(ui.get_query(), "original text");
+        paint();
+        click_label(
+            &ui,
+            if chinese {
+                "以声搜声"
+            } else {
+                "Similar sounds"
+            },
+        );
+        paint();
+        assert_eq!(ui.get_timbre_rows().row_count(), 4);
+        click_label(
+            &ui,
+            if chinese {
+                "关闭以声搜声"
+            } else {
+                "Close similar sounds"
+            },
+        );
+        assert!(!ui.get_timbre_tab_open());
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn folder_locator_and_played_preview_repaint_only_their_own_views() {
     crate::ui_scale_tests::init_software_backend();
     let peaks = (0..128)
@@ -1136,7 +1337,7 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
                 .collect::<Vec<_>>()
         };
         let tinted = [0, 1, 2, 3].map(preview);
-        // Opening audio search must suspend folder navigation and preserve the current audition state.
+        // The tab keeps the sidebars and player interactive, without moving the underlying list.
         let window = ui.as_weak();
         ui.on_timbre_action(move |action, _| match action {
             0 => window.unwrap().set_timbre_visible(true),
@@ -1152,7 +1353,7 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
             },
         );
         ui.window().take_snapshot().unwrap();
-        assert!(ui.get_timbre_visible() && ui.get_background_blocked());
+        assert!(ui.get_timbre_visible() && !ui.get_background_blocked());
         assert!(!ui.get_can_locate_folder());
         assert_eq!(ui.get_task_folder_scroll_y(), y);
         ui.invoke_timbre_action(1, 0);

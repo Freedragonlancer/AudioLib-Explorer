@@ -1357,6 +1357,7 @@ impl Controller {
 
     pub(super) fn switch_search_task(self: &Arc<Self>, id: &str) {
         let was_ai_batch = if let Some(ui) = self.ui.upgrade() {
+            self.leave_match_tab(&ui);
             let was_ai_batch = ui.get_ai_batch_searching();
             self.cancel_ai_task_batch(&ui);
             was_ai_batch
@@ -2037,6 +2038,7 @@ impl Controller {
 
     fn restore_search_task(self: &Arc<Self>, id: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
+        self.leave_match_tab(&ui);
         let Some((task, cache, epoch)) = self.prepare_search_task_restore(&ui, id) else {
             return;
         };

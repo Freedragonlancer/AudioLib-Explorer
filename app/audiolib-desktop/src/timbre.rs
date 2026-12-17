@@ -12,6 +12,8 @@ use audiolib_remote::style::Target;
 mod sidebar;
 #[path = "timbre/stars.rs"]
 mod stars;
+#[path = "timbre/tab.rs"]
+mod tab;
 
 #[derive(Default)]
 pub(super) struct Runtime {
@@ -33,6 +35,7 @@ struct Session {
     seeds: Seeds,
     previous: Vec<Seeds>,
     results: Vec<Hit>,
+    browser: tab::Matches,
     current: usize,
     pending: Option<(u64, i64, String, Range, i8)>,
     job: Option<Weak<audiolib_db::timbre::Index>>,
@@ -98,6 +101,13 @@ impl Session {
         );
     }
     fn clear_results(&mut self, ui: &AppWindow) {
+        self.browser = tab::Matches::default();
+        ui.set_timbre_total(0);
+        ui.set_timbre_folders(ModelRc::default());
+        ui.set_timbre_albums(ModelRc::default());
+        ui.set_timbre_folder_index(-1);
+        ui.set_timbre_album_id("".into());
+        ui.set_timbre_filter("".into());
         self.results.clear();
         self.projection = None;
         self.angles = [0.; 2];
@@ -142,6 +152,7 @@ impl Controller {
         *state = Session::default();
         if let Some(ui) = self.ui.upgrade() {
             ui.set_timbre_visible(false);
+            ui.set_timbre_tab_open(false);
             ui.set_sidebar_index_target("".into());
             ui.set_timbre_busy(false);
             ui.set_timbre_indexing(false);
@@ -182,11 +193,14 @@ impl Controller {
             self.reset_timbre();
             self.timbre.state.lock().unwrap().provider = Arc::downgrade(&db);
         }
+        ui.set_timbre_tab_open(true);
         ui.set_timbre_visible(true);
-        if ui.get_selected_folder_id().is_empty() {
+        if ui.get_sidebar_index_target().is_empty() && ui.get_selected_folder_id().is_empty() {
             ui.set_timbre_scoped(false);
         }
-        if ui.get_album_filter_id().is_empty() || ui.get_album_filter_unavailable() {
+        if ui.get_sidebar_index_target().is_empty()
+            && (ui.get_album_filter_id().is_empty() || ui.get_album_filter_unavailable())
+        {
             ui.set_timbre_album_scope(false);
         }
         self.style_control(ui, 10);
@@ -242,13 +256,11 @@ impl Controller {
     }
     pub(super) fn bind_timbre(self: &Arc<Self>, ui: &AppWindow) {
         self.bind_index_sidebar(ui);
+        self.bind_match_tab(ui);
         let c = self.clone();
         ui.on_timbre_drop(move |path| {
             let Some(ui) = c.ui.upgrade() else { return };
-            if !c.available()
-                || ui.get_ai_visible()
-                || (!ui.get_timbre_visible() && ui.get_background_blocked())
-            {
+            if !c.available() || ui.get_ai_visible() || ui.get_background_blocked() {
                 return;
             }
             let path = PathBuf::from(path.as_str());
@@ -269,6 +281,10 @@ impl Controller {
         let c = self.clone();
         ui.on_timbre_action(move |action, row| {
             let Some(ui) = c.ui.upgrade() else { return };
+            if action == 39 {
+                c.leave_match_tab(&ui);
+                return;
+            }
             if action == 1 {
                 c.timbre.sequence.fetch_add(1, Ordering::AcqRel);
                 let mut session = c.timbre.state.lock().unwrap();
@@ -279,9 +295,14 @@ impl Controller {
                     ui.set_timbre_scoped(false);
                     ui.set_timbre_album_scope(false);
                 }
+                session.seeds = Seeds::default();
+                session.previous.clear();
+                session.summary(&ui);
+                session.clear_results(&ui);
                 drop(session);
                 ui.set_timbre_busy(false);
                 ui.set_timbre_visible(false);
+                ui.set_timbre_tab_open(false);
                 return;
             }
             if !c.available() {
@@ -535,9 +556,6 @@ impl Controller {
                         25 | 29 => old,
                         _ => 0,
                     };
-                    if action == 25 {
-                        ui.set_timbre_visible(false);
-                    }
                     c.preview_timbre(&ui, i, next, serial, action);
                 }
                 _ => {}
@@ -792,10 +810,7 @@ impl Controller {
         ui: &AppWindow,
         features: Vec<Feature>,
     ) -> Result<(), String> {
-        if ui.get_timbre_busy()
-            || ui.get_ai_visible()
-            || (!ui.get_timbre_visible() && ui.get_background_blocked())
-        {
+        if ui.get_timbre_busy() || ui.get_ai_visible() || ui.get_background_blocked() {
             return Err("BUSY: finish the current desktop action".into());
         }
         ui.set_timbre_style(false);
@@ -904,7 +919,7 @@ impl Controller {
                 || !hints.negative.is_empty();
             let mut labels = vec![];
             let mut warnings = vec![];
-            let mut run = || -> Result<Vec<(Hit, String)>, String> {
+            let mut run = || -> Result<Vec<(Hit, AudioFile)>, String> {
                 let hits = if enhanced {
                     let result = app.with_target(&db, remote, |t| {
                         t.assist(&query, &paths, Range::default(), hints.clone(), &cancel)
@@ -975,65 +990,41 @@ impl Controller {
                 hits.into_iter()
                     .map(|hit| {
                         let file = resolve(db.as_ref(), &hit).map_err(|e| e.to_string())?;
-                        Ok((hit, file.filename.clone()))
+                        Ok((hit, file))
                     })
                     .collect()
             };
-            let result = run();
+            let result = run().and_then(|pairs| {
+                tab::Matches::collect(db.as_ref(), pairs, &labels, enhanced, cn, &cancel)
+            });
             let c = app.clone();
             post(app.ui.clone(), move |ui| {
                 if cancel.load(Ordering::Acquire)
                     || !Arc::ptr_eq(&db, &c.provider())
-                    || !c.available()
+                    || !ui.get_timbre_tab_open()
                 {
                     return;
                 }
                 ui.set_timbre_busy(false);
-                let pairs = match result {
+                let browser = match result {
                     Ok(v) => v,
                     Err(e) => {
                         ui.set_timbre_message(e.into());
                         return;
                     }
                 };
-                let mut rows = vec![];
-                let mut hits = vec![];
-                for (idx, (hit, name)) in pairs.into_iter().enumerate() {
-                    let first = &hit.matches[0];
-                    let text = if let Some(label) = labels.get(idx) {
-                        label.clone()
-                    } else if cn {
-                        format!("{} 段 · {} 个代表", hit.events, hit.representatives)
-                    } else {
-                        format!(
-                            "Events {} · Representatives {}",
-                            hit.events, hit.representatives
-                        )
-                    };
-                    rows.push(crate::TimbreRow {
-                        name: name.into(),
-                        score: if enhanced {
-                            format!("#{}", idx + 1)
-                        } else {
-                            format!("{:.1}%", first.score * 100.)
-                        }
-                        .into(),
-                        ordinal: format!("#{}", first.ordinal).into(),
-                        detail: format!("{}  ·  {text}", describe(first, hit.rate, cn)).into(),
-                    });
-                    hits.push(hit);
-                }
+                let empty = browser.total() == 0;
                 ui.set_timbre_message(if hybrid && !warnings.is_empty() {
                     c.localized(
                         "Style 未提供候选，本次使用 DSP 结果。",
                         "No Style candidates. Showing DSP results.",
                     )
-                } else if explore && !hits.is_empty() {
+                } else if explore && !empty {
                     c.localized(
                         "二次探索 · 从前三个匹配片段继续搜索，优先显示新文件。",
                         "Explore · Searched from up to three top matches. New files first.",
                     )
-                } else if hits.is_empty() {
+                } else if empty {
                     c.localized(
                         "没有匹配。请检查索引或放宽限制。",
                         "No matches. Check the index or relax the filters.",
@@ -1044,8 +1035,11 @@ impl Controller {
                         "Click to audition. Open Waveform to adjust the range and drag it out.",
                     )
                 });
-                c.timbre.state.lock().unwrap().results = hits;
-                ui.set_timbre_rows(ModelRc::new(VecModel::from(rows)));
+                let mut session = c.timbre.state.lock().unwrap();
+                session.browser = browser;
+                session.browser.publish_sidebar(&ui);
+                session.publish_matches(&ui);
+                drop(session);
                 if ui.get_timbre_map() {
                     c.show_stars(&ui);
                 }
@@ -1091,7 +1085,8 @@ impl Controller {
                 )
                 .into(),
             );
-            let shift = if ui.get_timbre_preview_shift() && ui.get_timbre_visible() {
+            let shift = if action != 25 && ui.get_timbre_preview_shift() && ui.get_timbre_visible()
+            {
                 m.semitones
             } else {
                 0
