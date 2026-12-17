@@ -8601,7 +8601,18 @@ impl Controller {
         &self,
         path: PathBuf,
     ) -> audiolib_core::Result<audiolib_audio::CommandCompletion> {
+        self.enqueue_path_load(path, None)
+    }
+    /// A deferred external reference cannot displace a newer selection or Stop.
+    fn enqueue_path_load(
+        &self,
+        path: PathBuf,
+        expected: Option<u64>,
+    ) -> audiolib_core::Result<audiolib_audio::CommandCompletion> {
         let mut remembered = self.latest_selection.lock().unwrap();
+        if expected.is_some_and(|v| v != self.selection_generation.load(Ordering::Acquire)) {
+            return Err(audiolib_core::Error::Cancelled);
+        }
         self.cancel_pending_selection_locked(&mut remembered);
         self.invalidate_waveform();
         let completion = self.audio.enqueue_with_ack(AudioCommand::Load(path));

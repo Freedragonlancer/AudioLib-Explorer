@@ -25,6 +25,8 @@ import { AiSearchPanel, AiSearchAction, AiQuickSearch, AiSuggestion } from "ai-s
 import { AiSidebarToggle } from "ai-sidebar-toggle.slint";
 export { AiSuggestion }
 import { TimbreRow, TimbrePanel, TimbreStar, TimbreLink, TimbreOverview, TimbreScope } from "timbre-panel.slint";
+import { TimbreReference } from "timbre-references.slint";
+export { TimbreReference }
 export { TimbreRow, TimbreStar, TimbreLink, TimbreOverview, TimbreScope }
 // Exported so tests can exercise non-default scales; the desktop does not touch it yet.
 export { Theme }
@@ -1767,7 +1769,7 @@ export component AppWindow inherits Window {
     in property <[TimbreScope]> timbre-scopes;
     callback manage-timbre-scope(TimbreScope, bool);
     in-out property <string> timbre-message;
-    in-out property <string> timbre-references;
+    in property <[TimbreReference]> timbre-references;
     in-out property <string> timbre-variant;
     in-out property <int> timbre-variants;
     in-out property <int> timbre-selected: -1;
@@ -6100,7 +6102,7 @@ main-scroll := ScrollView {
         dsp-fraction: root.timbre-fraction;
         style-fraction: root.style-fraction;
         has-range: root.wave-selection-active; has-selection: root.selected-name != "";
-        references: root.timbre-references; has-references: root.timbre-references != "";
+        references: root.timbre-references;
         coverage: root.timbre-coverage; style-coverage:root.style-coverage; message: root.timbre-message; results: root.timbre-rows;
         transpose <=> root.timbre-transpose;
         dtw <=> root.timbre-dtw;

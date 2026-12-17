@@ -1110,7 +1110,28 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
                 ..Default::default()
             },
         ])));
-        ui.set_timbre_references("1 / 16  ·  Border Collie (Cameron) Bark 1.wav".into());
+        let inputs = Rc::new(VecModel::from(
+            (0..16)
+                .map(|i| crate::TimbreReference {
+                    name: match i {
+                        0 => "Border Collie (Cameron) Bark 1.wav".into(),
+                        1 => "Growl.wav [0.400–1.450s]".into(),
+                        2 => "Dog running.wav".into(),
+                        15 => "REAPER · #1".into(),
+                        _ => format!("Bark {}.wav", i + 1).into(),
+                    },
+                    kind: match i {
+                        1 => 1,
+                        2 => 2,
+                        15 => 3,
+                        _ => 0,
+                    },
+                })
+                .collect::<Vec<_>>(),
+        ));
+        ui.set_timbre_references(ModelRc::from(inputs.clone()));
+        let audition = Rc::new(std::cell::Cell::new(-1));
+        let called = audition.clone();
         ui.set_timbre_rows(ModelRc::new(VecModel::from(
             ["Bark.wav", "Growl.wav", "Spaniel.wav", "Wolf.wav"]
                 .into_iter()
@@ -1142,6 +1163,10 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
                     w.set_timbre_tab_open(false);
                 }
                 39 => w.set_timbre_visible(false),
+                41 => called.set(row),
+                42 => {
+                    inputs.remove(row as usize);
+                }
                 20 => {
                     let matched = w.get_timbre_rows().row_data(row as usize).unwrap();
                     w.set_timbre_selected(row);
@@ -1170,6 +1195,76 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
         paint();
         assert!(ui.get_timbre_visible() && !ui.get_background_blocked());
         crate::ui_scale_tests::save_snapshot(&ui, &format!("sound-tab-{theme}-{width}.png"));
+        let action = |name: &str| {
+            ElementHandle::find_by_accessible_label(&ui, name)
+                .next()
+                .unwrap_or_else(|| panic!("Missing {name}"))
+                .invoke_accessible_default_action()
+        };
+        if chinese {
+            let style = ElementHandle::find_by_accessible_label(&ui, "AI 音色 · Style 128")
+                .next()
+                .unwrap();
+            let origin = style.absolute_position();
+            let position = slint::LogicalPosition::new(origin.x + 12., origin.y + 10.);
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1100));
+            paint();
+            crate::ui_scale_tests::save_snapshot(&ui, "style-help.png");
+        }
+        let name = if chinese {
+            "管理参考音"
+        } else {
+            "Manage references"
+        };
+        let anchor = ElementHandle::find_by_accessible_label(&ui, name)
+            .next()
+            .unwrap();
+        let origin = anchor.absolute_position();
+        let position = slint::LogicalPosition::new(origin.x + 8., origin.y + 10.);
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        paint();
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("refs-hover-{theme}-{width}.png"));
+        click_label(
+            &ui,
+            if chinese {
+                "试听参考音 · Border Collie (Cameron) Bark 1.wav"
+            } else {
+                "Preview reference · Border Collie (Cameron) Bark 1.wav"
+            },
+        );
+        assert_eq!(audition.get(), 0);
+        // The play button follows the name and may sit at the center of the row.
+        // Open the menu through the dedicated disclosure at the trailing edge.
+        click_at(
+            &ui,
+            slint::LogicalPosition::new(
+                origin.x + anchor.size().width - 11.,
+                origin.y + anchor.size().height / 2.,
+            ),
+        );
+        paint();
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("refs-open-{theme}-{width}.png"));
+        action(if chinese {
+            "试听参考音 2"
+        } else {
+            "Preview reference 2"
+        });
+        assert_eq!(audition.get(), 1);
+        action(if chinese {
+            "移除参考音 3"
+        } else {
+            "Remove reference 3"
+        });
+        assert_eq!(ui.get_timbre_references().row_count(), 15);
+        action(if chinese {
+            "收起参考音"
+        } else {
+            "Close references"
+        });
+        paint();
         click_label(
             &ui,
             if chinese {

@@ -3,6 +3,7 @@ import { ComboBox, ListView, ScrollView } from "std-widgets.slint";
 import { Theme, ThemedLineEdit as LineEdit, ThemedCheckBox as CheckBox, ThemedSlider as Slider } from "theme.slint";
 
 import { FavoriteStar } from "favorite-star.slint";
+import { ReferencePicker, TimbreReference } from "timbre-references.slint";
 
 export struct TimbreStar { row:int, px:float, py:float, depth:float, kind:int }
 export struct TimbreLink { a:int, b:int, x1:float, y1:float, x2:float, y2:float, near:bool }
@@ -226,8 +227,11 @@ export component TimbrePanel inherits Rectangle {
     in property <bool> paused;
     in property <bool> has-range;
     in property <bool> has-selection;
-    in property <bool> has-references;
-    in property <string> references;
+    private property <bool> has-references: root.references.length > 0;
+    in property <[TimbreReference]> references;
+    private property <string> style-hint: root.chinese
+        ? "AI 音色匹配 · 基于 CLAP 的 HTSAT 音频编码器。将声音压缩为 128 维音色特征，适合找质感相近、来源不同的声音。"
+        : "AI timbre matching with the CLAP HTSAT audio encoder. Compares 128 features to find similar textures across different sources.";
     in property <string> message;
     in property <string> coverage;
     in property <[TimbreRow]> results;
@@ -274,8 +278,14 @@ export component TimbrePanel inherits Rectangle {
                 text: root.chinese ? "以声搜声" : "Similar sounds"; color: Theme.ink;
                 font-size: Theme.font(15); font-weight: 600; vertical-alignment: center; overflow: elide;
             }
-            Tool { label: "DSP 384"; width: 76px * Theme.ui-scale; primary: !root.style-mode && !root.hybrid; enabled: !root.busy; clicked => {root.act(30,0);} }
-            Tool { label: "Style 128"; width: 76px * Theme.ui-scale; primary: root.style-mode; enabled: !root.busy; clicked => {root.act(30,1);} }
+            Tool { label: "DSP 384"; width: 68px * Theme.ui-scale; primary: !root.style-mode && !root.hybrid; enabled: !root.busy; clicked => {root.act(30,0);} }
+            Tool {
+                label: root.width >= 625px * Theme.ui-scale ? (root.chinese ? "AI 音色 · Style 128" : "AI timbre · Style 128") : "AI · Style 128";
+                width: (root.width >= 625px * Theme.ui-scale ? (root.chinese ? 120px : 130px) : 89px) * Theme.ui-scale;
+                primary: root.style-mode; enabled: !root.busy; clicked => {root.act(30,1);}
+                accessible-description: root.style-hint;
+                Tooltip { text: @markdown("\{root.style-hint}"); }
+            }
             Tool { label:root.chinese ? "融合" : "Hybrid"; width:62px * Theme.ui-scale; primary:root.hybrid;enabled:!root.busy;clicked=>{root.act(30,2);} }
             Tool { label: root.show-map ? (root.chinese ? "列表视图" : "List view") : (root.chinese ? "三维星图" : "3D map"); width: 79px * Theme.ui-scale; enabled: !root.busy; clicked => {root.act(31,0);} }
             if !root.inline-count: Rectangle { horizontal-stretch: 1; }
@@ -383,7 +393,7 @@ export component TimbrePanel inherits Rectangle {
                         HorizontalLayout {spacing:10px * Theme.ui-scale;
                             if !root.style-mode: ComboBox { model: root.chinese ? ["综合相似","音色","包络","频谱变化","音高","自定权重"] : ["Overall","Timbre","Envelope","Movement","Pitch","Custom mix"];current-index <=> root.mode; width:112px * Theme.ui-scale; }
                             if !root.style-mode: ComboBox { model: root.chinese ? ["自动","偏音调","偏噪声"] : ["Auto","Tonal","Noise"];current-index <=> root.bias; width:96px * Theme.ui-scale; }
-                            if root.style-mode: Text { text:root.chinese ? "独立音色匹配  ·  本机生成向量，远程建库会接收频谱并回传向量" : "Independent similarity  ·  Remote builds receive spectra and upload local embeddings"; color:Theme.dim; font-size:Theme.font(12); horizontal-stretch:1; overflow:elide; vertical-alignment:center; }
+                            if root.style-mode: Text { text:root.style-hint; color:Theme.dim; font-size:Theme.font(12); horizontal-stretch:1; min-width: 0px; wrap:word-wrap; vertical-alignment:center; }
                             CheckBox { text:root.chinese ? "合并同文件" : "Group files"; checked <=> root.grouped; }
                         }
                         if !root.style-mode: HorizontalLayout { spacing: 8px * Theme.ui-scale;
@@ -423,7 +433,12 @@ export component TimbrePanel inherits Rectangle {
             Tool {width:92px * Theme.ui-scale; label:root.busy ? (root.chinese ? "取消检索" : "Cancel") : (root.chinese ? "查找相似" : "Search");primary:true;enabled:root.has-references||root.busy;clicked => {root.act(root.busy ? 7 : 6,0);} }
         }
         HorizontalLayout { spacing: 6px * Theme.ui-scale; height: 26px * Theme.ui-scale;
-            Text { text:root.has-references ? root.references : (root.chinese ? "拖入 WAV 或添加参考音。可组合最多 16 条参考，按声音匹配。" : "Drop WAV files or add up to 16 references.");color:root.has-references ? Theme.accent : Theme.dim;font-size:Theme.font(12);min-width:0px;horizontal-stretch:1;overflow:elide;vertical-alignment:center; }
+            ReferencePicker {
+                entries: root.references; chinese: root.chinese; busy: root.busy; panel-width: root.width;
+                play(i) => { root.act(41, i); }
+                remove(i) => { root.act(42, i); }
+                stop => { root.act(24, 0); }
+            }
             LineEdit { width: min(root.width * 0.34, 286px * Theme.ui-scale);input-label:root.chinese ? "辅助关键词" : "Keywords";text <=> root.keyword;enabled:!root.busy;
                 placeholder-text:root.chinese ? "辅助关键词（可选，命中加分）" : "Optional keyword boost";
                 accepted=>{if root.has-references && !root.busy {root.act(6,0);}} }

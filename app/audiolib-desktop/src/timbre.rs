@@ -8,6 +8,8 @@ use audiolib_core::timbre::{
 };
 use audiolib_db::timbre::{local_file, resolve, stamp};
 use audiolib_remote::style::Target;
+#[path = "timbre/references.rs"]
+mod references;
 #[path = "timbre/sidebar.rs"]
 mod sidebar;
 #[path = "timbre/stars.rs"]
@@ -59,35 +61,7 @@ impl Session {
     }
     fn summary(&self, ui: &AppWindow) {
         ui.set_timbre_back(!self.previous.is_empty());
-        let mut names = self
-            .seeds
-            .refs
-            .iter()
-            .map(|r| r.1.clone())
-            .chain(self.seeds.paths.iter().map(|p| {
-                p.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            }))
-            .collect::<Vec<_>>();
-        if !self.seeds.imported.is_empty() {
-            names.push(format!(
-                "REAPER · {} {}",
-                self.seeds.imported.len(),
-                if ui.get_chinese() { "段" } else { "clips" }
-            ));
-        }
-        let text = if names.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "{} / {MAX_REFERENCES}   ·   {}",
-                self.seeds.refs.len() + self.seeds.paths.len() + self.seeds.imported.len(),
-                names.join("  ·  ")
-            )
-        };
-        ui.set_timbre_references(text.into());
+        self.seeds.publish(ui);
         ui.set_timbre_feedback(
             if self.seeds.positive.is_empty() && self.seeds.negative.is_empty() {
                 "".into()
@@ -222,9 +196,7 @@ impl Controller {
             return;
         }
         let mut state = self.timbre.state.lock().unwrap();
-        if state.seeds.refs.len() + state.seeds.paths.len() + state.seeds.imported.len()
-            >= MAX_REFERENCES
-        {
+        if state.seeds.len() >= MAX_REFERENCES {
             ui.set_timbre_message(self.localized("最多 16 条参考", "At most 16 references"));
             return;
         }
@@ -262,6 +234,7 @@ impl Controller {
             ));
             return;
         }
+        self.timbre.sequence.fetch_add(1, Ordering::AcqRel);
         state.clear_results(ui);
         state.summary(ui);
     }
@@ -491,6 +464,7 @@ impl Controller {
                 }
                 33 => c.timbre_control(Action::Status),
                 40 => c.refresh_timbre_overview(&ui),
+                41 | 42 => c.reference_action(&ui, row, action == 42),
                 10 => {
                     c.refresh_timbre_overview(&ui);
                     c.timbre_control(Action::Status);
