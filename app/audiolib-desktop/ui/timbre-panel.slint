@@ -1,10 +1,15 @@
 // app/audiolib-desktop/ui/timbre-panel.slint
-import { ComboBox, ListView } from "std-widgets.slint";
+import { ComboBox, ListView, ScrollView } from "std-widgets.slint";
 import { Theme, ThemedLineEdit as LineEdit, ThemedCheckBox as CheckBox, ThemedSlider as Slider } from "theme.slint";
+
+import { FavoriteStar } from "favorite-star.slint";
 
 export struct TimbreStar { row:int, px:float, py:float, depth:float, kind:int }
 export struct TimbreLink { a:int, b:int, x1:float, y1:float, x2:float, y2:float, near:bool }
 export struct TimbreRow {
+    id: string,
+    favorite: bool,
+    format: string,
     name: string,
     detail: string,
     score: string,
@@ -13,16 +18,17 @@ export struct TimbreRow {
 component Tool inherits Rectangle {
     in property <string> label;
     in property <bool> primary;
+    in property <bool> active;
     in property <bool> enabled: true;
     callback clicked;
-    min-width: 62px * Theme.ui-scale; height: 30px * Theme.ui-scale;
-    border-width: 1px; border-color: hit.has-hover || focus.has-focus ? Theme.accent : Theme.border;
+    min-width: 0px; height: 28px * Theme.ui-scale;
+    border-width: 1px; border-color: root.active || hit.has-hover || focus.has-focus ? Theme.accent : Theme.border;
     border-radius: 5px * Theme.ui-scale;
-    background: primary ? (hit.has-hover ? Theme.primary-button-hover : Theme.primary-button) : hit.has-hover ? Theme.selected : Theme.raised;
+    background: primary ? (hit.has-hover ? Theme.primary-button-hover : Theme.primary-button) : root.active ? Theme.accent.with-alpha(0.13) : hit.has-hover ? Theme.selected : Theme.raised;
     opacity: enabled ? 1 : 0.42;
     accessible-role: button; accessible-label: label; accessible-enabled: enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    Text { text: root.label; color: root.primary ? Theme.on-accent : Theme.ink; font-size: Theme.font(12); horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+    Text { text: root.label; color: root.primary ? Theme.on-accent : root.active ? Theme.accent : Theme.ink; font-size: Theme.font(12); horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
     focus := FocusScope { enabled: root.enabled; focus-on-click: false;
         key-pressed(e) => { if e.text == Key.Return || e.text == " " {root.clicked();return accept;} reject }
     }
@@ -193,132 +199,232 @@ export component TimbrePanel inherits Rectangle {
     in-out property <bool> pitch;
     in-out property <bool> grouped: true;
     callback act(int,int);
-    background: Theme.overlay;
-    TouchArea { clicked => {root.act(1,0);} }
+    in property <bool> writable;
+    in property <bool> legacy;
+    in property <string> label-id;
+    in property <string> labels;
+    in property <string> result-filter;
+    callback reset-filter();
+    callback lookup(string);
+    callback favorite(string, length, length);
+    private property <string> menu-id;
+    private property <string> menu-name;
+    private property <Point> menu-position;
+    private property <int> drawer: 0;
+    private property <bool> wide: root.width >= 790px * Theme.ui-scale;
+    private property <bool> compact: root.height < 430px * Theme.ui-scale;
+    changed indexing => { if root.indexing { root.drawer = 2; } }
+    init => { if root.indexing || root.fixed-scope { root.drawer = 2; } }
+    clip: true; background: Theme.panel;
+    border-radius: 6px * Theme.ui-scale; border-color: Theme.border; border-width: 1px;
+    TouchArea { }
     Timer { running: root.visible && root.dsp-running && !root.command-pending; interval: 1500ms; triggered => {root.act(33,0);} }
-    box := Rectangle {
-        width: min(parent.width - 24px, (root.show-map ? 1120px : 890px) * Theme.ui-scale);
-        height: min(parent.height - 24px, (root.show-map ? 860px : 815px) * Theme.ui-scale);
-        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
-        clip: true; background: Theme.panel; border-radius: 10px * Theme.ui-scale;
-        border-width: 1px; border-color: Theme.strong-border;
-        TouchArea {}
-        VerticalLayout {
-            padding: 16px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
-            HorizontalLayout {
-                spacing: 8px * Theme.ui-scale;
-                Text { text: root.chinese ? "以声搜声" : "Find similar sounds"; color: Theme.ink; font-size: Theme.font(19); font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                Tool { label: "DSP 384"; width: 88px * Theme.ui-scale; primary: !root.style-mode && !root.hybrid; enabled: !root.busy; clicked => {root.act(30,0);} }
-                Tool { label: "Style 128"; width: 88px * Theme.ui-scale; primary: root.style-mode; enabled: !root.busy; clicked => {root.act(30,1);} }
-                Tool { label:root.chinese ? "融合" : "Hybrid"; width:82px * Theme.ui-scale; primary:root.hybrid;enabled:!root.busy;clicked=>{root.act(30,2);} }
-                Tool { label: root.show-map ? (root.chinese ? "列表视图" : "List view") : (root.chinese ? "三维星图" : "3D map"); width: 95px * Theme.ui-scale; enabled: !root.busy; clicked => {root.act(31,0);} }
-                Tool { label: root.chinese ? "关闭" : "Close"; width: 70px * Theme.ui-scale; clicked => {root.act(1,0);} }
+    VerticalLayout {
+        padding: 8px * Theme.ui-scale; spacing: (root.compact ? 4px : 7px) * Theme.ui-scale;
+        HorizontalLayout {
+            spacing: 5px * Theme.ui-scale;
+            if root.width >= 590px * Theme.ui-scale: Text {
+                text: root.chinese ? "以声搜声" : "Similar sounds"; color: Theme.ink;
+                font-size: Theme.font(15); font-weight: 600; vertical-alignment: center; overflow: elide;
             }
-            HorizontalLayout {
-                spacing: 6px * Theme.ui-scale;
-                Text {text: root.indexing ? (root.paused ? (root.chinese ? "已暂停" : "Paused") : (root.chinese ? "正在建库" : "Indexing")) + "  ·  " + root.job-scope
-                       : root.scoped ? root.folder : root.album-scope ? root.album : (root.chinese ? "全部可访问目录" : "All available folders");
-                    color:Theme.ink; font-size:Theme.font(12); horizontal-stretch:1; vertical-alignment:center;overflow:elide; }
-                if root.speed != "": Text {text: root.speed; color:Theme.dim; font-size:Theme.font(11);vertical-alignment:center;}
-                if root.dsp-running && !root.style-running: Tool { label:root.chinese ? "接入 Style" : "Join Style"; enabled:!root.command-pending; width:96px * Theme.ui-scale; clicked=>{root.act(34,0);} }
-                Tool {label:root.chinese ? "刷新" : "Refresh";width:76px * Theme.ui-scale; enabled:!root.command-pending; clicked => {root.act(10,0);} }
-                if !root.indexing: Tool {label:root.style-mode && !root.scoped && !root.album-scope ? (root.chinese ? "仅补建 Style" : "Style only") : (root.chinese ? "仅建 DSP" : "DSP only");width:112px * Theme.ui-scale;enabled:!root.command-pending; clicked => {root.act(11,0);} }
-                if !root.indexing: Tool {label:root.chinese ? "联合建库 / 续建" : "Build / resume both";primary:true; width:154px * Theme.ui-scale;enabled:!root.command-pending;clicked => {root.act(32,0);} }
-                if root.indexing: Tool {label:root.paused ? (root.chinese ? "继续" : "Resume") : (root.chinese ? "暂停" : "Pause");primary:true;enabled:!root.command-pending; width:86px * Theme.ui-scale;clicked => {root.act(root.paused ? 13 : 12,0);} }
-                if root.indexing: Tool {label:root.chinese ? "停止建库" : "Stop build";width:96px * Theme.ui-scale;enabled:!root.command-pending;clicked => {root.act(14,0);} }
+            Tool { label: "DSP 384"; width: 76px * Theme.ui-scale; primary: !root.style-mode && !root.hybrid; enabled: !root.busy; clicked => {root.act(30,0);} }
+            Tool { label: "Style 128"; width: 76px * Theme.ui-scale; primary: root.style-mode; enabled: !root.busy; clicked => {root.act(30,1);} }
+            Tool { label:root.chinese ? "融合" : "Hybrid"; width:62px * Theme.ui-scale; primary:root.hybrid;enabled:!root.busy;clicked=>{root.act(30,2);} }
+            Tool { label: root.show-map ? (root.chinese ? "列表视图" : "List view") : (root.chinese ? "三维星图" : "3D map"); width: 79px * Theme.ui-scale; enabled: !root.busy; clicked => {root.act(31,0);} }
+            Rectangle { horizontal-stretch: 1; }
+            Tool {
+                label: root.chinese ? "匹配设置" : "Options"; width: 76px * Theme.ui-scale; active: root.drawer == 1;
+                clicked => { root.drawer = root.drawer == 1 ? 0 : 1; }
             }
-            HorizontalLayout {spacing:10px * Theme.ui-scale;height:24px * Theme.ui-scale;
-                if root.folder!="" || root.scoped: CheckBox {text:root.chinese ? "选定目录" : "Folder"; checked <=> root.scoped;enabled:!root.fixed-scope && !root.busy && !root.command-pending;
-                    toggled=>{if self.checked {root.album-scope=false;}} }
-                if root.album!="" || root.album-scope: CheckBox {text:root.chinese ? "选定专辑" : "Album";checked <=> root.album-scope;enabled:!root.fixed-scope && !root.busy && !root.command-pending;
-                    toggled=>{if self.checked {root.scoped=false;}} }
-                if root.scoped || root.album-scope: CheckBox {text:root.chinese ? "检索仅限此范围" : "Restrict results";checked <=> root.only;enabled:!root.busy;}
-                Text {text: root.scoped || root.album-scope ? (root.chinese ? "建库仅此范围 · " : "Build only here · ") + (root.only ? "" : (root.chinese ? "检索优先 " : "Prefer ")) + (root.scoped ? root.folder : root.album)
-                    : (root.chinese ? "可在主界面选中目录或专辑来限定范围。首次建库可能耗时数小时。" : "Select a folder or album in the main window to narrow the scope. Indexing may take hours.");
-                    color:Theme.dim; font-size:Theme.font(11); horizontal-stretch:1;overflow:elide;vertical-alignment:center; }
+            Tool {
+                label: root.indexing ? (root.chinese ? "建库中" : "Building") : (root.chinese ? "音色索引" : "Index");
+                width: 78px * Theme.ui-scale; active: root.drawer == 2 || root.indexing;
+                clicked => { root.drawer = root.drawer == 2 ? 0 : 2; }
             }
-            IndexMeter {title:"DSP 384";detail:root.coverage;ratio:root.dsp-fraction; tint: Theme.accent;}
-            IndexMeter {title:"Style 128";detail:root.style-coverage;ratio:root.style-fraction;tint:#38b7ad;}
-            Rectangle { height: 1px; background: Theme.border; }
-            HorizontalLayout { spacing: 6px * Theme.ui-scale;
-                Tool {label:root.chinese ? "添加音频…" : "Add audio…";enabled:!root.busy; clicked => {root.act(2,0);} }
-                Tool {label:root.chinese ? "添加所选素材" : "Add selection";enabled:root.has-selection && !root.busy; clicked => {root.act(3,0);} }
-                Tool {label:root.chinese ? "添加波形选区" : "Add Waveform range";enabled:root.has-range && !root.busy; clicked => {root.act(4,0);} }
-                Tool {label:root.chinese ? "清空参考" : "Clear";enabled:root.has-references && !root.busy;clicked => {root.act(5,0);} }
-                Tool {label:root.busy ? (root.chinese ? "取消检索" : "Cancel") : (root.chinese ? "查找相似" : "Search");primary:true;enabled:root.has-references||root.busy;clicked => {root.act(root.busy ? 7 : 6,0);} }
-            }
-            Text { text:root.has-references ? root.references : (root.chinese ? "拖入 WAV 或添加参考音。可组合最多 16 条参考，按声音匹配。" : "Drop WAV files or add up to 16 references.");color:root.has-references ? Theme.accent : Theme.dim;font-size:Theme.font(12);height:22px * Theme.ui-scale;overflow:elide;vertical-alignment:center; }
-            HorizontalLayout {spacing:6px * Theme.ui-scale;height:30px * Theme.ui-scale;
-                LineEdit {input-label:root.chinese ? "辅助关键词" : "Keywords";text <=> root.keyword;enabled:!root.busy;
-                    placeholder-text:root.chinese ? "辅助关键词（可选，命中加分）" : "Optional keyword boost";
-                    accepted=>{if root.has-references && !root.busy {root.act(6,0);}} }
-                Tool {label:root.chinese ? "像这条 +" : "More like";width:90px * Theme.ui-scale;enabled:root.selected>=0 && !root.busy;clicked=>{root.act(35,0);}}
-                Tool {label:root.chinese ? "不像这条 −" : "Less like";width:94px * Theme.ui-scale;enabled:root.selected>=0 && !root.busy;clicked=>{root.act(36,0);}}
-                Tool {label:(root.chinese ? "清反馈 " : "Reset ") + root.feedback; width:125px * Theme.ui-scale;enabled:root.feedback!="" && !root.busy;clicked=>{root.act(37,0);}}
-                Tool {label:root.chinese ? "连听前 12 条" : "Play top 12";width:108px * Theme.ui-scale;enabled:root.results.length>0 && !root.busy;clicked=>{root.act(38,0);}}
-            }
-            HorizontalLayout {spacing:10px * Theme.ui-scale;
-                if !root.style-mode: ComboBox { model: root.chinese ? ["综合相似","音色","包络","频谱变化","音高","自定权重"] : ["Overall","Timbre","Envelope","Movement","Pitch","Custom mix"];current-index <=> root.mode; width:130px * Theme.ui-scale; }
-                if !root.style-mode: ComboBox { model: root.chinese ? ["自动","偏音调","偏噪声"] : ["Auto","Tonal","Noise"];current-index <=> root.bias; width:108px * Theme.ui-scale; }
-                if !root.style-mode: CheckBox { text:root.chinese ? "相近时长" : "Similar length"; checked <=> root.duration; }
-                if !root.style-mode: CheckBox { text:root.chinese ? "相近音高" : "Similar pitch"; checked <=> root.pitch; }
-                if root.style-mode: Text { text:root.chinese ? "独立音色匹配  ·  本机生成向量，远程建库会接收频谱并回传向量" : "Independent similarity  ·  Remote builds receive spectra and upload local embeddings"; color:Theme.dim; font-size:Theme.font(12); horizontal-stretch:1; overflow:elide; vertical-alignment:center; }
-                CheckBox { text:root.chinese ? "合并同文件" : "Group files"; checked <=> root.grouped; }
-            }
-            if !root.style-mode && root.mode == 5: HorizontalLayout {
-                spacing: 16px * Theme.ui-scale;
-                Weight { label: root.chinese ? "综合" : "Overall"; amount <=> root.overall-weight; }
-                Weight { label: root.chinese ? "音色" : "Timbre"; amount <=> root.colour-weight; }
-                Weight { label: root.chinese ? "频谱变化" : "Movement"; amount <=> root.movement-weight; }
-                Weight { label: root.chinese ? "包络" : "Envelope"; amount <=> root.envelope-weight; }
-                Weight { label: root.chinese ? "音高" : "Pitch"; amount <=> root.pitch-weight; }
-            }
-            HorizontalLayout {spacing: 8px * Theme.ui-scale;
-                if !root.style-mode: CheckBox {text:root.chinese ? "变调匹配" : "Pitch search"; checked <=> root.transpose; }
-                if !root.style-mode: CheckBox {text:root.chinese ? "动态对齐" : "DTW"; checked <=> root.dtw;}
-                if !root.style-mode: CheckBox {text:root.chinese ? "试听建议音高" : "Preview shift"; checked <=> root.preview-shift;
-                    toggled => { if root.selected >= 0 {root.act(29,0);} }
+        }
+        if root.drawer != 0: Rectangle {
+            background: Theme.trough; border-radius: 4px * Theme.ui-scale;
+            height: min(max(88px * Theme.ui-scale, root.height * 0.35), options.preferred-height);
+            clip: true;
+            ScrollView {
+                viewport-width: self.visible-width;
+                viewport-height: options.preferred-height;
+                options := VerticalLayout {
+                    padding: 8px * Theme.ui-scale; padding-right: 18px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
+                    width: parent.visible-width;
+                    HorizontalLayout {spacing:10px * Theme.ui-scale;height:25px * Theme.ui-scale;
+                        if root.folder!="" || root.scoped: CheckBox {text:root.chinese ? "选定目录" : "Folder"; checked <=> root.scoped;enabled:!root.fixed-scope && !root.busy && !root.command-pending;
+                            toggled=>{if self.checked {root.album-scope=false;}} }
+                        if root.album!="" || root.album-scope: CheckBox {text:root.chinese ? "选定专辑" : "Album";checked <=> root.album-scope;enabled:!root.fixed-scope && !root.busy && !root.command-pending;
+                            toggled=>{if self.checked {root.scoped=false;}} }
+                        if root.scoped || root.album-scope: CheckBox {text:root.chinese ? "检索仅限此范围" : "Restrict results";checked <=> root.only;enabled:!root.busy;}
+                        Text {text: root.scoped || root.album-scope ? (root.chinese ? "建库仅此范围 · " : "Build only here · ") + (root.only ? "" : (root.chinese ? "检索优先 " : "Prefer ")) + (root.scoped ? root.folder : root.album)
+                            : (root.chinese ? "可在主界面选中目录或专辑来限定范围。首次建库可能耗时数小时。" : "Select a folder or album in the main window to narrow the scope. Indexing may take hours.");
+                            color:Theme.dim; font-size:Theme.font(11); min-width:0px; horizontal-stretch:1;overflow:elide;vertical-alignment:center; }
+                    }
+                    if root.drawer == 2: VerticalLayout {
+                        spacing: 6px * Theme.ui-scale;
+                        HorizontalLayout {
+                            spacing: 6px * Theme.ui-scale;
+                            Text {text: root.indexing ? (root.paused ? (root.chinese ? "已暂停" : "Paused") : (root.chinese ? "正在建库" : "Indexing")) + "  ·  " + root.job-scope
+                                   : root.scoped ? root.folder : root.album-scope ? root.album : (root.chinese ? "全部可访问目录" : "All available folders");
+                                min-width:0px; color:Theme.ink; font-size:Theme.font(12); horizontal-stretch:1; vertical-alignment:center;overflow:elide; }
+                            if root.speed != "" && root.wide: Text {text: root.speed; color:Theme.dim; font-size:Theme.font(11);vertical-alignment:center;}
+                            if root.dsp-running && !root.style-running: Tool { label:root.chinese ? "接入 Style" : "Join Style"; enabled:!root.command-pending; width:80px * Theme.ui-scale; clicked=>{root.act(34,0);} }
+                            Tool {label:root.chinese ? "刷新" : "Refresh";width:76px * Theme.ui-scale; enabled:!root.command-pending; clicked => {root.act(10,0);} }
+                            if !root.indexing: Tool {label:root.style-mode && !root.scoped && !root.album-scope ? (root.chinese ? "仅补建 Style" : "Style only") : (root.chinese ? "仅建 DSP" : "DSP only");width:112px * Theme.ui-scale;enabled:!root.command-pending; clicked => {root.act(11,0);} }
+                            if !root.indexing: Tool {label:root.chinese ? "联合建库 / 续建" : "Build / resume both";primary:true; width:154px * Theme.ui-scale;enabled:!root.command-pending;clicked => {root.act(32,0);} }
+                            if root.indexing: Tool {label:root.paused ? (root.chinese ? "继续" : "Resume") : (root.chinese ? "暂停" : "Pause");primary:true;enabled:!root.command-pending; width:86px * Theme.ui-scale;clicked => {root.act(root.paused ? 13 : 12,0);} }
+                            if root.indexing: Tool {label:root.chinese ? "停止建库" : "Stop build";width:96px * Theme.ui-scale;enabled:!root.command-pending;clicked => {root.act(14,0);} }
+                        }
+                        IndexMeter {title:"DSP 384";detail:root.coverage;ratio:root.dsp-fraction; tint: Theme.accent;}
+                        IndexMeter {title:"Style 128";detail:root.style-coverage;ratio:root.style-fraction;tint:#38b7ad;}
+                    }
+                    if root.drawer == 1: VerticalLayout {
+                        spacing: 6px * Theme.ui-scale;
+                        HorizontalLayout {spacing:10px * Theme.ui-scale;
+                            if !root.style-mode: ComboBox { model: root.chinese ? ["综合相似","音色","包络","频谱变化","音高","自定权重"] : ["Overall","Timbre","Envelope","Movement","Pitch","Custom mix"];current-index <=> root.mode; width:112px * Theme.ui-scale; }
+                            if !root.style-mode: ComboBox { model: root.chinese ? ["自动","偏音调","偏噪声"] : ["Auto","Tonal","Noise"];current-index <=> root.bias; width:96px * Theme.ui-scale; }
+                            if root.style-mode: Text { text:root.chinese ? "独立音色匹配  ·  本机生成向量，远程建库会接收频谱并回传向量" : "Independent similarity  ·  Remote builds receive spectra and upload local embeddings"; color:Theme.dim; font-size:Theme.font(12); horizontal-stretch:1; overflow:elide; vertical-alignment:center; }
+                            CheckBox { text:root.chinese ? "合并同文件" : "Group files"; checked <=> root.grouped; }
+                        }
+                        if !root.style-mode: HorizontalLayout { spacing: 8px * Theme.ui-scale;
+                            CheckBox { text:root.chinese ? "相近时长" : "Similar length"; checked <=> root.duration; }
+                            CheckBox { text:root.chinese ? "相近音高" : "Similar pitch"; checked <=> root.pitch; }
+                            CheckBox {text:root.chinese ? "变调匹配" : "Pitch search"; checked <=> root.transpose; }
+                            CheckBox {text:root.chinese ? "动态对齐" : "DTW"; checked <=> root.dtw;}
+                        }
+                        if !root.style-mode && root.mode == 5: HorizontalLayout {
+                            spacing: 16px * Theme.ui-scale;
+                            Weight { label: root.chinese ? "综合" : "Overall"; amount <=> root.overall-weight; }
+                            Weight { label: root.chinese ? "音色" : "Timbre"; amount <=> root.colour-weight; }
+                            Weight { label: root.chinese ? "频谱变化" : "Movement"; amount <=> root.movement-weight; }
+                            Weight { label: root.chinese ? "包络" : "Envelope"; amount <=> root.envelope-weight; }
+                            Weight { label: root.chinese ? "音高" : "Pitch"; amount <=> root.pitch-weight; }
+                        }
+                        HorizontalLayout { spacing: 6px * Theme.ui-scale;
+                            if !root.style-mode: CheckBox {text:root.chinese ? "试听建议音高" : "Preview shift"; checked <=> root.preview-shift;
+                                toggled => { if root.selected >= 0 {root.act(29,0);} }
+                            }
+                            Rectangle {horizontal-stretch:1;}
+                            Tool { label:root.chinese ? "上组参考" : "Go back"; width:82px * Theme.ui-scale;enabled:root.back && !root.busy;clicked => {root.act(27,0);} }
+                            Tool { label:root.chinese ? "以此段再找" : "Use this clip"; width:98px * Theme.ui-scale;enabled:root.selected>=0 && !root.busy;clicked => {root.act(26,0);} }
+                            Tool { label:root.chinese ? "二次探索" : "Explore"; width:86px * Theme.ui-scale;enabled:root.has-references && !root.busy;clicked => {root.act(28,0);} }
+                        }
+                    }
                 }
-                Rectangle {horizontal-stretch:1;}
-                Tool { label:root.chinese ? "上组参考" : "Go back"; width:82px * Theme.ui-scale;enabled:root.back && !root.busy;clicked => {root.act(27,0);} }
-                Tool { label:root.chinese ? "以此段再找" : "Use this clip"; width:98px * Theme.ui-scale;enabled:root.selected>=0 && !root.busy;clicked => {root.act(26,0);} }
-                Tool { label:root.chinese ? "二次探索" : "Explore"; width:86px * Theme.ui-scale;enabled:root.has-references && !root.busy;clicked => {root.act(28,0);} }
             }
-            Text { text:root.message; color:Theme.dim; font-size:Theme.font(12);height:24px * Theme.ui-scale;overflow:elide; vertical-alignment:center; }
-            Rectangle {
-                background:Theme.trough; border-radius:6px * Theme.ui-scale;clip:true;vertical-stretch:1;min-height:65px * Theme.ui-scale;
-                if root.results.length == 0: Text {text: root.chinese ? "建立索引后，添加一段参考音开始检索" : "Build the index and add a reference to search";color: Theme.dim; font-size: Theme.font(13);horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
-                HorizontalLayout {
+        }
+        HorizontalLayout {
+            spacing: 5px * Theme.ui-scale;
+            Tool {width:84px * Theme.ui-scale; label:root.chinese ? "添加音频…" : "Add audio…";enabled:!root.busy; clicked => {root.act(2,0);} }
+            Tool {width:95px * Theme.ui-scale; label:root.chinese ? "添加所选素材" : "Add selection";enabled:root.has-selection && !root.busy; clicked => {root.act(3,0);} }
+            Tool {width:118px * Theme.ui-scale; label:root.chinese ? "添加波形选区" : "Waveform range";enabled:root.has-range && !root.busy; clicked => {root.act(4,0);} }
+            Tool {width:73px * Theme.ui-scale; label:root.chinese ? "清空参考" : "Clear";enabled:root.has-references && !root.busy;clicked => {root.act(5,0);} }
+            Rectangle { horizontal-stretch: 1; }
+            Tool {width:92px * Theme.ui-scale; label:root.busy ? (root.chinese ? "取消检索" : "Cancel") : (root.chinese ? "查找相似" : "Search");primary:true;enabled:root.has-references||root.busy;clicked => {root.act(root.busy ? 7 : 6,0);} }
+        }
+        HorizontalLayout { spacing: 6px * Theme.ui-scale; height: 26px * Theme.ui-scale;
+            Text { text:root.has-references ? root.references : (root.chinese ? "拖入 WAV 或添加参考音。可组合最多 16 条参考，按声音匹配。" : "Drop WAV files or add up to 16 references.");color:root.has-references ? Theme.accent : Theme.dim;font-size:Theme.font(12);min-width:0px;horizontal-stretch:1;overflow:elide;vertical-alignment:center; }
+            LineEdit { width: min(root.width * 0.34, 286px * Theme.ui-scale);input-label:root.chinese ? "辅助关键词" : "Keywords";text <=> root.keyword;enabled:!root.busy;
+                placeholder-text:root.chinese ? "辅助关键词（可选，命中加分）" : "Optional keyword boost";
+                accepted=>{if root.has-references && !root.busy {root.act(6,0);}} }
+        }
+        if root.drawer == 0 || !root.compact: HorizontalLayout {
+            spacing: 5px * Theme.ui-scale;
+            Tool {label:root.chinese ? "像这条 +" : "More like";width:80px * Theme.ui-scale;enabled:root.selected>=0 && !root.busy;clicked=>{root.act(35,0);}}
+            Tool {label:root.chinese ? "不像这条 −" : "Less like";width:84px * Theme.ui-scale;enabled:root.selected>=0 && !root.busy;clicked=>{root.act(36,0);}}
+            Tool {label:(root.chinese ? "清反馈" : "Reset") + (root.feedback == "" ? "" : " " + root.feedback); width:105px * Theme.ui-scale;enabled:root.feedback!="" && !root.busy;clicked=>{root.act(37,0);}}
+            Rectangle { horizontal-stretch:1; }
+            Tool {label:root.chinese ? "连听前 12 条" : "Play top 12";width:108px * Theme.ui-scale;enabled:root.results.length>0 && !root.busy;clicked=>{root.act(38,0);}}
+        }
+        HorizontalLayout {
+            height: 21px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+            Text {
+                text: (root.chinese ? "匹配 " : "Matches ") + root.results.length;
+                color: Theme.ink; font-size: Theme.font(12); font-weight: 600; vertical-alignment: center;
+            }
+            if root.result-filter != "": Rectangle {
+                width: min(150px * Theme.ui-scale,root.width * 0.25); background: Theme.accent.with-alpha(0.1);
+                border-radius: 4px * Theme.ui-scale;
+                HorizontalLayout { padding-left: 6px * Theme.ui-scale; padding-right: 6px * Theme.ui-scale;
+                    Text { text: root.result-filter; color: Theme.accent; font-size: Theme.font(11); overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: "×"; color: Theme.accent; font-size: Theme.font(13); vertical-alignment: center; }
+                }
+                TouchArea { mouse-cursor: pointer; clicked => { root.reset-filter(); } }
+            }
+            Text {
+                text: root.message; color: Theme.dim; font-size: Theme.font(11); overflow: elide;
+                horizontal-stretch:1; min-width:0px; vertical-alignment:center;
+                Tooltip { text: @markdown("\{root.message}"); }
+            }
+        }
+        Rectangle {
+            background: Theme.trough; border-radius: 5px * Theme.ui-scale; clip:true; vertical-stretch:1; min-height:42px * Theme.ui-scale;
+            if root.results.length == 0: Text {
+                text: root.busy ? root.message : root.has-references ? (root.chinese ? "暂无匹配结果" : "No matches yet")
+                    : (root.chinese ? "拖入音频，或添加所选素材与波形选区" : "Drop audio or add a selection or Waveform range");
+                color: Theme.dim; font-size: Theme.font(13); horizontal-alignment:center; vertical-alignment:center; overflow:elide;
+            }
+            HorizontalLayout {
                     if root.show-map && root.stars.length > 0: StarView {
-                        width: parent.width * 0.52; stars:root.stars; links:root.links; selected:root.selected; rows:root.results;
+                        width: parent.width * 0.49; stars:root.stars; links:root.links; selected:root.selected; rows:root.results;
                         chinese:root.chinese; play(i) => {root.act(20,i);} rotate(x,y) => {root.rotate(x,y);}
                     }
                 ListView {
-                    horizontal-stretch:1;
+                    min-width: 0px; horizontal-stretch: 1; viewport-width: self.visible-width;
                     for row[i] in root.results: Rectangle {
-                        height: 52px * Theme.ui-scale;
+                        height: (root.compact ? 42px : 48px) * Theme.ui-scale; clip: true;
                         background: root.selected == i ? Theme.selected : button.has-hover ? Theme.raised : transparent;
-                        HorizontalLayout { padding-left: 10px * Theme.ui-scale; padding-right: 10px * Theme.ui-scale;spacing:8px * Theme.ui-scale;
-                            Text { text:row.score; width:62px * Theme.ui-scale;vertical-alignment:center;color:Theme.accent;font-size:Theme.font(14);font-weight:600; }
-                            VerticalLayout { horizontal-stretch:1; padding-top:5px * Theme.ui-scale; padding-bottom:5px * Theme.ui-scale;
+                        if root.selected == i: Rectangle { x: 0px; width: 2px * Theme.ui-scale; background: Theme.accent; }
+                        HorizontalLayout {
+                            padding-left: 34px * Theme.ui-scale; padding-right: 18px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
+                            Text { text:row.score; width:48px * Theme.ui-scale;vertical-alignment:center;color:Theme.accent;font-size:Theme.font(12);font-weight:600; }
+                            VerticalLayout { horizontal-stretch:1; min-width:0px; padding-top:4px * Theme.ui-scale; padding-bottom:4px * Theme.ui-scale;
                                 Text {text:row.name;color:Theme.ink;font-size:Theme.font(13);overflow:elide;vertical-alignment:center;}
                                 Text {text:row.detail;color:Theme.dim;font-size:Theme.font(11);overflow:elide;vertical-alignment:center;}
                             }
-                            Text { text:row.ordinal; color:Theme.ink;font-size:Theme.font(12);vertical-alignment:center; }
+                            if root.wide && !root.show-map: Text { text:row.format; color:Theme.dim;font-size:Theme.font(11);vertical-alignment:center; }
+                            Text { text:row.ordinal; color:Theme.dim;font-size:Theme.font(11);vertical-alignment:center; }
                         }
-                        button := TouchArea { mouse-cursor:pointer; clicked => {root.act(20,i);} }
-                    }
+                        button := TouchArea {
+                            mouse-cursor:pointer;
+                            accessible-role: list-item; accessible-label: row.name;
+                            clicked => {root.act(20,i);}
+                            pointer-event(event) => {
+                                if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                                    root.menu-id = row.id; root.menu-name = row.name;
+                                    root.menu-position = {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y};
+                                    row-menu.show({x: root.menu-position.x - row-menu.absolute-position.x, y: root.menu-position.y - row-menu.absolute-position.y});
+                                }
+                            }
+                        }
+                        FavoriteStar {
+                            x: 3px * Theme.ui-scale; width: 30px * Theme.ui-scale; height: parent.height;
+                            audio-id: row.id; audio-name: row.name; favorite: row.favorite; chinese:root.chinese;
+                            enabled:root.writable; legacy:root.legacy; label-id:root.label-id; labels:root.labels;
+                            lookup(id) => { root.lookup(id); }
+                            clicked => { root.favorite(row.id, self.absolute-position.x, self.absolute-position.y + self.height); }
+                        }
                     }
                 }
             }
-            HorizontalLayout { spacing:6px * Theme.ui-scale;
-                Text {text:root.variant; color:Theme.ink;font-size:Theme.font(12);overflow:elide;vertical-alignment:center;horizontal-stretch:1;}
+        }
+        if root.results.length > 0: HorizontalLayout { spacing: 5px * Theme.ui-scale;
+                Text {text:root.variant; color:Theme.ink;font-size:Theme.font(12);overflow:elide;vertical-alignment:center;min-width:0px;horizontal-stretch:1;}
                 Tool {width:82px * Theme.ui-scale;label:root.chinese ? "上一变体" : "Previous"; enabled:root.variants>1; clicked => {root.act(21,0);} }
                 Tool {width:82px * Theme.ui-scale;label:root.chinese ? "下一变体" : "Next"; enabled:root.variants>1;clicked => {root.act(22,0);} }
                 Tool {width:74px * Theme.ui-scale;label:root.chinese ? "连听" : "Play all"; enabled:root.variants>1;clicked => {root.act(23,0);} }
                 Tool {width:64px * Theme.ui-scale;label:root.chinese ? "停止" : "Stop"; clicked => {root.act(24,0);} }
-                Tool {width:110px * Theme.ui-scale;label:root.chinese ? "定位波形" : "Waveform"; enabled:root.variants>0;primary:true;clicked => {root.act(25,0);} }
-            }
+                Tool {width:92px * Theme.ui-scale;label:root.chinese ? "定位波形" : "Waveform"; enabled:root.variants>0;primary:true;clicked => {root.act(25,0);} }
+        }
+    }
+    row-menu := ContextMenuArea { x:0px; y:0px; width:0px; height:0px;
+        Menu {
+            MenuItem { title: root.menu-name; enabled: false; }
+            MenuSeparator {}
+            MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.writable;
+                activated => { root.favorite(root.menu-id, root.menu-position.x, root.menu-position.y); } }
         }
     }
 }

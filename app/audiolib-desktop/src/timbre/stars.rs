@@ -236,10 +236,9 @@ impl Controller {
             let result = app.with_target(&db, remote, |target| target.map(&hits, style, &cancel));
             let c = app.clone();
             post(app.ui.clone(), move |ui| {
-                if !c.available()
-                    || cancel.load(Ordering::Acquire)
+                if cancel.load(Ordering::Acquire)
                     || !Arc::ptr_eq(&db, &c.provider())
-                    || !ui.get_timbre_visible()
+                    || !ui.get_timbre_tab_open()
                 {
                     return;
                 }

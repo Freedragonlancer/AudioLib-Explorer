@@ -1786,6 +1786,7 @@ impl Controller {
         let c = self.clone();
         ui.on_search_requested(move |immediate| {
             if let Some(ui) = c.ui.upgrade() {
+                c.leave_match_tab(&ui);
                 c.request_search(&ui, immediate, true);
             }
         });
@@ -2684,7 +2685,9 @@ impl Controller {
     }
 
     fn invalidate_reads_for_operation(&self, preserve_waveforms: bool) {
-        self.reset_timbre();
+        if !preserve_waveforms {
+            self.reset_timbre();
+        }
         if let Some(ui) = self.ui.upgrade() {
             ui.set_folder_counts_pending(false);
         }
@@ -2827,9 +2830,11 @@ impl Controller {
                 .into(),
             );
         }
-        // A score changes neither the audio files nor the library. Republish
-        // rows from the same Waveform cache even if the viewport never moves.
-        self.invalidate_reads_for_operation(matches!(operation, LibraryOperation::Rate(_)));
+        // Ratings and favorite labels preserve source files and acoustic matches.
+        self.invalidate_reads_for_operation(matches!(
+            operation,
+            LibraryOperation::Rate(_) | LibraryOperation::Theme(_)
+        ));
         self.metadata_wake.notify_all();
         if let Some(cancel) = self.scan_cancel.lock().unwrap().as_ref() {
             cancel.cancel();
@@ -3213,6 +3218,12 @@ impl Controller {
             if let Some(receipt) = receipt {
                 receipt.finish(&result);
             }
+            let match_favorites =
+                if result.is_ok() && matches!(operation, LibraryOperation::Theme(_)) {
+                    c.match_favorites(&provider)
+                } else {
+                    Vec::new()
+                };
             progress.stage(
                 "refreshing_view",
                 "正在刷新音效库视图…",
@@ -3342,6 +3353,9 @@ impl Controller {
                             },
                         );
                         if let LibraryOperation::Theme(change) = &operation {
+                            for (id, favorite) in match_favorites {
+                                c2.publish_match_favorite(&ui, id, favorite);
+                            }
                             c2.theme_feedback(&ui, change, &ui.get_management_report());
                         }
                         if matches!(operation, LibraryOperation::Rate(_)) {

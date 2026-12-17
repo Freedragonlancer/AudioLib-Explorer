@@ -885,76 +885,354 @@ pub(crate) fn choose_list_option(ui: &AppWindow, label: &str) {
 }
 
 #[test]
-fn timbre_index_clicks_do_not_navigate_or_select_the_row() {
+fn timbre_sidebar_context_actions_preserve_navigation_and_scope_guards() {
     crate::ui_scale_tests::init_software_backend();
     for theme in ["default", "studio"] {
         let ui = AppWindow::new().unwrap();
         crate::theme::apply_theme(&ui, theme);
         ui.set_chinese(false);
-        ui.window().set_size(slint::LogicalSize::new(1280., 800.));
+        ui.window().set_size(slint::LogicalSize::new(1280., 900.));
         ui.set_folders(ModelRc::new(VecModel::from(vec![
             FolderRow {
+                id: "21".into(),
+                name: "Unselected".into(),
+                path: "/Unselected".into(),
+                count: "321".into(),
+                ..Default::default()
+            },
+            FolderRow {
                 id: "22".into(),
-                name: "Field".into(),
-                path: "/Field".into(),
+                name: "1_Boom".into(),
+                path: "/1_Boom".into(),
+                count: "80562".into(),
+                has_children: true,
+                expanded: true,
                 ..Default::default()
             },
             FolderRow {
                 id: "23".into(),
-                name: "Bird".into(),
-                path: "/Field/Bird".into(),
+                name: "Alien Life".into(),
+                path: "/1_Boom/Alien Life".into(),
+                count: "761".into(),
                 depth: 1,
                 ..Default::default()
             },
         ])));
-        ui.set_albums(ModelRc::new(VecModel::from(vec![crate::AlbumRow {
-            id: "22".into(),
-            name: "Rain".into(),
-            count: "77".into(),
-            ..Default::default()
-        }])));
+        ui.set_albums(ModelRc::new(VecModel::from(vec![
+            crate::AlbumRow {
+                id: "22".into(),
+                name: "Rain".into(),
+                count: "77".into(),
+                ..Default::default()
+            },
+            crate::AlbumRow {
+                id: "24".into(),
+                name: "Wind".into(),
+                count: "129".into(),
+                ..Default::default()
+            },
+        ])));
         ui.set_sidebar_index_ready(true);
-        ui.on_sidebar_index_state(|album, id, _, _| {
-            if album {
-                0
-            } else if id == "22" {
-                1
-            } else {
-                2
-            }
+        ui.on_sidebar_index_state(|album, id, _, _| match (album, id.as_str()) {
+            (false, "22") | (true, "24") => 1,
+            (false, "23") => 2,
+            _ => 0,
         });
         let events = Rc::new(RefCell::new(Vec::new()));
         let observed = events.clone();
-        ui.on_sidebar_index_request(move |album, id, _| {
-            observed.borrow_mut().push((album, id.to_string()))
+        ui.on_sidebar_index_request(move |album, id, identity| {
+            observed
+                .borrow_mut()
+                .push((album, id.to_string(), identity.to_string()))
         });
-        ui.on_folder_clicked(|_| panic!("index checkbox navigated to folder"));
-        ui.on_album_selected(|_| panic!("index checkbox applied album filter"));
+        let navigation = Rc::new(RefCell::new(Vec::new()));
+        let folders = navigation.clone();
+        ui.on_folder_clicked(move |index| folders.borrow_mut().push(format!("folder {index}")));
+        let albums = navigation.clone();
+        ui.on_album_selected(move |id| albums.borrow_mut().push(format!("album {id}")));
         ui.show().unwrap();
         let paint = || {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(30));
             ui.window().take_snapshot().unwrap();
         };
-        paint();
-        click_label(&ui, "Timbre index Field");
+        let choose = |count: &str, title: &str| {
+            paint();
+            let number = ElementHandle::find_by_accessible_label(&ui, count)
+                .next()
+                .expect("visible count");
+            let origin = number.absolute_position();
+            let size = number.size();
+            let position = slint::LogicalPosition::new(
+                origin.x + size.width / 2.,
+                origin.y + size.height / 2.,
+            );
+            let button = slint::platform::PointerEventButton::Right;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            let item = ElementHandle::find_by_accessible_label(&ui, title)
+                .next()
+                .unwrap_or_else(|| panic!("Missing {title} for {count}"));
+            if ui.get_sidebar_index_enabled() && !ui.get_remote_mode() {
+                crate::ui_scale_tests::save_snapshot(
+                    &ui,
+                    &format!("index-menu-{theme}-{count}.png"),
+                );
+            }
+            let offset = item.absolute_position();
+            let size = item.size();
+            click_at(
+                &ui,
+                slint::LogicalPosition::new(
+                    position.x + offset.x + size.width / 2.,
+                    position.y + offset.y + size.height / 2.,
+                ),
+            );
+            if ElementHandle::find_by_element_type_name(&ui, "MenuFrame")
+                .next()
+                .is_some()
+            {
+                send_keys(&ui, &[slint::platform::Key::Escape.into()]);
+            }
+        };
+        choose("80562", "Timbre indexing (off in Settings)");
         assert!(events.borrow().is_empty());
         ui.set_sidebar_index_enabled(true);
+        ui.set_chinese(true);
+        ui.set_selected_folder(1);
         paint();
-        click_label(&ui, "Timbre index Bird");
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("index-folders-{theme}.png"));
+        choose("761", "音色特质索引（继承上级目录）");
         assert!(events.borrow().is_empty());
-        click_label(&ui, "Timbre index Field");
+        choose("80562", "音色特质索引");
+        assert!(navigation.borrow().is_empty());
+        click_label(&ui, "80562");
         ui.set_library_sidebar_page(2);
+        ui.set_album_filter_id("24".into());
         paint();
-        click_label(&ui, "Timbre index Rain");
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("index-albums-{theme}.png"));
+        choose("77", "音色特质索引");
+        click_label(&ui, "77");
+        assert_eq!(&*navigation.borrow(), &["folder 1", "album 22"]);
         assert_eq!(
             *events.borrow(),
-            vec![(false, "22".to_string()), (true, "22".to_string())]
+            vec![
+                (false, "22".into(), "/1_Boom".into()),
+                (true, "22".into(), "Rain".into())
+            ]
         );
         ui.set_remote_mode(true);
         ui.set_server_can_manage(false);
+        ui.set_chinese(false);
+        ui.set_album_large_cover(true);
         paint();
-        click_label(&ui, "Timbre index Rain");
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("index-covers-{theme}.png"));
+        choose("129", "Timbre indexing");
         assert_eq!(events.borrow().len(), 2);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
+    crate::ui_scale_tests::init_software_backend();
+    for (theme, chinese, width, height) in [
+        ("default", true, 1500., 960.),
+        ("studio", false, 1280., 850.),
+        ("default", false, 1080., 700.),
+    ] {
+        let ui = AppWindow::new().unwrap();
+        crate::theme::apply_theme(&ui, theme);
+        ui.set_chinese(chinese);
+        ui.window().set_size(slint::LogicalSize::new(width, height));
+        ui.set_query("original text".into());
+        ui.set_search_tasks(ModelRc::new(VecModel::from(vec![crate::SearchTaskRow {
+            id: "one".into(),
+            name: "Dogs".into(),
+            active: true,
+            ..Default::default()
+        }])));
+        ui.set_timbre_total(4);
+        ui.set_timbre_folders(ModelRc::new(VecModel::from(vec![
+            FolderRow {
+                id: "1".into(),
+                name: "1_Boom".into(),
+                count: "4".into(),
+                has_children: true,
+                expanded: true,
+                ..Default::default()
+            },
+            FolderRow {
+                id: "2".into(),
+                name: "Dogs".into(),
+                count: "3".into(),
+                depth: 1,
+                ..Default::default()
+            },
+            FolderRow {
+                id: "3".into(),
+                name: "Animals".into(),
+                count: "1".into(),
+                depth: 1,
+                ..Default::default()
+            },
+        ])));
+        ui.set_timbre_references("1 / 16  ·  Border Collie (Cameron) Bark 1.wav".into());
+        ui.set_timbre_rows(ModelRc::new(VecModel::from(
+            ["Bark.wav", "Growl.wav", "Spaniel.wav", "Wolf.wav"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| crate::TimbreRow {
+                    id: (700 + i).to_string().into(),
+                    name: name.into(),
+                    score: format!("#{}", i + 1).into(),
+                    favorite: i == 1,
+                    format: "2.01 s  ·  96 kHz  ·  2 ch".into(),
+                    ordinal: "#1".into(),
+                    detail: "0.210 – 1.320 s   ·   DSP #1   ·   910 Hz".into(),
+                })
+                .collect::<Vec<_>>(),
+        )));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let capture = opened.clone();
+        ui.on_theme_load(move |id| capture.borrow_mut().push(id.to_string()));
+        let weak = ui.as_weak();
+        ui.on_timbre_action(move |action, row| {
+            let w = weak.unwrap();
+            match action {
+                0 => {
+                    w.set_timbre_tab_open(true);
+                    w.set_timbre_visible(true);
+                }
+                1 => {
+                    w.set_timbre_visible(false);
+                    w.set_timbre_tab_open(false);
+                }
+                39 => w.set_timbre_visible(false),
+                20 => {
+                    let matched = w.get_timbre_rows().row_data(row as usize).unwrap();
+                    w.set_timbre_selected(row);
+                    w.set_selected_name(matched.name);
+                    w.set_selected_id(matched.id);
+                    w.set_selected_format(matched.format);
+                    w.set_has_selection(true);
+                }
+                _ => {}
+            }
+        });
+        ui.show().unwrap();
+        let paint = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(40));
+            ui.window().take_snapshot().unwrap();
+        };
+        paint();
+        click_label(
+            &ui,
+            if chinese {
+                "找近似声音"
+            } else {
+                "Find similar sounds"
+            },
+        );
+        paint();
+        assert!(ui.get_timbre_visible() && !ui.get_background_blocked());
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("sound-tab-{theme}-{width}.png"));
+        click_label(
+            &ui,
+            if chinese {
+                "收藏标签：Bark.wav"
+            } else {
+                "Favorite label: Bark.wav"
+            },
+        );
+        assert_eq!(ui.get_theme_stage(), 1);
+        assert_eq!(&*opened.borrow(), &["700"]);
+        assert_eq!(ui.get_timbre_selected(), -1);
+        ui.set_theme_stage(0);
+        paint();
+        if chinese {
+            let matched = ElementHandle::find_by_accessible_label(&ui, "Growl.wav")
+                .next()
+                .unwrap();
+            let origin = matched.absolute_position();
+            let position = slint::LogicalPosition::new(
+                origin.x + matched.size().width / 3.,
+                origin.y + matched.size().height / 2.,
+            );
+            let button = slint::platform::PointerEventButton::Right;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            ui.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            let item = ElementHandle::find_by_accessible_label(&ui, "加入收藏标签…")
+                .next()
+                .unwrap();
+            let offset = item.absolute_position();
+            click_at(
+                &ui,
+                slint::LogicalPosition::new(
+                    position.x + offset.x + item.size().width / 2.,
+                    position.y + offset.y + item.size().height / 2.,
+                ),
+            );
+            assert_eq!(&*opened.borrow(), &["700", "701"]);
+            assert_eq!(ui.get_timbre_selected(), -1);
+            ui.set_theme_stage(0);
+            paint();
+        }
+        click_label(&ui, "Bark.wav");
+        assert_eq!(ui.get_timbre_selected(), 0);
+        assert!(ui.get_inspector_visible() && !ui.get_filters_visible());
+        paint();
+        crate::ui_scale_tests::save_snapshot(
+            &ui,
+            &format!("sound-tab-{theme}-{width}-selected.png"),
+        );
+        for drawer in if chinese {
+            ["匹配设置", "音色索引"]
+        } else {
+            ["Options", "Index"]
+        } {
+            click_label(&ui, drawer);
+            paint();
+            crate::ui_scale_tests::save_snapshot(
+                &ui,
+                &format!("sound-tab-{theme}-{width}-{drawer}.png"),
+            );
+        }
+        click_label(
+            &ui,
+            if chinese {
+                "搜索任务：Dogs"
+            } else {
+                "Search task: Dogs"
+            },
+        );
+        assert!(ui.get_timbre_tab_open() && !ui.get_timbre_visible());
+        assert_eq!(ui.get_query(), "original text");
+        paint();
+        click_label(
+            &ui,
+            if chinese {
+                "以声搜声"
+            } else {
+                "Similar sounds"
+            },
+        );
+        paint();
+        assert_eq!(ui.get_timbre_rows().row_count(), 4);
+        click_label(
+            &ui,
+            if chinese {
+                "关闭以声搜声"
+            } else {
+                "Close similar sounds"
+            },
+        );
+        assert!(!ui.get_timbre_tab_open());
         ui.hide().unwrap();
     }
 }
@@ -1059,7 +1337,7 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
                 .collect::<Vec<_>>()
         };
         let tinted = [0, 1, 2, 3].map(preview);
-        // Opening audio search must suspend folder navigation and preserve the current audition state.
+        // The tab keeps the sidebars and player interactive, without moving the underlying list.
         let window = ui.as_weak();
         ui.on_timbre_action(move |action, _| match action {
             0 => window.unwrap().set_timbre_visible(true),
@@ -1075,7 +1353,7 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
             },
         );
         ui.window().take_snapshot().unwrap();
-        assert!(ui.get_timbre_visible() && ui.get_background_blocked());
+        assert!(ui.get_timbre_visible() && !ui.get_background_blocked());
         assert!(!ui.get_can_locate_folder());
         assert_eq!(ui.get_task_folder_scroll_y(), y);
         ui.invoke_timbre_action(1, 0);
