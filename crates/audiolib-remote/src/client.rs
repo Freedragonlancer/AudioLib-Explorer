@@ -1351,6 +1351,15 @@ impl RemoteClient {
         action: &str,
         can_manage: bool,
     ) -> Result<audiolib_core::server_upgrade::MigrationStatus> {
+        self.migration_action_if(action, can_manage, || true)
+    }
+
+    pub(crate) fn migration_action_if(
+        &self,
+        action: &str,
+        can_manage: bool,
+        active: impl FnOnce() -> bool,
+    ) -> Result<audiolib_core::server_upgrade::MigrationStatus> {
         if !audiolib_core::server_upgrade::migration_actions(can_manage).contains(&action) {
             return Err(if can_manage {
                 RemoteError::Validation(format!("unknown migration action: {action}"))
@@ -1368,13 +1377,17 @@ impl RemoteClient {
         if self.expected_library_id.is_some() {
             request = request.header(LIBRARY_ID_HEADER, self.write_library_id()?);
         }
+        // The library identity check can block across a source change.
+        if !active() {
+            return Err(RemoteError::Cancelled);
+        }
         let response = request
             .send("{}")
             .map_err(|error| RemoteError::from_transport(error, &url))?;
         self.read_admin_json(response, &format!("POST {path}"))
     }
 
-    fn read_admin_json<T: serde::de::DeserializeOwned>(
+    pub(crate) fn read_admin_json<T: serde::de::DeserializeOwned>(
         &self,
         response: ureq::http::Response<ureq::Body>,
         context: &str,

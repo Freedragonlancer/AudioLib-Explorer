@@ -211,6 +211,7 @@ pub(crate) async fn action(
         return Err(ApiError::validation("Unsupported admin action"));
     }
     let state = service.app_state()?;
+    crate::routes::admit_read_identity(&headers, &state)?;
     let work_path = state.provider().database_path().to_path_buf();
     let cancel = service.migration_cancellation();
     let worker_state = state.clone();

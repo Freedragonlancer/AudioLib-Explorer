@@ -26,6 +26,34 @@ fn fixture_auth(manage: &str, auth: &str) -> (tempfile::TempDir, PathBuf, AppSta
     let state = AppState::open_with_security(&config, security).unwrap();
     (dir, db, state)
 }
+#[tokio::test]
+async fn desktop_update_and_migration_check_management_and_snapshot_identity() {
+    for (manage, expected) in [
+        ("off", StatusCode::FORBIDDEN),
+        ("lan", StatusCode::CONFLICT),
+    ] {
+        let (_dir, _path, state) = fixture(manage);
+        for endpoint in ["update/check", "update/install", "migration/start"] {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/admin/api/{endpoint}"))
+                .header("host", "localhost")
+                .header("x-audiolib-admin", "1")
+                .header("x-audiolib-library-id", "different-library")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"tag":"v1.2.3"}"#))
+                .unwrap();
+            let response = router(state.clone()).oneshot(request).await.unwrap();
+            assert_eq!(response.status(), expected, "{endpoint}");
+            if expected == StatusCode::CONFLICT {
+                let bytes = response.into_body().collect().await.unwrap().to_bytes();
+                let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(body["error_code"], "LIBRARY_CHANGED");
+            }
+        }
+    }
+}
+
 async fn request(state: &AppState, method: Method, path: &str, marked: bool) -> Response {
     let mut request = Request::builder()
         .method(method)

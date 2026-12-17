@@ -2250,6 +2250,82 @@ fn folder_menu_modal_focus_keeps_path_input_and_tabs_out_of_background_metadata(
 }
 
 #[test]
+fn server_release_requires_confirmation_and_new_consent_after_back() {
+    i_slint_backend_testing::init_no_event_loop();
+    for chinese in [false, true] {
+        let ui = AppWindow::new().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
+        ui.set_chinese(chinese);
+        ui.set_remote_mode(true);
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let observed = calls.clone();
+        ui.on_server_release_action(move |action| observed.borrow_mut().push(action));
+        ui.show().unwrap();
+        let label = |cn, en| if chinese { cn } else { en };
+        click_menu_item(
+            &ui,
+            label("音效库", "Library"),
+            label("更新服务器…", "Update server…"),
+        );
+        assert_eq!(&*calls.borrow(), &[0]);
+        ui.set_server_release_visible(true);
+        ui.set_server_release_offered(true);
+        ui.set_server_release_development(true);
+        let deploy = label("部署并重启…", "Deploy and restart…");
+        let confirm = label("确认更新并迁移", "Confirm and migrate");
+        click_label(&ui, deploy);
+        assert!(ui.get_server_release_confirm());
+        click_label(&ui, confirm);
+        assert_eq!(&*calls.borrow(), &[0]);
+        ui.set_server_release_ack(true);
+        click_label(&ui, label("返回", "Back"));
+        assert!(!ui.get_server_release_ack());
+        click_label(&ui, deploy);
+        ui.set_server_release_ack(true);
+        click_label(&ui, confirm);
+        assert_eq!(&*calls.borrow(), &[0, 2]);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn server_release_does_not_treat_double_click_as_consent_and_escape_stays_in_modal() {
+    crate::ui_scale_tests::init_software_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1200.0, 800.0));
+    ui.set_chinese(true);
+    ui.set_remote_mode(true);
+    ui.set_server_release_host("https://audio.example.test".into());
+    ui.set_server_release_version("Beta  ·  1.6.1-beta.1   →   v1.6.1".into());
+    ui.set_server_release_message("更新前请让其他用户保存修改并结束建库任务。".into());
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let observed = calls.clone();
+    ui.on_server_release_action(move |action| observed.borrow_mut().push(action));
+    ui.show().unwrap();
+    ui.set_server_release_visible(true);
+    ui.set_server_release_offered(true);
+    crate::ui_scale_tests::save_snapshot(&ui, "server-release.png");
+    let button = ElementHandle::find_by_accessible_label(&ui, "部署并重启…")
+        .next()
+        .unwrap();
+    let point = button.absolute_position();
+    let size = button.size();
+    let position =
+        slint::LogicalPosition::new(point.x + size.width / 2., point.y + size.height / 2.);
+    click_at(&ui, position);
+    assert!(ui.get_server_release_confirm());
+    crate::ui_scale_tests::save_snapshot(&ui, "server-confirm.png");
+    click_at(&ui, position);
+    assert!(calls.borrow().is_empty());
+    send_keys(&ui, &[slint::platform::Key::Escape.into()]);
+    assert!(!ui.get_server_release_confirm());
+    assert!(calls.borrow().is_empty());
+    send_keys(&ui, &[slint::platform::Key::Escape.into()]);
+    assert_eq!(&*calls.borrow(), &[3]);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn library_menu_modal_blocks_background_audition_and_wraps_dynamic_keyboard_controls() {
     i_slint_backend_testing::init_no_event_loop();
     for chinese in [false, true] {

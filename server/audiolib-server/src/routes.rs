@@ -477,7 +477,7 @@ async fn require_bearer(
 /// Snapshot identity required by protected library mutations.
 pub const LIBRARY_ID_HEADER: &str = "x-audiolib-library-id";
 
-fn admit_read_identity(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
+pub(crate) fn admit_read_identity(headers: &HeaderMap, state: &AppState) -> Result<(), ApiError> {
     if !headers.contains_key(LIBRARY_ID_HEADER) {
         return Ok(());
     }

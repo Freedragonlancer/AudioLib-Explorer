@@ -100,6 +100,8 @@ mod search_scope_tests;
 mod search_tasks;
 #[path = "search_v2_ux.rs"]
 mod search_v2_ux;
+#[path = "server_release.rs"]
+mod server_release;
 #[path = "status_feedback.rs"]
 mod status_feedback;
 #[path = "timbre.rs"]
@@ -1054,6 +1056,7 @@ pub struct Controller {
     library_generation: AtomicU64,
     library_busy: AtomicBool,
     search_v2_ux: Mutex<search_v2_ux::UxState>,
+    server_release: server_release::ReleaseSession,
     search_v2_busy: AtomicBool,
     source_changing: AtomicBool,
     source_generation: AtomicU64,
@@ -1406,6 +1409,7 @@ impl Controller {
             library_generation: AtomicU64::new(0),
             library_busy: AtomicBool::new(false),
             search_v2_ux: Mutex::default(),
+            server_release: Default::default(),
             search_v2_busy: AtomicBool::new(false),
             source_changing: AtomicBool::new(false),
             source_generation: AtomicU64::new(0),
@@ -1585,6 +1589,7 @@ impl Controller {
         self.bind_timbre(ui);
         self.bind_artwork(ui);
         self.bind_search_v2_ux(ui);
+        self.bind_server_release(ui);
         self.bind_wave_selection(ui);
         let c = self.clone();
         ui.on_exit_requested(move || {
@@ -3538,6 +3543,7 @@ impl Controller {
         self.cancel_vendor_for_transition();
         self.search_v2_busy.store(false, Ordering::Release);
         self.search_v2_ux.lock().unwrap().reset();
+        self.reset_server_release(ui);
         ui.set_lu_state(0);
         ui.set_vi_state(0);
         ui.set_migration_visible(false);
