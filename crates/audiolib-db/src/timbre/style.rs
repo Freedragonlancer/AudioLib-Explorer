@@ -898,7 +898,9 @@ impl Index {
             let Some(indexed) = indexed(&tx, id)? else {
                 continue;
             };
-            if verified_file(db, id, &indexed.key, Some(indexed.mtime), &open).is_err() {
+            if q.group_files
+                && verified_file(db, id, &indexed.key, Some(indexed.mtime), &open).is_err()
+            {
                 continue;
             }
             let mut matches = vec![];
@@ -942,7 +944,7 @@ impl Index {
             if matches.is_empty() {
                 continue;
             }
-            let mut hit = Hit {
+            let hit = Hit {
                 id,
                 stamp: indexed.key,
                 rate: indexed.rate,
@@ -950,28 +952,15 @@ impl Index {
                 representatives,
                 matches,
             };
-            if q.group_files {
-                hits.push(hit);
-                if hits.len() == q.limit {
-                    break;
-                }
-            } else {
-                for m in std::mem::take(&mut hit.matches).into_iter().take(q.limit) {
-                    hits.push(Hit {
-                        matches: vec![m],
-                        ..hit.clone()
-                    });
-                }
+            hits.push((hit, indexed.mtime));
+            if q.group_files && hits.len() == q.limit {
+                break;
             }
         }
-        hits.sort_by(|a, b| {
-            seen.contains(&a.id)
-                .cmp(&seen.contains(&b.id))
-                .then_with(|| b.matches[0].score.total_cmp(&a.matches[0].score))
-                .then(a.id.cmp(&b.id))
-        });
-        hits.truncate(q.limit);
-        Ok(hits)
+        drop(tx);
+        search::verified_top(hits, q.group_files, q.limit, &seen, cancel, |hit, mtime| {
+            Ok(q.group_files || verified_file(db, hit.id, &hit.stamp, Some(mtime), &open).is_ok())
+        })
     }
 }
 fn fail_index() -> Error {

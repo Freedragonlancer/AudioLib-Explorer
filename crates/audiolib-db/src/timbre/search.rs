@@ -242,51 +242,72 @@ impl Index {
             hits.push((hit, mtime));
         }
         tx.commit().map_err(db_error)?;
-        hits.sort_by(|a, b| {
-            b.0.matches[0]
-                .score
-                .total_cmp(&a.0.matches[0].score)
-                .then(a.0.id.cmp(&b.0.id))
-        });
-        let mut verified = Vec::new();
-        for (mut hit, mtime) in hits {
-            check(cancel)?;
-            if opt.group_files && verified.len() >= opt.limit {
-                break;
-            }
-            let file = match db.get_audio(hit.id) {
-                Ok(f) => f,
-                Err(Error::NotFound(_)) => continue,
-                Err(e) => return Err(e),
-            };
-            let src = Source::from(&file);
-            if file.missing || src.rate != hit.rate || stamp(&src) != hit.stamp {
-                continue;
-            }
-            let Ok(fd) = open(&src) else { continue };
-            if version(&fd, &src).ok() != Some(mtime) {
-                continue;
-            }
-            if opt.group_files {
-                verified.push(hit);
-            } else {
-                for item in std::mem::take(&mut hit.matches).into_iter().take(opt.limit) {
-                    verified.push(Hit {
-                        matches: vec![item],
-                        ..hit.clone()
-                    });
+        verified_top(
+            hits,
+            opt.group_files,
+            opt.limit,
+            &[],
+            cancel,
+            |hit, mtime| {
+                let file = match db.get_audio(hit.id) {
+                    Ok(f) => f,
+                    Err(Error::NotFound(_)) => return Ok(false),
+                    Err(e) => return Err(e),
+                };
+                let src = Source::from(&file);
+                if file.missing || src.rate != hit.rate || stamp(&src) != hit.stamp {
+                    return Ok(false);
                 }
-            }
-        }
-        verified.sort_by(|a, b| {
-            b.matches[0]
-                .score
-                .total_cmp(&a.matches[0].score)
-                .then(a.id.cmp(&b.id))
-        });
-        verified.truncate(opt.limit);
-        Ok(verified)
+                let Ok(fd) = open(&src) else { return Ok(false) };
+                Ok(version(&fd, &src).ok() == Some(mtime))
+            },
+        )
     }
+}
+
+/// Each file's matches are already best-first. Once the next file's best interval
+/// cannot displace the worst verified result, no later file needs a filesystem open.
+/// A stale or inaccessible candidate never counts towards the cutoff.
+pub(super) fn verified_top(
+    mut files: Vec<(Hit, i64)>,
+    grouped: bool,
+    limit: usize,
+    seen: &[i64],
+    cancel: &AtomicBool,
+    mut verify: impl FnMut(&Hit, i64) -> Result<bool>,
+) -> Result<Vec<Hit>> {
+    let order = |a: &Hit, b: &Hit| {
+        seen.contains(&a.id)
+            .cmp(&seen.contains(&b.id))
+            .then_with(|| b.matches[0].score.total_cmp(&a.matches[0].score))
+            .then(a.id.cmp(&b.id))
+    };
+    files.sort_by(|a, b| order(&a.0, &b.0));
+    let mut best = Vec::with_capacity(limit);
+    for (mut hit, mtime) in files {
+        check(cancel)?;
+        if best.len() == limit && !order(&hit, &best[limit - 1]).is_lt() {
+            break;
+        }
+        if !verify(&hit, mtime)? {
+            continue;
+        }
+        if grouped {
+            best.push(hit);
+        } else {
+            for m in std::mem::take(&mut hit.matches).into_iter().take(limit) {
+                best.push(Hit {
+                    matches: vec![m],
+                    ..hit.clone()
+                });
+            }
+            // Stable ordering retains each channel's interval tie-breaks.
+            best.sort_by(order);
+            best.truncate(limit);
+        }
+    }
+    check(cancel)?;
+    Ok(best)
 }
 
 type Rank = std::cmp::Reverse<(u32, i64)>;
@@ -409,6 +430,82 @@ fn shortlist(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn candidate(id: i64, scores: &[f32]) -> (Hit, i64) {
+        let matches = scores
+            .iter()
+            .enumerate()
+            .map(|(index, &score)| Match {
+                score,
+                ordinal: index as u32 + 1,
+                representative: 1,
+                range: timbre::Range::default(),
+                semitones: 0,
+                tone: [0; 8],
+            })
+            .collect();
+        (
+            Hit {
+                id,
+                stamp: id.to_string(),
+                rate: 48000,
+                events: scores.len() as u32,
+                representatives: 1,
+                matches,
+            },
+            id * 10,
+        )
+    }
+
+    #[test]
+    fn timbre_interval_cutoff_skips_losers_and_backfills_unavailable_files() {
+        let mut files = vec![
+            candidate(4, &[0.8]),
+            candidate(3, &[0.8, 0.7]),
+            candidate(2, &[0.9]),
+            candidate(1, &[1.0, 0.8, 0.1]),
+        ];
+        files.extend((5..=300).map(|id| candidate(id, &[0.6])));
+        let mut opened = vec![];
+        let result = verified_top(files, false, 3, &[], &false.into(), |hit, mtime| {
+            assert_eq!(mtime, hit.id * 10);
+            opened.push(hit.id);
+            Ok(hit.id != 2)
+        })
+        .unwrap();
+        let winners = result
+            .iter()
+            .map(|h| (h.id, h.matches[0].ordinal))
+            .collect::<Vec<_>>();
+        assert_eq!(winners, [(1, 1), (1, 2), (3, 1)]);
+        assert_eq!(opened, [1, 2, 3]);
+    }
+
+    #[test]
+    fn timbre_interval_cutoff_preserves_exploration_order_and_cancellation() {
+        let files = vec![
+            candidate(1, &[1.0]),
+            candidate(2, &[0.4, 0.4]),
+            candidate(3, &[0.5]),
+        ];
+        let hits = verified_top(files.clone(), false, 2, &[1], &false.into(), |hit, _| {
+            assert_ne!(hit.id, 1);
+            Ok(true)
+        })
+        .unwrap();
+        assert_eq!(
+            (hits[0].id, hits[1].id, hits[1].matches[0].ordinal),
+            (3, 2, 1)
+        );
+        let stop = AtomicBool::new(false);
+        let cancelled = verified_top(files, true, 2, &[], &stop, |hit, _| {
+            assert_eq!(hit.id, 1);
+            stop.store(true, Ordering::Release);
+            Ok(true)
+        });
+        assert!(matches!(cancelled, Err(Error::Cancelled)));
+    }
+
     #[test]
     fn timbre_parallel_shortlist_keeps_distinct_files_and_excludes_source() {
         let mut rows = vec![];
