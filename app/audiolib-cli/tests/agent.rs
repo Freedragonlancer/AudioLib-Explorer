@@ -2243,3 +2243,46 @@ fn timbre_p3_opt_in_tools_scope_feedback_and_preview() {
         2,
     );
 }
+
+#[test]
+#[ignore = "requires local Style 128 model pack"]
+fn timbre_local_joint_style_reuses_both_indexes() {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path();
+    let sounds = fixture(p);
+    let folder = sounds.join("joint");
+    fs::create_dir_all(&folder).unwrap();
+    for i in 0..18 {
+        wav(&folder.join(format!("{i}.wav")), i);
+    }
+    call(
+        p,
+        &["agent", "scan", "--path", folder.to_str().unwrap()],
+        None,
+        0,
+    );
+    let run = || {
+        call(
+            p,
+            &[
+                "agent",
+                "audio_index_control",
+                "joint-build",
+                "--folder-path",
+                folder.to_str().unwrap(),
+            ],
+            None,
+            0,
+        )
+    };
+    let first = run();
+    let data = &first["data"];
+    assert_eq!(data["dsp"]["total"], 18);
+    assert_eq!(data["dsp"]["failed"], 0);
+    assert_eq!(data["style"]["coverage"]["leased"], 0);
+    assert_eq!(data["style"]["processed"], 18);
+    let second = run();
+    assert_eq!(second["data"]["style"]["processed"], 0);
+    assert_eq!(second["data"]["style"]["spectrum_bytes"], 0);
+    assert_eq!(second["data"]["dsp"]["input_bytes"], 0);
+}

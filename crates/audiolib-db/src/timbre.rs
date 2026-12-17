@@ -3,6 +3,7 @@
 mod assist;
 pub use assist::{clips, scanned_folder};
 mod codec;
+mod pipeline;
 use audiolib_core::similarity::Scope;
 mod constellation;
 mod ranking;
@@ -87,6 +88,7 @@ pub struct Index {
     bank: Mutex<Option<(i64, Arc<Vec<search::Row>>)>>,
     style_bank: Mutex<Option<style::Bank>>,
     selection: Mutex<Option<Selection>>,
+    handoff: Mutex<pipeline::Handoff>,
     clock: Mutex<Option<std::time::Instant>>,
 }
 impl SqliteProvider {
@@ -148,6 +150,7 @@ impl SqliteProvider {
             bank: Default::default(),
             style_bank: Default::default(),
             selection: Default::default(),
+            handoff: Default::default(),
             clock: Default::default(),
         });
         index.prepare()?;
@@ -218,6 +221,7 @@ impl Index {
         };
         *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         *self.selection.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.handoff() = Default::default();
         Ok(lock)
     }
     /// Background job; exclusive across processes. Committed files survive cancellation or restart.
@@ -238,6 +242,8 @@ impl Index {
     where
         F: Fn(&Source) -> Result<File> + Send + 'static,
     {
+        // Legacy openers may own single-threaded state. Only serialize the open itself.
+        let open = Mutex::new(open);
         self.start_scoped(
             db,
             roots,
@@ -245,7 +251,7 @@ impl Index {
                 folder_id: folder,
                 album_id: None,
             },
-            open,
+            move |s| open.lock().unwrap_or_else(|e| e.into_inner())(s),
         )
     }
     /// Start only on explicit request. A bad or unavailable scope must not widen to all files.
@@ -257,7 +263,7 @@ impl Index {
         open: F,
     ) -> Result<Progress>
     where
-        F: Fn(&Source) -> Result<File> + Send + 'static,
+        F: Fn(&Source) -> Result<File> + Send + Sync + 'static,
     {
         scope.validate()?;
         if let Some(id) = scope.folder_id {
@@ -318,7 +324,7 @@ impl Index {
     pub fn build(
         &self,
         db: &dyn DataProvider,
-        open: impl Fn(&Source) -> Result<File>,
+        open: impl Fn(&Source) -> Result<File> + Sync,
         cancel: &AtomicBool,
     ) -> Result<Progress> {
         self.build_scoped(db, vec![], Scope::default(), open, cancel)
@@ -329,7 +335,7 @@ impl Index {
         db: &dyn DataProvider,
         roots: Vec<PathBuf>,
         scope: Scope,
-        open: impl Fn(&Source) -> Result<File>,
+        open: impl Fn(&Source) -> Result<File> + Sync,
         cancel: &AtomicBool,
     ) -> Result<Progress> {
         scope.validate()?;
@@ -341,11 +347,61 @@ impl Index {
             &Plan { roots, scope },
         )
     }
+    /// Run an explicitly requested local joint job. Keep the provider borrowed until both
+    /// stages drain, including cancellation and a failure to initialize the client model.
+    pub fn build_joint<T>(
+        &self,
+        db: &dyn DataProvider,
+        roots: Vec<PathBuf>,
+        scope: Scope,
+        open: impl Fn(&Source) -> Result<File> + Send + Sync,
+        cancel: &AtomicBool,
+        follow: impl FnOnce(&str) -> Result<T>,
+    ) -> Result<(Progress, T)> {
+        scope.validate()?;
+        let lease = self.reserve(scope)?;
+        let job = self
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .job
+            .clone()
+            .expect("reserved job");
+        self.handoff().follow(&job);
+        std::thread::scope(|threads| {
+            let build = std::thread::Builder::new()
+                .name("timbre-index".into())
+                .spawn_scoped(threads, move || {
+                    self.run(db, lease, open, cancel, &Plan { roots, scope })
+                })
+                .inspect_err(|_| {
+                    self.progress
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .running = false;
+                    *self.handoff() = Default::default();
+                })?;
+            let style = follow(&job);
+            if style.is_err() {
+                let p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+                if p.running && p.job.as_ref() == Some(&job) {
+                    self.cancel.store(true, Ordering::Release);
+                }
+            }
+            let result = build
+                .join()
+                .map_err(|_| Error::Database("DSP worker failed".into()))?;
+            match (result, style) {
+                (Err(Error::Cancelled), Err(e)) => Err(e),
+                (d, s) => Ok((d?, s?)),
+            }
+        })
+    }
     fn run(
         &self,
         db: &dyn DataProvider,
         lease: File,
-        open: impl Fn(&Source) -> Result<File>,
+        open: impl Fn(&Source) -> Result<File> + Sync,
         external: &AtomicBool,
         plan: &Plan,
     ) -> Result<Progress> {
@@ -359,6 +415,9 @@ impl Index {
         };
         drop(lease);
         status.running = false;
+        if result.is_err() {
+            *self.handoff() = Default::default();
+        }
         self.update_elapsed(&mut status);
         status.paused = false;
         status.cancelled = matches!(result, Err(Error::Cancelled));
@@ -385,7 +444,7 @@ impl Index {
     fn refresh(
         &self,
         db: &dyn DataProvider,
-        open: &impl Fn(&Source) -> Result<File>,
+        open: &(impl Fn(&Source) -> Result<File> + Sync),
         external: &AtomicBool,
         plan: &Plan,
     ) -> Result<()> {
@@ -431,101 +490,7 @@ impl Index {
                     );
                 }
             }
-            for group in sources.chunks(16) {
-                self.checkpoint(external)?;
-                let mut updates = Vec::with_capacity(group.len());
-                let mut failed = 0;
-                let mut bytes = 0;
-                std::thread::scope(|scope| -> Result<()> {
-                    let mut tasks = std::collections::VecDeque::new();
-                    let mut it = group.iter();
-                    // Only this thread may open sources or write SQLite. Workers own distinct files.
-                    loop {
-                        while tasks.len() < concurrency() {
-                            let Some(source) = it.next() else {
-                                break;
-                            };
-                            self.checkpoint(external)?;
-                            let id = source.id;
-                            let key = stamp(source);
-                            let saved = known.remove(&id);
-                            if saved
-                                .as_ref()
-                                .is_some_and(|(k, t)| *k == key && Some(*t) == source.mtime)
-                            {
-                                continue;
-                            }
-                            let file =
-                                match open(source).and_then(|fd| Ok((version(&fd, source)?, fd))) {
-                                    Ok((mtime, _))
-                                        if saved
-                                            .as_ref()
-                                            .is_some_and(|(k, t)| *k == key && *t == mtime) =>
-                                    {
-                                        continue;
-                                    }
-                                    Ok(v) => v,
-                                    Err(Error::Cancelled) => return Err(Error::Cancelled),
-                                    Err(_) => {
-                                        failed += 1;
-                                        updates.push((id, key, source.rate, None));
-                                        continue;
-                                    }
-                                };
-                            let work = std::thread::Builder::new()
-                                .name("timbre-dsp".into())
-                                .spawn_scoped(scope, move || {
-                                    let (mtime, file) = file;
-                                    let guard = file.try_clone()?;
-                                    let analysis = audiolib_audio::timbre::analyze_with_checkpoint(
-                                        file,
-                                        Range::default(),
-                                        500,
-                                        &self.cancel,
-                                        || self.checkpoint(external),
-                                    )?;
-                                    if analysis.rate != source.rate
-                                        || version(&guard, source)? != mtime
-                                    {
-                                        return Err(Error::Validation(
-                                            "Audio changed during analysis".into(),
-                                        ));
-                                    }
-                                    let packed = codec::encode(&analysis.events, &self.cancel)?;
-                                    Ok((mtime, analysis.frames, packed))
-                                })?;
-                            tasks.push_back((source, key, work));
-                        }
-                        let Some((source, key, work)) = tasks.pop_front() else {
-                            break;
-                        };
-                        let data = match work
-                            .join()
-                            .map_err(|_| Error::Database("Audio analysis worker failed".into()))?
-                        {
-                            Ok(v) => {
-                                bytes += source.size;
-                                Some(v)
-                            }
-                            Err(Error::Cancelled) => return Err(Error::Cancelled),
-                            Err(_) => {
-                                failed += 1;
-                                None
-                            }
-                        };
-                        updates.push((source.id, key, source.rate, data));
-                    }
-                    Ok(())
-                })?;
-                self.checkpoint(external)?;
-                if !updates.is_empty() {
-                    self.publish(&mut conn, &mut updates)?;
-                }
-                let mut status = self.progress.lock().unwrap_or_else(|e| e.into_inner());
-                status.checked += group.len() as u64;
-                status.failed += failed;
-                status.input_bytes += bytes;
-            }
+            self.process_page(&mut conn, &sources, &known, open, external)?;
             let vanished = (page.len() - sources.len()) as u64;
             if vanished > 0 {
                 let mut status = self.progress.lock().unwrap_or_else(|e| e.into_inner());

@@ -23,10 +23,13 @@ use tower::ServiceExt;
 const TEST_TOKEN: &str = "isolated-timbre-fixture-000000000000000000000000";
 
 fn setup(manage: &str) -> (tempfile::TempDir, ServerConfig, AppState) {
+    setup_count(manage, 3)
+}
+fn setup_count(manage: &str, count: usize) -> (tempfile::TempDir, ServerConfig, AppState) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("samples");
     fs::create_dir_all(&path).unwrap();
-    for (i, freq) in [220., 222., 900.].iter().enumerate() {
+    for (i, freq) in [220., 222., 900.].iter().cycle().take(count).enumerate() {
         let samples: Vec<_> = (0..16000)
             .flat_map(|k| {
                 ((6000. * (k as f32 * std::f32::consts::TAU * freq / 16000.).sin()) as i16)
@@ -498,4 +501,85 @@ async fn roundtrip(real: bool) {
         .unwrap();
     assert_eq!(rebuilt.indexed, 3);
     boot.shutdown(Duration::from_secs(5)).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires local Style 128 model pack"]
+async fn prefetched_tickets_release_on_cancel_and_pause_over_http() {
+    use audiolib_remote::style::Target;
+    use std::sync::atomic::Ordering;
+    let (_root, _cfg, state) = setup_count("all", 20);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(serve(
+        listener,
+        router(state.clone()),
+        async {
+            let _ = stopped.await;
+        },
+        ServeOptions {
+            shutdown_grace: Duration::from_secs(2),
+            ..Default::default()
+        },
+    ));
+    let id = state.library_id().to_owned();
+    tokio::task::spawn_blocking(move || {
+        let client = RemoteClient::new(&url, TEST_TOKEN)
+            .unwrap()
+            .with_library_id(&id)
+            .unwrap();
+        let target = Target::Server(&client);
+        let start = client.timbre_control(Action::Build).unwrap();
+        let job = start.job.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while client.timbre_control(Action::Status).unwrap().running {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let cancel = AtomicBool::new(false);
+        let paused = AtomicBool::new(false);
+        let result = target.follow(&job, &cancel, &paused, |work| {
+            if work.processed == 8 {
+                // The encoder cannot advance here. A second ticket proves the producer overlaps.
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while target.status().unwrap().leased != 8 {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                cancel.store(true, Ordering::Release);
+            }
+        });
+        assert!(matches!(result, Err(audiolib_core::Error::Cancelled)));
+        let c = target.status().unwrap();
+        assert_eq!((c.indexed, c.leased, c.total), (8, 0, 20));
+        cancel.store(false, Ordering::Release);
+        let did_pause = AtomicBool::new(false);
+        let resumed = AtomicBool::new(false);
+        let work = target
+            .follow(&job, &cancel, &paused, |work| {
+                if work.processed == 8 && !did_pause.swap(true, Ordering::AcqRel) {
+                    paused.store(true, Ordering::Release);
+                } else if paused.load(Ordering::Acquire) {
+                    assert_eq!(target.status().unwrap().leased, 0);
+                    resumed.store(true, Ordering::Release);
+                    paused.store(false, Ordering::Release);
+                }
+            })
+            .unwrap();
+        assert!(resumed.load(Ordering::Acquire));
+        assert_eq!(
+            (work.processed, work.coverage.indexed, work.coverage.leased),
+            (12, 20, 0)
+        );
+        println!(
+            "Style prefetch backend={} resumed={}",
+            work.backend, work.processed
+        );
+    })
+    .await
+    .unwrap();
+    let _ = stop.send(());
+    serving.await.unwrap();
+    state.shutdown(Duration::from_secs(4)).unwrap();
 }

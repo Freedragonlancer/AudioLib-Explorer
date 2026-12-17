@@ -24,6 +24,54 @@ pub struct Analysis {
     pub frames: u64,
     pub events: Vec<Event>,
 }
+/// A bounded WAV shared between the two analysis passes. Never persisted or used for playback.
+#[derive(Clone)]
+pub struct BufferedWav {
+    bytes: std::sync::Arc<[u8]>,
+    info: crate::wav::WavInfo,
+}
+impl BufferedWav {
+    /// Only short sources are buffered. Long files keep the normal streaming path.
+    pub fn read(file: &mut File) -> Result<Option<Self>> {
+        use std::io::{Cursor, Read};
+        let len = file.metadata()?.len();
+        if len > 4 * 1024 * 1024 {
+            return Ok(None);
+        }
+        file.rewind()?;
+        let mut bytes = vec![0u8; len as usize];
+        file.read_exact(&mut bytes)?;
+        let info = crate::wav::read_info_reader(Cursor::new(&bytes), len, false, false)?;
+        Ok(Some(Self {
+            bytes: bytes.into(),
+            info,
+        }))
+    }
+    /// Analyze all frames without a second filesystem read.
+    pub fn analyze(
+        &self,
+        gap: u32,
+        cancel: &AtomicBool,
+        checkpoint: impl Fn() -> Result<()>,
+    ) -> Result<Analysis> {
+        let decoder = Decoder::open_analysis_bytes(&self.bytes, self.info.clone())?;
+        analyze_decoder(decoder, Range::default(), gap, cancel, checkpoint)
+    }
+    /// Extract ordered, original-rate intervals from the same source used by DSP.
+    pub fn spectra(&self, ranges: &[Range], cancel: &AtomicBool) -> Result<Vec<String>> {
+        if ranges.is_empty() || ranges.len() > audiolib_core::style::BATCH {
+            return Err(Error::Validation("Invalid Style batch".into()));
+        }
+        ranges
+            .iter()
+            .map(|&range| {
+                let decoder = Decoder::open_analysis_bytes(&self.bytes, self.info.clone())?;
+                style::spectrum_from_decoder(decoder, range, cancel)
+            })
+            .collect()
+    }
+}
+
 /// Analyze an already authorized file. Gap is the minimum separation in milliseconds.
 pub fn analyze(file: File, range: Range, gap: u32, cancel: &AtomicBool) -> Result<Analysis> {
     analyze_with_checkpoint(file, range, gap, cancel, || Ok(()))
@@ -38,12 +86,29 @@ pub fn analyze_with_checkpoint(
     cancel: &AtomicBool,
     checkpoint: impl Fn() -> Result<()>,
 ) -> Result<Analysis> {
-    if !(100..=3000).contains(&gap) {
-        return Err(Error::Validation("Gap must be 100–3000 ms".into()));
-    }
     file.rewind()?;
     let len = file.metadata()?.len();
     let info = crate::wav::read_info_reader(&mut file, len, false, false)?;
+    analyze_decoder(
+        Decoder::open_analysis(file, info)?,
+        range,
+        gap,
+        cancel,
+        checkpoint,
+    )
+}
+
+fn analyze_decoder(
+    decoder: Decoder,
+    range: Range,
+    gap: u32,
+    cancel: &AtomicBool,
+    checkpoint: impl Fn() -> Result<()>,
+) -> Result<Analysis> {
+    if !(100..=3000).contains(&gap) {
+        return Err(Error::Validation("Gap must be 100–3000 ms".into()));
+    }
+    let info = &decoder.info;
     let (rate, frames, channels) = (
         info.metadata.sample_rate,
         info.metadata.frames,
@@ -59,7 +124,6 @@ pub fn analyze_with_checkpoint(
             "Invalid reference format or frame range".into(),
         ));
     }
-    let decoder = Decoder::open_analysis(file, info)?;
     let mut reader = ResampledDecoder::new_bounded(decoder, RATE as u32, range.start, end)?;
     let mut processor = spectrum::Processor::new();
     let mut events = vec![];

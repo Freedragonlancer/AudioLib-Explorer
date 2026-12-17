@@ -61,6 +61,9 @@ pub struct Batch {
     pub token: String,
     pub next: i64,
     pub spectra: Vec<String>,
+    /// The next cursor does not depend on this ticket. Older servers issue serial batches.
+    #[serde(default)]
+    pub prefetch: bool,
     pub skipped: u32,
     pub done: bool,
 }
