@@ -71,6 +71,7 @@ impl Op {
 }
 struct Parser<'a> {
     text: &'a str,
+    oscillator: bool,
     vars: &'a BTreeMap<String, f64>,
     ops: Vec<Op>,
 }
@@ -115,6 +116,7 @@ impl Parser<'_> {
             self.text = &self.text[n..];
             let value = match name {
                 "x" => Op::X,
+                "phase" if self.oscillator => Op::X,
                 "pi" => Op::Num(PI),
                 "tau" => Op::Num(TAU),
                 _ if self.take(b'(') => {
@@ -229,7 +231,7 @@ fn evaluate(code: &[Op], x: f64) -> Result<f64> {
 }
 
 impl Formula {
-    pub(super) fn compile(&self, expr: &str) -> Result<Shape> {
+    fn parse(&self, expr: &str, oscillator: bool) -> Result<Vec<Op>> {
         ensure!(
             !expr.is_empty() && expr.is_ascii() && expr.len() <= 512,
             "use 1..512 ASCII bytes per expression"
@@ -242,6 +244,7 @@ impl Formula {
         );
         let mut parser = Parser {
             text: expr,
+            oscillator,
             vars: &self.vars,
             ops: vec![],
         };
@@ -250,11 +253,26 @@ impl Formula {
             parser.text.trim().is_empty() && parser.ops.len() <= 128,
             "extra tokens or expression too large"
         );
+        Ok(parser.ops)
+    }
+    /// Compile once at table construction, with phase in radians.
+    pub(super) fn cycle(&self, size: usize, offset: f64) -> Result<Vec<f64>> {
+        ensure!(
+            self.to.is_none(),
+            "use distinct wavetable frames for morphing"
+        );
+        let code = self.parse(&self.expr, true)?;
+        (0..size)
+            .map(|i| evaluate(&code, TAU * (i as f64 + offset) / size as f64))
+            .collect()
+    }
+    pub(super) fn compile(&self, expr: &str) -> Result<Shape> {
+        let ops = self.parse(expr, false)?;
         let mut points = Vec::with_capacity(GRID + 1);
         let mut peak = 1f64;
         for i in 0..=GRID {
             let x = 2. * i as f64 / GRID as f64 - 1.;
-            let y = evaluate(&parser.ops, x)?;
+            let y = evaluate(&ops, x)?;
             peak = peak.max(y.abs());
             points.push([x, y]);
         }
@@ -267,7 +285,7 @@ impl Formula {
         for p in &points[..GRID] {
             let x = p[0] + 0.38196601125 * 2. / GRID as f64;
             ensure!(
-                (evaluate(&parser.ops, x)? / peak - curve.value(x)).abs() <= 0.025,
+                (evaluate(&ops, x)? / peak - curve.value(x)).abs() <= 0.025,
                 "function changes too sharply near x={x}; reduce harmonic order or smooth the knee"
             );
         }

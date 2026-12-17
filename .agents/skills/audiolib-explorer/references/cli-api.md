@@ -10,6 +10,7 @@
 - `agent stats` 看概况，`agent folders --parent <id>` 和 `agent albums` 浏览目录和专辑，`agent history --kind plays` 或 `scans` 查历史。按需用[交叉索引、收藏标签或直接检索](semantic-search.md)。
 - `agent rate --folder <folder_id>` 或 `agent rate --album-id <album_id>` 读取 `data.rating`。省略 `score` 和 `clear` 即只读。一次选一个目标。选库时 `0.0` 与 `null` 默认等同，均按未评分处理。查原始记录时保留返回值，无需把零分写回或清除。
 - `agent info --ref <asset_ref>` 查完整 Metadata。服务器路径不能直接当本机文件使用。分析见 [Waveform](waveform.md)，处理见 [DSP](dsp.md)。
+- `agent dsp list` 的 `data.synthesis` 列出[离线合成](dsp.md#离线合成)能力。可用 `synth` 代替普通输入或工程 Take 的 `input`。成品返回的 `search.stdin` 可交给 `agent audio_find_similar --input -`，批量结果取 `data.items[].result.search.stdin`。显式库来源随请求保留，无需自动建库。
 - 服务器模式检索本机已同步快照。遇到 `STALE_CURSOR`、`STALE_ASSET`、`SOURCE_CHANGED` 或 `STALE_SELECTION` 时核对来源，再取相应页面、引用或选区。服务升级期间的 `503 UNAVAILABLE` 可稍后重试。旧快照可能仅含 WAV。勿自行迁移或清理缓存。
 
 ## 仅在请求修改时使用

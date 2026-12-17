@@ -1891,6 +1891,141 @@ fn dsp_all_catalog_requests_work_without_implied_flags() {
 }
 
 #[test]
+fn dsp_synth_batch_carries_selected_library_into_similarity_query() {
+    let tmp = tempfile::tempdir().unwrap();
+    fixture(tmp.path());
+    let patch = json!({"duration":0.02,"generators":[{"id":"s","type":"sine"}]});
+    let out = call(
+        tmp.path(),
+        &["agent", "dsp", "render"],
+        Some(
+            json!({"source":"local:default","jobs":[{"synth":patch,"output":{"destination":"out","filename":"tone.wav"}}]}),
+        ),
+        0,
+    );
+    let result = &out["data"]["items"][0]["result"];
+    assert_eq!(result["search"]["stdin"]["source"], "local:default");
+    assert_eq!(result["search"]["stdin"]["paths"][0], result["path"]);
+}
+
+#[test]
+fn dsp_synth_source_timbre_query_and_library_resynthesis() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let sounds = fixture(root);
+    let patch = json!({"duration":0.48,"sample_rate":24000,"generators":[{"type":"harmonic","id":"partial","frequency_hz":250,"harmonics":[1,0.35,0.2]}]});
+    let args = ["agent", "dsp", "render"];
+    let generated = call(
+        root,
+        &args,
+        Some(json!({"synth":patch,"output":{"destination":sounds,"filename":"probe.wav"}})),
+        0,
+    );
+    assert_eq!(generated["data"]["frames"], 11520);
+    let report = &generated["data"]["synthesis"][0];
+    assert_eq!(report["quality"], "ultra");
+    assert_eq!(report["working_rate"], 24000 * 16);
+    let next = &generated["data"]["search"];
+    assert_eq!(next["operation"], "audio_find_similar");
+    assert_eq!(
+        call(root, &["agent", "audio_index_status"], None, 0)["data"]["dsp"]["indexed"],
+        0
+    );
+    call(
+        root,
+        &["agent", "scan", "--path", sounds.to_str().unwrap()],
+        None,
+        0,
+    );
+    call(root, &["agent", "audio_index_control", "build"], None, 0);
+    let hits = call(
+        root,
+        &["agent", "audio_find_similar"],
+        Some(next["stdin"].clone()),
+        0,
+    );
+    let hit = &hits["data"]["results"][0];
+    assert_eq!(hit["filename"], "probe.wav", "{hits}");
+    let media = json!({"asset_ref":hit["asset_ref"],"start_frame":1200,"end_frame":9600});
+    let resynth = json!({"duration":0.15,"generators":[{"type":"resynthesis","id":"rs","input":media,"frequency_hz":450,"frame_count":5,"morph":"spectral"}]});
+    let out = call(
+        root,
+        &args,
+        Some(
+            json!({"synth":resynth,"effects":[{"type":"saturator","drive_db":3}],"output":{"destination":"resynth"}}),
+        ),
+        0,
+    );
+    let hz = out["data"]["synthesis"][0]["generators"][0]["root_hz"]
+        .as_f64()
+        .unwrap();
+    assert!((hz - 250.).abs() < 1.);
+    assert!(out["data"]["rms"].as_f64().unwrap() > 0.01);
+    let exported = call(
+        root,
+        &["agent", "dsp", "export-rpp"],
+        Some(
+            json!({"project":{"sample_rate":24000,"tracks":[{"id":"layer","items":[{"takes":[{"synth":patch},{"input":media}]}]}]},"output":{"destination":"export","stems":true}}),
+        ),
+        0,
+    );
+    let dir = Path::new(exported["data"]["path"].as_str().unwrap());
+    assert!(dir.join("SoundProject.rpp").is_file());
+    assert!(
+        Path::new(
+            exported["data"]["search"]["stdin"]["paths"][0]
+                .as_str()
+                .unwrap()
+        )
+        .is_file()
+    );
+    let project = dir.join("project.json");
+    let copy = call(
+        root,
+        &args,
+        Some(json!({"project_file":project,"output":{"destination":"copy"}})),
+        0,
+    );
+    let master = |x: &Value| {
+        fs::read(Path::new(x["data"]["path"].as_str().unwrap()).join("Renders/Master.wav")).unwrap()
+    };
+    assert_eq!(master(&exported), master(&copy));
+}
+
+#[test]
+fn dsp_synth_tables_preview_and_invalid_combinations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let src =
+        json!({"type":"wavetable","id":"w","frames":[{"expr":"sin(phase)"},{"harmonics":[1,0.5]}]});
+    let table = json!({"synth":{"table_frames":4,"generators":[src]},"output":{"destination":"tables","filename":"w.wav"}});
+    call(root, &["agent", "dsp", "validate"], Some(table.clone()), 0);
+    assert!(!root.join("tables").exists());
+    let r = call(root, &["agent", "dsp", "render"], Some(table), 0);
+    assert_eq!(r["data"]["frames"], 8192);
+    assert!(r["data"].get("search").is_none());
+    let patch = json!({"duration":0.0625,"generators":[{"type":"wavetable","id":"w","input":{"path":r["data"]["path"]},"position":0.5}]});
+    let a = call(
+        root,
+        &["agent", "dsp", "analyze"],
+        Some(json!({"synth":patch,"quality":{"oversampling":8},"options":{"audio_preview":true}})),
+        0,
+    );
+    assert_eq!(a["data"]["audio_preview"]["frames"], 3000);
+    assert_eq!(a["data"]["synthesis"][0]["oversampling"], 16);
+    for bad in [
+        json!({"synth":patch,"input":{"path":"unused.wav"}}),
+        json!({"synth":{"table_frames":2,"generators":[src]},"effects":[{"type":"eq"}]}),
+        json!({"synth":{"duration":1,"generators":[src],"modulations":[{"source":"missing","target":"w.phase","depth":1}]}}),
+        json!({"synth":{"duration":1,"generators":[src],"envelopes":[{"target":"w.level","points":[[0,1],[0,0]]}]}}),
+        json!({"synth":{"duration":1,"generators":[{"type":"resynthesis","id":"x","input":{"path":"a.wav","asset_ref":"fake"}}]}}),
+    ] {
+        let e = call(root, &["agent", "dsp", "validate"], Some(bad), 2);
+        assert_eq!(e["error_code"], "INVALID_INPUT");
+    }
+}
+
+#[test]
 fn dsp_bad_options_and_inaudible_requests_are_actionable_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

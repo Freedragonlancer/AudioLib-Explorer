@@ -211,6 +211,7 @@ pub(super) fn describe(op: &str) -> Result<Value> {
         }
         "dsp" => {
             f["action"] = json!({"type":"string","enum":["list","describe","analyze","align","validate","render","export-rpp","envelope","waveshaper"]});
+            f["synth"] = json!({"type":"object","description":"Generated source in place of input, also available on each project Take. See agent dsp describe --tool synth. Local synthesis needs no library."});
             required.push("action");
             for name in [
                 "input",

@@ -6,6 +6,7 @@ pub use envelope::plan as envelope_plan;
 mod io;
 mod project;
 mod rpp;
+mod synthesis;
 use anyhow::{Context, Result, bail, ensure};
 use audiolib_audio::measure;
 use audiolib_core::dsp::*;
@@ -18,6 +19,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
+use synthesis::Session;
 const MAX: usize = 16_777_216;
 type Check<'a> = dyn Fn() -> Result<()> + 'a;
 
@@ -331,6 +333,36 @@ fn single(
 /// Dispatch one request in a fresh staging directory. Only complete results publish.
 pub fn execute(mut v: Value, provider: &mut dyn Provider, check: &Check) -> Result<Value> {
     let started = Instant::now();
+    let mut session = Session::new(provider);
+    session.prepare(&mut v, check).map_err(|e| {
+        if e.chain().any(|c| {
+            [
+                "CANCELLED",
+                "SOURCE_CHANGED",
+                "STALE_ASSET",
+                "LIBRARY_UNAVAILABLE",
+                "SNAPSHOT_REQUIRED",
+            ]
+            .iter()
+            .any(|k| c.to_string().starts_with(k))
+        }) {
+            e
+        } else {
+            e.context("INVALID_INPUT: synth")
+        }
+    })?;
+    let mut reply = execute_prepared(v, &mut session, check, started)?;
+    if !session.reports.is_empty() {
+        reply["synthesis"] = Value::Array(session.reports);
+    }
+    Ok(reply)
+}
+fn execute_prepared(
+    mut v: Value,
+    provider: &mut Session<'_>,
+    check: &Check,
+    started: Instant,
+) -> Result<Value> {
     if let Some(p) = v.get_mut("project") {
         envelope::project(p, provider).context("INVALID_INPUT: project envelopes")?;
     }
@@ -377,7 +409,7 @@ pub fn execute(mut v: Value, provider: &mut dyn Provider, check: &Check) -> Resu
     }
     ensure!(
         req.input.is_some() != req.project.is_some(),
-        "INVALID_INPUT: specify input or project"
+        "INVALID_INPUT: specify input, synth or project"
     );
     ensure!(
         req.reference.is_none() || req.action == "align",
@@ -428,7 +460,7 @@ pub fn execute(mut v: Value, provider: &mut dyn Provider, check: &Check) -> Resu
             provider.verify()?;
             s.input.verify()?;
             return Ok(
-                json!({"valid":true,"source_frames":s.frames,"tail_frames":o.tail(s.rate),"rate":s.rate,"channels":s.channels,"working_rate":s.rate as usize*os,"streaming":!buffered,"offline_switches":switches,"estimated_input_bytes":s.frames as u64*16}),
+                json!({"valid":true,"source_frames":s.frames,"tail_frames":o.tail(s.rate),"rate":s.rate,"channels":s.channels,"working_rate":s.rate as usize*os,"streaming":!buffered && provider.generated.is_empty(),"offline_switches":switches,"estimated_input_bytes":s.frames as u64*16}),
             );
         }
     }
