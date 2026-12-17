@@ -222,8 +222,18 @@ async fn roundtrip(real: bool) {
             .unwrap()
             .state;
         let db = SqliteProvider::open_read_only(&cache.database_path(&snapshot)).unwrap();
+        assert!(client.timbre_coverage().is_err());
+        assert!(
+            client
+                .clone()
+                .with_library_id("other-library")
+                .unwrap()
+                .timbre_coverage()
+                .is_err()
+        );
         let client = client.with_library_id(&snapshot.library_id).unwrap();
         assert_eq!(client.timbre_control(Action::Status).unwrap().indexed, 0);
+        assert_eq!(client.timbre_coverage().unwrap().files, 0);
         let folder = db
             .folders(None)
             .unwrap()
@@ -244,6 +254,8 @@ async fn roundtrip(real: bool) {
             p = client.timbre_control(Action::Status).unwrap();
         }
         assert_eq!((p.indexed, p.events, p.failed), (3, 3, 0));
+        let coverage = client.timbre_coverage().unwrap();
+        assert_eq!((coverage.root_folders, coverage.files), (1, 3));
         assert_eq!((p.total, p.checked), (3, 3));
         assert_eq!(p.folder_id, real.then_some(folder.id));
         assert_eq!(client.style_status_in(Some(&job)).unwrap().total, 3);

@@ -6,6 +6,39 @@ import { FavoriteStar } from "favorite-star.slint";
 
 export struct TimbreStar { row:int, px:float, py:float, depth:float, kind:int }
 export struct TimbreLink { a:int, b:int, x1:float, y1:float, x2:float, y2:float, near:bool }
+// 0 pending, 1 ready, 2 older server, 3 temporarily unavailable.
+export struct TimbreOverview { state: int, folders: string, albums: string, files: string }
+export struct TimbreScope { folder: bool, scope-id: string, identity: string, inherited: bool }
+
+component CoverageLabel inherits HorizontalLayout {
+    in property <TimbreOverview> summary;
+    in property <bool> chinese;
+    spacing: 5px * Theme.ui-scale;
+    Image {
+        width: 12px * Theme.ui-scale; height: 11px * Theme.ui-scale;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("icons/timbre-wave.svg"); colorize: Theme.accent; image-fit: contain;
+    }
+    Rectangle {
+        min-width: 0px; horizontal-stretch: 1;
+        label := Text {
+            x: 0px; width: parent.width; height: parent.height; horizontal-alignment: left;
+            text: root.summary.state == 0 ? (root.chinese ? "正在统计索引覆盖…" : "Checking coverage…")
+                : root.summary.state == 2 ? (root.chinese ? "升级服务端后可查看索引覆盖" : "Update server for index coverage")
+                : root.summary.state != 1 ? (root.chinese ? "暂时无法读取索引覆盖" : "Coverage unavailable")
+                : root.summary.files == "0" ? (root.chinese ? "当前库暂无音色特征索引" : "No indexed sounds in this library")
+                : root.chinese ? "索引覆盖  " + root.summary.folders + " 个根目录 · " + root.summary.albums + " 张专辑 · " + root.summary.files + " 个可检索文件"
+                : "Indexed  " + root.summary.folders + (root.summary.folders == "1" ? " root · " : " roots · ")
+                    + root.summary.albums + (root.summary.albums == "1" ? " album · " : " albums · ")
+                    + root.summary.files + (root.summary.files == "1" ? " searchable file" : " searchable files");
+            font-size: Theme.font(11); color: Theme.dim; vertical-alignment: center; overflow: elide;
+        }
+        TouchArea {
+            private property <string> note: root.chinese ? "按当前库中有 DSP 索引的文件统计。根目录与专辑分别去重，含部分建库的范围。" : "Distinct top-level folders and albums with at least one DSP-indexed file, including partial coverage.";
+            Tooltip { text: @markdown("\{label.text}\n\n\{parent.note}"); }
+        }
+    }
+}
 export struct TimbreRow {
     id: string,
     favorite: bool,
@@ -148,6 +181,14 @@ component IndexMeter inherits HorizontalLayout {
     Text {text:root.detail; color:Theme.dim; horizontal-stretch:1; font-size:Theme.font(12);overflow:elide; vertical-alignment:center;}
 }
 export component TimbrePanel inherits Rectangle {
+    in property <TimbreOverview> overview;
+    in property <[TimbreScope]> scopes;
+    in property <bool> can-manage;
+    in property <bool> shortcuts-enabled;
+    callback manage(TimbreScope, bool);
+    callback settings();
+    private property <bool> inline-count: root.width >= 890px * Theme.ui-scale;
+    private property <bool> request-count: true;
     in property <bool> fixed-scope;
     in property <bool> dsp-running;
     in property <bool> style-running;
@@ -213,12 +254,18 @@ export component TimbrePanel inherits Rectangle {
     private property <int> drawer: 0;
     private property <bool> wide: root.width >= 790px * Theme.ui-scale;
     private property <bool> compact: root.height < 430px * Theme.ui-scale;
-    changed indexing => { if root.indexing { root.drawer = 2; } }
+    changed indexing => { if root.indexing { root.drawer = 2; } else { root.request-count = true; } }
     init => { if root.indexing || root.fixed-scope { root.drawer = 2; } }
     clip: true; background: Theme.panel;
     border-radius: 6px * Theme.ui-scale; border-color: Theme.border; border-width: 1px;
     TouchArea { }
     Timer { running: root.visible && root.dsp-running && !root.command-pending; interval: 1500ms; triggered => {root.act(33,0);} }
+    // Let a context-menu similarity query take priority over the first catalog read.
+    Timer {
+        running: root.request-count && !root.busy && !root.command-pending;
+        interval: 300ms;
+        triggered => { root.request-count = false; root.act(40, 0); }
+    }
     VerticalLayout {
         padding: 8px * Theme.ui-scale; spacing: (root.compact ? 4px : 7px) * Theme.ui-scale;
         HorizontalLayout {
@@ -231,20 +278,27 @@ export component TimbrePanel inherits Rectangle {
             Tool { label: "Style 128"; width: 76px * Theme.ui-scale; primary: root.style-mode; enabled: !root.busy; clicked => {root.act(30,1);} }
             Tool { label:root.chinese ? "融合" : "Hybrid"; width:62px * Theme.ui-scale; primary:root.hybrid;enabled:!root.busy;clicked=>{root.act(30,2);} }
             Tool { label: root.show-map ? (root.chinese ? "列表视图" : "List view") : (root.chinese ? "三维星图" : "3D map"); width: 79px * Theme.ui-scale; enabled: !root.busy; clicked => {root.act(31,0);} }
-            Rectangle { horizontal-stretch: 1; }
+            if !root.inline-count: Rectangle { horizontal-stretch: 1; }
+            if root.inline-count: CoverageLabel {
+                padding-left: 8px * Theme.ui-scale; horizontal-stretch: 1;
+                summary: root.overview; chinese: root.chinese;
+            }
             Tool {
                 label: root.chinese ? "匹配设置" : "Options"; width: 76px * Theme.ui-scale; active: root.drawer == 1;
                 clicked => { root.drawer = root.drawer == 1 ? 0 : 1; }
             }
             Tool {
-                label: root.indexing ? (root.chinese ? "建库中" : "Building") : (root.chinese ? "音色索引" : "Index");
-                width: 78px * Theme.ui-scale; active: root.drawer == 2 || root.indexing;
+                label: root.indexing ? (root.chinese ? "建库中" : "Building") : (root.chinese ? "管理索引" : "Manage index");
+                width: (root.chinese ? 78px : 98px) * Theme.ui-scale; active: root.drawer == 2 || root.indexing;
                 clicked => { root.drawer = root.drawer == 2 ? 0 : 2; }
             }
         }
+        if !root.inline-count: CoverageLabel {
+            height: 18px * Theme.ui-scale; summary: root.overview; chinese: root.chinese;
+        }
         if root.drawer != 0: Rectangle {
             background: Theme.trough; border-radius: 4px * Theme.ui-scale;
-            height: min(max(88px * Theme.ui-scale, root.height * 0.35), options.preferred-height);
+            height: min(max(88px * Theme.ui-scale, root.height * (root.drawer == 2 && !root.compact ? 0.46 : 0.35)), options.preferred-height);
             clip: true;
             ScrollView {
                 viewport-width: self.visible-width;
@@ -279,6 +333,50 @@ export component TimbrePanel inherits Rectangle {
                         }
                         IndexMeter {title:"DSP 384";detail:root.coverage;ratio:root.dsp-fraction; tint: Theme.accent;}
                         IndexMeter {title:"Style 128";detail:root.style-coverage;ratio:root.style-fraction;tint:#38b7ad;}
+                        Rectangle { height: 1px; background: Theme.border; }
+                        HorizontalLayout {
+                            spacing: 6px * Theme.ui-scale;
+                            Text {
+                                text: (root.chinese ? "本机启用范围  " : "Enabled on this device  ") + root.scopes.length
+                                    + (root.shortcuts-enabled ? "" : (root.chinese ? " · 右键管理已关闭" : " · Shortcuts off"));
+                                color: Theme.ink; font-size: Theme.font(12); font-weight: 600;
+                                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                            }
+                            Tool { label: root.chinese ? "索引设置" : "Settings"; width: 82px * Theme.ui-scale; clicked => { root.settings(); } }
+                        }
+                        if root.scopes.length == 0: Text {
+                            text: root.chinese ? "在左侧右键点击目录或音效库专辑，选择「音色特征索引」以启用。" : "Right-click a folder or album in the sidebar to enable timbre indexing.";
+                            color: Theme.dim; font-size: Theme.font(11); wrap: word-wrap;
+                        }
+                        for scope in root.scopes: HorizontalLayout {
+                            spacing: 6px * Theme.ui-scale; height: 28px * Theme.ui-scale;
+                            Image {
+                                width: 14px * Theme.ui-scale; height: self.width; image-fit: contain; colorize: Theme.dim;
+                                y: (parent.height - self.height) / 2;
+                                source: scope.folder ? @image-url("icons/folder.svg") : @image-url("icons/collection.svg");
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1; min-width: 0px;
+                                Text {
+                                    x: 0px; width: parent.width; height: parent.height; horizontal-alignment: left;
+                                    text: scope.identity; font-size: Theme.font(12); color: Theme.ink; overflow: elide; vertical-alignment: center;
+                                }
+                                TouchArea { Tooltip { text: @markdown("\{scope.identity}"); } }
+                            }
+                            if scope.inherited: Text {
+                                text: root.chinese ? "继承上级目录" : "Inherited";
+                                color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center;
+                            }
+                            if !scope.inherited: Tool {
+                                label: root.chinese ? "续建…" : "Resume…"; width: 82px * Theme.ui-scale;
+                                enabled: root.can-manage && !root.busy; clicked => { root.manage(scope, true); }
+                            }
+                            if !scope.inherited: Tool {
+                                label: root.chinese ? "停用" : "Disable"; width: 72px * Theme.ui-scale;
+                                enabled: root.can-manage && !root.busy; clicked => { root.manage(scope, false); }
+                                Tooltip { text: root.chinese ? @markdown("保留现有向量，仅停用本机范围") : @markdown("Keep existing vectors and disable this local scope"); }
+                            }
+                        }
                     }
                     if root.drawer == 1: VerticalLayout {
                         spacing: 6px * Theme.ui-scale;

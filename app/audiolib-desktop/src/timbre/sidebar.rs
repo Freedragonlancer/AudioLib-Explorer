@@ -11,12 +11,18 @@ pub(super) struct Sidebar {
     prompt: Option<Choice>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Choice {
     library: String,
     album: bool,
     id: i64,
     identity: String,
+}
+
+enum ScopeAction {
+    Toggle,
+    Resume,
+    Disable,
 }
 
 impl Choice {
@@ -115,6 +121,20 @@ impl Controller {
             .unwrap_or_default();
         drop(state);
         let marks = Marks::new(selected);
+        let scopes = [
+            (false, &marks.selected.folders),
+            (true, &marks.selected.albums),
+        ]
+        .into_iter()
+        .flat_map(|(album, items)| items.iter().map(move |(&id, name)| (album, id, name)))
+        .map(|(album, id, name)| crate::TimbreScope {
+            folder: !album,
+            scope_id: id.to_string().into(),
+            identity: name.as_str().into(),
+            inherited: marks.state(album, id, name) == 2,
+        })
+        .collect::<Vec<_>>();
+        ui.set_timbre_scopes(ModelRc::new(VecModel::from(scopes)));
         ui.on_sidebar_index_state(move |album, id, identity, _| {
             id.parse().map_or(0, |id| marks.state(album, id, &identity))
         });
@@ -165,41 +185,27 @@ impl Controller {
             c.save_sidebar();
         });
         let c = self.clone();
+        ui.on_manage_timbre_scope(move |scope, resume| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            if !ui.get_timbre_visible() || ui.get_timbre_busy() {
+                return;
+            }
+            c.request_sidebar_choice(
+                &ui,
+                !scope.folder,
+                scope.scope_id,
+                scope.identity,
+                if resume {
+                    ScopeAction::Resume
+                } else {
+                    ScopeAction::Disable
+                },
+            );
+        });
+        let c = self.clone();
         ui.on_sidebar_index_request(move |album, id, identity| {
             let Some(ui) = c.ui.upgrade() else { return };
-            if !c.available()
-                || !ui.get_sidebar_index_enabled()
-                || !ui.get_sidebar_index_allowed()
-                || identity.is_empty()
-            {
-                return;
-            }
-            let mark = ui.invoke_sidebar_index_state(
-                album,
-                id.clone(),
-                identity.clone(),
-                ui.get_sidebar_index_epoch(),
-            );
-            let Ok(id) = id.parse::<i64>() else { return };
-            if id <= 0 || mark == 2 {
-                return;
-            }
-            let choice = Choice {
-                library: c.timbre.sidebar.lock().unwrap().library.clone(),
-                album,
-                id,
-                identity: identity.to_string(),
-            };
-            if mark == 1 {
-                c.set_sidebar_choice(&ui, choice, false);
-                ui.set_status(c.localized(
-                    "已关闭此范围，保留已有索引",
-                    "Scope disabled. Existing vectors kept.",
-                ));
-                return;
-            }
-            c.timbre.sidebar.lock().unwrap().prompt = Some(choice);
-            ui.set_sidebar_index_prompt(identity);
+            c.request_sidebar_choice(&ui, album, id, identity, ScopeAction::Toggle);
         });
         let c = self.clone();
         ui.on_sidebar_index_answer(move |answer| {
@@ -224,6 +230,60 @@ impl Controller {
             c.timbre.state.lock().unwrap().pinned = Some(choice);
             ui.invoke_timbre_action(if answer == 2 { 32 } else { 11 }, 0);
         });
+    }
+
+    // The context menu toggles a scope. Actions from the overview must still refer
+    // to an explicit choice in this library when the event is delivered.
+    fn request_sidebar_choice(
+        &self,
+        ui: &AppWindow,
+        album: bool,
+        id: slint::SharedString,
+        identity: slint::SharedString,
+        action: ScopeAction,
+    ) {
+        if !self.available()
+            || !ui.get_sidebar_index_enabled()
+            || !ui.get_sidebar_index_allowed()
+            || identity.is_empty()
+        {
+            return;
+        }
+        let mark = ui.invoke_sidebar_index_state(
+            album,
+            id.clone(),
+            identity.clone(),
+            ui.get_sidebar_index_epoch(),
+        );
+        let Ok(id) = id.parse::<i64>() else { return };
+        if id <= 0 || mark == 2 || (!matches!(action, ScopeAction::Toggle) && mark != 1) {
+            return;
+        }
+        let choice = Choice {
+            library: self.timbre.sidebar.lock().unwrap().library.clone(),
+            album,
+            id,
+            identity: identity.to_string(),
+        };
+        if mark == 1 && !matches!(action, ScopeAction::Resume) {
+            let mut session = self.timbre.state.lock().unwrap();
+            if session.pinned.as_ref() == Some(&choice) {
+                session.pinned = None;
+                ui.set_sidebar_index_target("".into());
+                ui.set_timbre_scoped(false);
+                ui.set_timbre_album_scope(false);
+                ui.set_timbre_only(false);
+            }
+            drop(session);
+            self.set_sidebar_choice(ui, choice, false);
+            ui.set_status(self.localized(
+                "已关闭此范围，保留已有索引",
+                "Scope disabled. Existing vectors kept.",
+            ));
+            return;
+        }
+        self.timbre.sidebar.lock().unwrap().prompt = Some(choice);
+        ui.set_sidebar_index_prompt(identity);
     }
 
     // A context click does not necessarily change the audition selection. Use the row's

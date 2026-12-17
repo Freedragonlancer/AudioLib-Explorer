@@ -22,6 +22,7 @@ pub(super) struct Runtime {
     sidebar: Mutex<sidebar::Sidebar>,
     control: Mutex<()>,
     sequence: AtomicU64,
+    overview_generation: AtomicU64,
 }
 #[derive(Default)]
 struct Session {
@@ -142,6 +143,9 @@ impl Controller {
         self.index_command(Action::Build, Scope::default(), Some(session), style, None);
     }
     pub(super) fn reset_timbre(&self) {
+        self.timbre
+            .overview_generation
+            .fetch_add(1, Ordering::AcqRel);
         let mut state = self.timbre.state.lock().unwrap();
         state.cancel.store(true, Ordering::Release);
         state.worker.store(true, Ordering::Release);
@@ -158,6 +162,7 @@ impl Controller {
             ui.set_timbre_indexing(false);
             ui.set_timbre_paused(false);
             ui.set_timbre_coverage("".into());
+            ui.set_timbre_overview(Default::default());
             ui.set_timbre_style(false);
             ui.set_timbre_map(false);
             ui.set_style_indexing(false);
@@ -192,6 +197,12 @@ impl Controller {
         {
             self.reset_timbre();
             self.timbre.state.lock().unwrap().provider = Arc::downgrade(&db);
+        }
+        if !ui.get_timbre_visible() {
+            self.timbre
+                .overview_generation
+                .fetch_add(1, Ordering::AcqRel);
+            ui.set_timbre_overview(Default::default());
         }
         ui.set_timbre_tab_open(true);
         ui.set_timbre_visible(true);
@@ -479,7 +490,9 @@ impl Controller {
                     c.index_command(Action::Status, Scope::default(), None, true, None);
                 }
                 33 => c.timbre_control(Action::Status),
+                40 => c.refresh_timbre_overview(&ui),
                 10 => {
+                    c.refresh_timbre_overview(&ui);
                     c.timbre_control(Action::Status);
                     c.style_control(&ui, 10);
                 }
@@ -560,6 +573,61 @@ impl Controller {
                 }
                 _ => {}
             }
+        });
+    }
+
+    // Separate from the progress poll. A slow coverage read must not hold the job
+    // control mutex or delay the first similarity query in the tab.
+    fn refresh_timbre_overview(self: &Arc<Self>, ui: &AppWindow) {
+        if !ui.get_timbre_visible() {
+            return;
+        }
+        let generation = self
+            .timbre
+            .overview_generation
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        ui.set_timbre_overview(Default::default());
+        let db = self.provider();
+        let remote = self.remote_read_only();
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let summary = if remote {
+                app.remote_drag_source().map_err(|_| 3).and_then(|ctx| {
+                    ctx.client.timbre_coverage().map_err(|err| {
+                        if matches!(err, audiolib_remote::RemoteError::NotFound(_)) {
+                            2
+                        } else {
+                            3
+                        }
+                    })
+                })
+            } else {
+                let roots = app.config.lock().unwrap().allowed_scan_roots.clone();
+                db.timbre_coverage(None, &roots).map_err(|_| 3)
+            };
+            let c = app.clone();
+            post(app.ui.clone(), move |ui| {
+                if generation != c.timbre.overview_generation.load(Ordering::Acquire)
+                    || !ui.get_timbre_visible()
+                    || remote != c.remote_read_only()
+                    || !Arc::ptr_eq(&db, &c.provider())
+                {
+                    return;
+                }
+                ui.set_timbre_overview(match summary {
+                    Ok(coverage) => crate::TimbreOverview {
+                        state: 1,
+                        folders: coverage.root_folders.to_string().into(),
+                        albums: coverage.albums.to_string().into(),
+                        files: coverage.files.to_string().into(),
+                    },
+                    Err(state) => crate::TimbreOverview {
+                        state,
+                        ..Default::default()
+                    },
+                });
+            });
         });
     }
 

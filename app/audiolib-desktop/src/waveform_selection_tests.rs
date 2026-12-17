@@ -803,6 +803,20 @@ fn child_timbre_sidebar() {
     });
     assert_eq!(state(), 1);
     assert!(f.ui.get_timbre_scoped());
+    f.ui.invoke_timbre_action(40, 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || {
+        weak.unwrap().get_timbre_overview().state == 1
+    });
+    let summary = f.ui.get_timbre_overview();
+    assert_eq!(summary.files, "3");
+    assert_eq!(summary.folders, "1");
+    let scope = f.ui.get_timbre_scopes().row_data(0).unwrap();
+    assert!(scope.folder && !scope.inherited);
+    f.ui.invoke_manage_timbre_scope(scope.clone(), true);
+    assert_eq!(f.ui.get_sidebar_index_prompt().as_str(), folder.path);
+    f.ui.invoke_sidebar_index_answer(0);
+    assert_eq!(state(), 1);
     assert_eq!(f.ui.get_sidebar_index_target().as_str(), folder.path);
     f.ui.invoke_timbre_action(39, 0);
     assert_eq!(f.ui.get_sidebar_index_target().as_str(), folder.path);
@@ -867,8 +881,11 @@ fn child_timbre_sidebar() {
     assert!(f.ui.get_timbre_visible());
     assert!(f.ui.get_timbre_rows().row_data(0).unwrap().favorite);
     assert!(db.get_audio(hit.id.parse().unwrap()).unwrap().favorite);
+    f.ui.invoke_manage_timbre_scope(scope.clone(), false);
+    assert_eq!(f.ui.get_timbre_scopes().row_count(), 0);
+    f.ui.invoke_manage_timbre_scope(scope, true);
+    assert!(f.ui.get_sidebar_index_prompt().is_empty());
     f.ui.invoke_timbre_action(1, 0);
-    toggle();
     assert_eq!(state(), 0);
     assert_eq!(
         db.timbre(None)
@@ -893,9 +910,15 @@ fn child_timbre_sidebar() {
     );
     assert_eq!(state(), 0);
     assert!(f.ui.get_timbre_album_scope());
+    let album_scope = f.ui.get_timbre_scopes().row_data(0).unwrap();
+    assert!(!album_scope.folder);
+    f.ui.invoke_manage_timbre_scope(album_scope, false);
+    assert!(f.ui.get_sidebar_index_target().is_empty());
+    assert!(!f.ui.get_timbre_album_scope());
     f.ui.invoke_timbre_action(1, 0);
     toggle();
     f.c.set_sidebar_library(&f.ui, "another-library".into());
+    assert_eq!(f.ui.get_timbre_scopes().row_count(), 0);
     f.ui.invoke_sidebar_index_answer(1);
     assert!(!f.ui.get_timbre_visible());
     assert!(!f.ui.get_index_command_pending());

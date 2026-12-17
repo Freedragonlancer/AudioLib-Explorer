@@ -531,6 +531,17 @@ impl RemoteClient {
         source
     }
 
+    /// Read aggregate DSP coverage from the bound audio host, never from the local snapshot.
+    pub fn timbre_coverage(&self) -> Result<audiolib_core::timbre::IndexCoverage> {
+        self.style_library_id()?;
+        let value: audiolib_core::timbre::IndexCoverage =
+            self.json_on(&self.library, "/timbre/coverage", true)?;
+        if value.root_folders > value.files || value.albums > value.files {
+            return Err(RemoteError::Validation("Invalid timbre coverage".into()));
+        }
+        Ok(value)
+    }
+
     /// Read index status or submit an identity-bound managed job on the audio host.
     pub fn timbre_control(
         &self,

@@ -250,6 +250,17 @@ pub struct Hit {
     pub representatives: u32,
     pub matches: Vec<Match>,
 }
+/// Distinct library members covered by current DSP entries, independent of any job or UI scope.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexCoverage {
+    /// Top-level folders in the library tree with at least one covered file.
+    pub root_folders: u64,
+    /// Album entities with at least one covered file. Untagged files do not create an album.
+    pub albums: u64,
+    /// Non-missing files with matching source stamps and at least one DSP representative.
+    pub files: u64,
+}
+
 /// Cancellable indexing job status and persistent coverage.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
