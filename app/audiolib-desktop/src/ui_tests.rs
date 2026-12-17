@@ -885,6 +885,81 @@ pub(crate) fn choose_list_option(ui: &AppWindow, label: &str) {
 }
 
 #[test]
+fn timbre_index_clicks_do_not_navigate_or_select_the_row() {
+    crate::ui_scale_tests::init_software_backend();
+    for theme in ["default", "studio"] {
+        let ui = AppWindow::new().unwrap();
+        crate::theme::apply_theme(&ui, theme);
+        ui.set_chinese(false);
+        ui.window().set_size(slint::LogicalSize::new(1280., 800.));
+        ui.set_folders(ModelRc::new(VecModel::from(vec![
+            FolderRow {
+                id: "22".into(),
+                name: "Field".into(),
+                path: "/Field".into(),
+                ..Default::default()
+            },
+            FolderRow {
+                id: "23".into(),
+                name: "Bird".into(),
+                path: "/Field/Bird".into(),
+                depth: 1,
+                ..Default::default()
+            },
+        ])));
+        ui.set_albums(ModelRc::new(VecModel::from(vec![crate::AlbumRow {
+            id: "22".into(),
+            name: "Rain".into(),
+            count: "77".into(),
+            ..Default::default()
+        }])));
+        ui.set_sidebar_index_ready(true);
+        ui.on_sidebar_index_state(|album, id, _, _| {
+            if album {
+                0
+            } else if id == "22" {
+                1
+            } else {
+                2
+            }
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        ui.on_sidebar_index_request(move |album, id, _| {
+            observed.borrow_mut().push((album, id.to_string()))
+        });
+        ui.on_folder_clicked(|_| panic!("index checkbox navigated to folder"));
+        ui.on_album_selected(|_| panic!("index checkbox applied album filter"));
+        ui.show().unwrap();
+        let paint = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(30));
+            ui.window().take_snapshot().unwrap();
+        };
+        paint();
+        click_label(&ui, "Timbre index Field");
+        assert!(events.borrow().is_empty());
+        ui.set_sidebar_index_enabled(true);
+        paint();
+        click_label(&ui, "Timbre index Bird");
+        assert!(events.borrow().is_empty());
+        click_label(&ui, "Timbre index Field");
+        ui.set_library_sidebar_page(2);
+        paint();
+        click_label(&ui, "Timbre index Rain");
+        assert_eq!(
+            *events.borrow(),
+            vec![(false, "22".to_string()), (true, "22".to_string())]
+        );
+        ui.set_remote_mode(true);
+        ui.set_server_can_manage(false);
+        paint();
+        click_label(&ui, "Timbre index Rain");
+        assert_eq!(events.borrow().len(), 2);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn folder_locator_and_played_preview_repaint_only_their_own_views() {
     crate::ui_scale_tests::init_software_backend();
     let peaks = (0..128)
@@ -991,7 +1066,14 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
             1 => window.unwrap().set_timbre_visible(false),
             _ => {}
         });
-        click_label(&ui, if chinese { "以声搜声" } else { "Similar" });
+        click_label(
+            &ui,
+            if chinese {
+                "找近似声音"
+            } else {
+                "Find similar sounds"
+            },
+        );
         ui.window().take_snapshot().unwrap();
         assert!(ui.get_timbre_visible() && ui.get_background_blocked());
         assert!(!ui.get_can_locate_folder());

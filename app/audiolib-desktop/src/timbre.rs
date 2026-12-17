@@ -8,6 +8,8 @@ use audiolib_core::timbre::{
 };
 use audiolib_db::timbre::{local_file, resolve, stamp};
 use audiolib_remote::style::Target;
+#[path = "timbre/sidebar.rs"]
+mod sidebar;
 #[path = "timbre/stars.rs"]
 mod stars;
 
@@ -15,12 +17,14 @@ mod stars;
 pub(super) struct Runtime {
     pub(super) scan: Mutex<Option<(u64, bool)>>,
     state: Mutex<Session>,
+    sidebar: Mutex<sidebar::Sidebar>,
     control: Mutex<()>,
     sequence: AtomicU64,
 }
 #[derive(Default)]
 struct Session {
     provider: Weak<SqliteProvider>,
+    pinned: Option<sidebar::Choice>,
     cancel: Arc<AtomicBool>,
     worker: Arc<AtomicBool>,
     pause: Arc<AtomicBool>,
@@ -125,7 +129,7 @@ impl Controller {
         }
         self.timbre_open(ui);
         ui.set_index_command_pending(true);
-        self.index_command(Action::Build, Scope::default(), Some(session), style);
+        self.index_command(Action::Build, Scope::default(), Some(session), style, None);
     }
     pub(super) fn reset_timbre(&self) {
         let mut state = self.timbre.state.lock().unwrap();
@@ -138,6 +142,7 @@ impl Controller {
         *state = Session::default();
         if let Some(ui) = self.ui.upgrade() {
             ui.set_timbre_visible(false);
+            ui.set_sidebar_index_target("".into());
             ui.set_timbre_busy(false);
             ui.set_timbre_indexing(false);
             ui.set_timbre_paused(false);
@@ -236,6 +241,7 @@ impl Controller {
         state.summary(ui);
     }
     pub(super) fn bind_timbre(self: &Arc<Self>, ui: &AppWindow) {
+        self.bind_index_sidebar(ui);
         let c = self.clone();
         ui.on_timbre_drop(move |path| {
             let Some(ui) = c.ui.upgrade() else { return };
@@ -268,6 +274,11 @@ impl Controller {
                 let mut session = c.timbre.state.lock().unwrap();
                 session.cancel.store(true, Ordering::Release);
                 session.pending = None;
+                if session.pinned.take().is_some() {
+                    ui.set_sidebar_index_target("".into());
+                    ui.set_timbre_scoped(false);
+                    ui.set_timbre_album_scope(false);
+                }
                 drop(session);
                 ui.set_timbre_busy(false);
                 ui.set_timbre_visible(false);
@@ -410,7 +421,8 @@ impl Controller {
                         && !ui.get_timbre_indexing()
                         && !ui.get_style_indexing() =>
                 {
-                    let Some(scope) = selected_scope(&ui) else {
+                    let shortcut = c.timbre.state.lock().unwrap().pinned.clone();
+                    let Some(scope) = selected_scope(&ui, shortcut.as_ref()) else {
                         ui.set_timbre_message(c.localized(
                             "请重新选择有效目录或专辑",
                             "Select a valid folder or album",
@@ -425,7 +437,9 @@ impl Controller {
                         return;
                     }
                     ui.set_index_command_pending(true);
-                    ui.set_timbre_job_scope(if scope.album_id.is_some() {
+                    ui.set_timbre_job_scope(if shortcut.is_some() {
+                        ui.get_sidebar_index_target()
+                    } else if scope.album_id.is_some() {
                         ui.get_album_filter()
                     } else if scope.folder_id.is_some() {
                         ui.get_selected_folder_path()
@@ -434,14 +448,14 @@ impl Controller {
                     });
                     ui.set_timbre_coverage(c.localized("正在统计素材…", "Planning files…"));
                     ui.set_timbre_fraction(0.);
-                    c.index_command(Action::Build, scope, None, action == 32);
+                    c.index_command(Action::Build, scope, None, action == 32, shortcut);
                 }
                 34 if ui.get_timbre_indexing()
                     && !ui.get_style_indexing()
                     && !ui.get_index_command_pending() =>
                 {
                     ui.set_index_command_pending(true);
-                    c.index_command(Action::Status, Scope::default(), None, true);
+                    c.index_command(Action::Status, Scope::default(), None, true, None);
                 }
                 33 => c.timbre_control(Action::Status),
                 10 => {
@@ -532,7 +546,7 @@ impl Controller {
     }
 
     fn timbre_control(self: &Arc<Self>, action: Action) {
-        self.index_command(action, Scope::default(), None, false);
+        self.index_command(action, Scope::default(), None, false, None);
     }
     fn index_command(
         self: &Arc<Self>,
@@ -540,6 +554,7 @@ impl Controller {
         mut selection: Scope,
         session: Option<i64>,
         joint: bool,
+        shortcut: Option<sidebar::Choice>,
     ) {
         let db = self.provider();
         let remote = self.remote_read_only();
@@ -558,6 +573,9 @@ impl Controller {
             let update = (|| {
                 if !Arc::ptr_eq(&db, &app.provider()) || !app.available() {
                     return Err("Source changed".to_string());
+                }
+                if let Some(choice) = &shortcut {
+                    choice.validate(&db, cn)?;
                 }
                 if remote {
                     let ctx = app.remote_drag_source()?;
@@ -645,7 +663,21 @@ impl Controller {
                 }
                 match update {
                     Ok(p) => {
+                        if let Some(choice) = shortcut
+                            && p.folder_id == selection.folder_id
+                            && p.album_id == selection.album_id
+                            && p.error.is_none()
+                            && !p.cancelled
+                        {
+                            c.set_sidebar_choice(&ui, choice, true);
+                        }
+                        let finished =
+                            !p.running && (ui.get_timbre_indexing() || action == Action::Build);
                         ui.set_timbre_indexing(p.running);
+                        if finished && !joint && !ui.get_style_indexing() && ui.get_timbre_visible()
+                        {
+                            c.style_control(&ui, 10);
+                        }
                         ui.set_timbre_paused(p.paused);
                         let fraction = if p.total == 0 {
                             0.
@@ -824,7 +856,8 @@ impl Controller {
             ));
             return;
         }
-        let Some(scope) = selected_scope(ui) else {
+        let shortcut = self.timbre.state.lock().unwrap().pinned.clone();
+        let Some(scope) = selected_scope(ui, shortcut.as_ref()) else {
             ui.set_timbre_message(
                 self.localized("请重新选择检索范围", "Select the search scope again"),
             );
@@ -1152,7 +1185,10 @@ impl Playlist {
         });
     }
 }
-fn selected_scope(ui: &AppWindow) -> Option<Scope> {
+fn selected_scope(ui: &AppWindow, shortcut: Option<&sidebar::Choice>) -> Option<Scope> {
+    if let Some(choice) = shortcut {
+        return Some(choice.scope());
+    }
     let mut scope = Scope::default();
     if ui.get_timbre_scoped() {
         scope.folder_id = Some(ui.get_selected_folder_id().parse().ok()?);

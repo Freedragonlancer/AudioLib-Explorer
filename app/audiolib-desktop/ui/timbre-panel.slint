@@ -142,6 +142,7 @@ component IndexMeter inherits HorizontalLayout {
     Text {text:root.detail; color:Theme.dim; horizontal-stretch:1; font-size:Theme.font(12);overflow:elide; vertical-alignment:center;}
 }
 export component TimbrePanel inherits Rectangle {
+    in property <bool> fixed-scope;
     in property <bool> dsp-running;
     in property <bool> style-running;
     in property <bool> command-pending;
@@ -227,9 +228,9 @@ export component TimbrePanel inherits Rectangle {
                 if root.indexing: Tool {label:root.chinese ? "停止建库" : "Stop build";width:96px * Theme.ui-scale;enabled:!root.command-pending;clicked => {root.act(14,0);} }
             }
             HorizontalLayout {spacing:10px * Theme.ui-scale;height:24px * Theme.ui-scale;
-                if root.folder!="" || root.scoped: CheckBox {text:root.chinese ? "选定目录" : "Folder"; checked <=> root.scoped;enabled:!root.busy && !root.command-pending;
+                if root.folder!="" || root.scoped: CheckBox {text:root.chinese ? "选定目录" : "Folder"; checked <=> root.scoped;enabled:!root.fixed-scope && !root.busy && !root.command-pending;
                     toggled=>{if self.checked {root.album-scope=false;}} }
-                if root.album!="" || root.album-scope: CheckBox {text:root.chinese ? "选定专辑" : "Album";checked <=> root.album-scope;enabled:!root.busy && !root.command-pending;
+                if root.album!="" || root.album-scope: CheckBox {text:root.chinese ? "选定专辑" : "Album";checked <=> root.album-scope;enabled:!root.fixed-scope && !root.busy && !root.command-pending;
                     toggled=>{if self.checked {root.scoped=false;}} }
                 if root.scoped || root.album-scope: CheckBox {text:root.chinese ? "检索仅限此范围" : "Restrict results";checked <=> root.only;enabled:!root.busy;}
                 Text {text: root.scoped || root.album-scope ? (root.chinese ? "建库仅此范围 · " : "Build only here · ") + (root.only ? "" : (root.chinese ? "检索优先 " : "Prefer ")) + (root.scoped ? root.folder : root.album)
