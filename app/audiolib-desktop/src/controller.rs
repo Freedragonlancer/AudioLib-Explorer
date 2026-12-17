@@ -3964,6 +3964,7 @@ impl Controller {
                                 c.stop_playback_on_focus_loss.load(Ordering::Acquire);
                             config.show_album_artwork =
                                 c.show_album_artwork.load(Ordering::Acquire);
+                            config.timbre_sidebar = c.timbre_sidebar_preferences();
                             config.pregenerate_album_artwork =
                                 c.pregenerate_album_artwork.load(Ordering::Acquire);
                             config.pregenerate_list_waveforms =
@@ -8651,6 +8652,10 @@ impl Controller {
             return;
         }
         let Some(ui) = self.ui.upgrade() else { return };
+        if action == 30 {
+            self.find_similar_row(&ui, id);
+            return;
+        }
         if matches!(action, 0 | 1) {
             let index = self.result_row_index(id);
             ui.set_selected_row(index.map_or(-1, |index| index as i32));
@@ -9096,6 +9101,7 @@ impl Controller {
         config.stop_playback_on_focus_loss =
             self.stop_playback_on_focus_loss.load(Ordering::Acquire);
         config.show_album_artwork = self.show_album_artwork.load(Ordering::Acquire);
+        config.timbre_sidebar = self.timbre_sidebar_preferences();
         config.pregenerate_album_artwork = self.pregenerate_album_artwork.load(Ordering::Acquire);
         config.pregenerate_list_waveforms = self.pregenerate_list_waveforms.load(Ordering::Acquire);
         config.hold_list_waveform_batches_after_audition =
@@ -11389,6 +11395,7 @@ mod tests {
             stop_playback_on_focus_loss: false,
             play_history_limit: audiolib_core::config::PLAY_HISTORY_LIMIT_PER_LIBRARY,
             show_album_artwork: true,
+            timbre_sidebar: Default::default(),
             pregenerate_album_artwork: false,
             slice_export_directory: None,
             max_search_tasks: 6,

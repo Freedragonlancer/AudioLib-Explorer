@@ -742,6 +742,137 @@ fn child_remote_invalidation() {
 }
 
 #[test]
+fn timbre_sidebar_requires_confirmation_and_uses_the_context_file() {
+    isolated("child_timbre_sidebar");
+}
+
+#[test]
+#[ignore = "isolated sidebar and context menu integration"]
+fn child_timbre_sidebar() {
+    let f = fixture();
+    let db = f.c.provider();
+    let dir = f.root.join("sounds").join("animals");
+    std::fs::create_dir_all(&dir).unwrap();
+    let signal = wav(
+        &(0..16000)
+            .map(|i| (5000. * (i as f32 * 0.15).sin()) as i16)
+            .collect::<Vec<_>>(),
+        16000,
+    );
+    for name in ["bird", "cat", "dog"] {
+        std::fs::write(dir.join(format!("{name}.wav")), &signal).unwrap();
+    }
+    ScanService::new(db.clone())
+        .scan(
+            &dir,
+            &ScanOptions::default(),
+            &ScanCancellation::default(),
+            |_| {},
+        )
+        .unwrap();
+    let folder = db.find_folder_by_path(&dir).unwrap().unwrap();
+    let id = || folder.id.to_string().into();
+    let path = || folder.path.clone().into();
+    let toggle = || f.ui.invoke_sidebar_index_request(false, id(), path());
+    let state = || {
+        f.ui.invoke_sidebar_index_state(false, id(), path(), f.ui.get_sidebar_index_epoch())
+    };
+    assert!(!f.ui.get_sidebar_index_enabled());
+    toggle();
+    assert!(f.ui.get_sidebar_index_prompt().is_empty());
+    f.ui.set_sidebar_index_enabled(true);
+    f.ui.invoke_sidebar_index_setting(true);
+    assert!(f.ui.get_sidebar_index_allowed());
+    toggle();
+    assert!(f.ui.get_background_blocked());
+    f.ui.invoke_sidebar_index_answer(0);
+    assert_eq!(state(), 0);
+    assert!(db.migrate_timbre(None).unwrap().is_none());
+    toggle();
+    f.ui.invoke_sidebar_index_answer(1);
+    let weak = f.ui.as_weak();
+    let current = db.clone();
+    wait_for(&f.ui, move || {
+        let ui = weak.unwrap();
+        !ui.get_index_command_pending()
+            && !ui.get_timbre_indexing()
+            && current.migrate_timbre(None).unwrap().is_some_and(|idx| {
+                let progress = idx.control(audiolib_core::timbre::Action::Status).unwrap();
+                progress.folder_id == Some(folder.id) && !progress.running && progress.indexed == 3
+            })
+    });
+    assert_eq!(state(), 1);
+    assert!(f.ui.get_timbre_scoped());
+    assert_eq!(f.ui.get_sidebar_index_target().as_str(), folder.path);
+    f.ui.invoke_timbre_action(1, 0);
+    assert!(f.ui.get_sidebar_index_target().is_empty());
+    let sub = dir.join("nested").display().to_string();
+    assert_eq!(
+        f.ui.invoke_sidebar_index_state(false, "876".into(), sub.clone().into(), 0),
+        2
+    );
+    f.ui.invoke_sidebar_index_request(false, "876".into(), sub.into());
+    assert!(f.ui.get_sidebar_index_prompt().is_empty());
+
+    let files = db
+        .timbre_sources(None)
+        .unwrap()
+        .into_iter()
+        .map(|s| db.get_audio(s.id).unwrap())
+        .collect::<Vec<_>>();
+    f.c.replace_result_records(files.clone());
+    *f.c.selected.lock().unwrap() = Some(files[0].clone());
+    f.ui.set_selected_folder_id(id());
+    f.ui.set_selected_folder_path(path());
+    f.ui.invoke_file_action_requested(files[1].id.to_string().into(), 30);
+    assert!(f.ui.get_timbre_visible() && f.ui.get_timbre_scoped() && !f.ui.get_timbre_only());
+    assert!(f.ui.get_timbre_references().contains(&files[1].filename));
+    assert_eq!(
+        f.c.selected.lock().unwrap().as_ref().unwrap().id,
+        files[0].id
+    );
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_timbre_busy());
+    assert!(
+        f.ui.get_timbre_rows().row_count() > 0,
+        "{}",
+        f.ui.get_timbre_message()
+    );
+    f.ui.invoke_timbre_action(1, 0);
+    toggle();
+    assert_eq!(state(), 0);
+    assert_eq!(
+        db.timbre(None)
+            .unwrap()
+            .control(audiolib_core::timbre::Action::Status)
+            .unwrap()
+            .indexed,
+        3
+    );
+
+    let album = db.get_album(files[0].album_id.unwrap()).unwrap();
+    f.ui.invoke_sidebar_index_request(true, album.id.to_string().into(), album.name.clone().into());
+    f.ui.invoke_sidebar_index_answer(1);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || {
+        let ui = weak.unwrap();
+        !ui.get_index_command_pending() && !ui.get_timbre_indexing()
+    });
+    assert_eq!(
+        f.ui.invoke_sidebar_index_state(true, album.id.to_string().into(), album.name.into(), 0),
+        1
+    );
+    assert_eq!(state(), 0);
+    assert!(f.ui.get_timbre_album_scope());
+    f.ui.invoke_timbre_action(1, 0);
+    toggle();
+    f.c.set_sidebar_library(&f.ui, "another-library".into());
+    f.ui.invoke_sidebar_index_answer(1);
+    assert!(!f.ui.get_timbre_visible());
+    assert!(!f.ui.get_index_command_pending());
+}
+
+#[test]
 fn timbre_search_selects_a_variant_and_prepares_the_exact_slice() {
     isolated("child_timbre_search");
 }

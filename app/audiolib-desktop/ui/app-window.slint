@@ -873,7 +873,65 @@ component FolderRatingTip inherits Rectangle {
     }
 }
 
+// Separate from the editable text field and the AI submit button in both layouts.
+component SimilarSoundsAction inherits Action {
+    in property <bool> chinese;
+    action-label: root.chinese ? "找近似声音" : "Find similar sounds";
+    icon: @image-url("icons/find-similar.svg");
+    height: 34px * Theme.ui-scale;
+    width: 36px * Theme.ui-scale;
+    Tooltip { text: @markdown("\{root.action-label}"); }
+}
+
+component TimbreIndexMark inherits Rectangle {
+    in property <bool> chinese;
+    in property <bool> active;
+    in property <bool> allowed;
+    in property <string> name;
+    // 0 = off, 1 = explicit, 2 = covered by a parent.
+    in property <int> state;
+    callback requested();
+    private property <bool> editable: root.active && root.allowed && root.state != 2;
+    private property <string> hint: !root.active
+        ? (root.chinese ? "请先在「设置 → 搜索与任务」启用侧栏音色特质索引" : "Enable sidebar timbre indexing in Settings → Search and tasks")
+        : root.state == 2 ? (root.chinese ? "已由上级目录启用，请在上级目录关闭" : "Included by a parent folder. Turn it off at the parent.")
+        : !root.allowed ? (root.chinese ? "当前无法更改音色特质索引" : "Timbre indexing is currently unavailable")
+        : root.state == 1 ? (root.chinese ? "关闭此范围的音色特质索引，保留已有向量" : "Disable this scope and keep existing vectors")
+        : (root.chinese ? "启用音色特质索引…" : "Enable timbre indexing…");
+    width: 23px * Theme.ui-scale;
+    accessible-role: button;
+    accessible-label: (root.chinese ? "音色特质索引 " : "Timbre index ") + root.name;
+    accessible-description: root.hint;
+    accessible-checkable: true;
+    accessible-checked: root.state != 0;
+    accessible-enabled: root.editable;
+    accessible-action-default => { if root.editable { root.requested(); } }
+    Rectangle {
+        width: 14px * Theme.ui-scale; height: self.width;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        border-width: 1px; border-radius: 3px * Theme.ui-scale;
+        border-color: !root.editable ? Theme.dim : hit.has-hover || root.state != 0 ? Theme.accent : Theme.strong-border;
+        background: root.state == 0 ? Theme.panel : root.editable ? Theme.accent : Theme.dim;
+        opacity: root.editable ? 1 : root.state == 0 ? 0.38 : 0.76;
+        if root.state != 0: Image {
+            source: @image-url("icons/check.svg"); colorize: root.editable ? Theme.on-accent : Theme.panel;
+            x: 2px * Theme.ui-scale; y: self.x; width: 10px * Theme.ui-scale; height: self.width;
+            image-fit: contain; accessible-role: none;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: root.editable ? pointer : default;
+        clicked => { if root.editable { root.requested(); } }
+    }
+    Tooltip { text: @markdown("\{root.hint}"); }
+}
+
 component LibraryListRow inherits Rectangle {
+    in property <bool> chinese;
+    in property <bool> index-active;
+    in property <bool> index-allowed;
+    in property <int> index-state;
+    callback index-requested();
     in property <AlbumRow> album;
     in property <string> tip;
     callback context(Point);
@@ -895,7 +953,7 @@ component LibraryListRow inherits Rectangle {
     background: Theme.interactive-fill(root.selected, hit.has-hover, hit.pressed, transparent);
     accessible-role: list-item; accessible-label: root.album.name + " (" + root.album.count + ")";
     HorizontalLayout {
-        padding-left: 6px * Theme.ui-scale; padding-right: 4px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
+        padding-left: 6px * Theme.ui-scale; padding-right: 27px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
         if root.show-cover: thumbnail := Rectangle {
             width: root.cover-side; height: self.width; y: (parent.height - self.height) / 2;
             background: Theme.raised; border-radius: 3px * Theme.ui-scale;
@@ -927,6 +985,8 @@ component LibraryListRow inherits Rectangle {
         }
     }
     hit := TouchArea {
+        width: max(0px, parent.width - mark.width);
+        Tooltip { text: @markdown("\{root.tip}"); }
         enabled: root.enabled; mouse-cursor: pointer; clicked => { root.picked(); }
         pointer-event(event) => {
             if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
@@ -934,8 +994,13 @@ component LibraryListRow inherits Rectangle {
             }
         }
     }
+    mark := TimbreIndexMark {
+        x: parent.width - self.width; height: parent.height;
+        active: root.index-active; allowed: root.index-allowed && root.enabled;
+        chinese: root.chinese; name: root.album.name; state: root.index-state;
+        requested => { root.index-requested(); }
+    }
     accessible-description: root.tip;
-    Tooltip { text: @markdown("\{root.tip}"); }
 }
 
 // Keep display choices visually attached to the library header instead of
@@ -1757,6 +1822,19 @@ export component AppWindow inherits Window {
     in-out property <bool> timbre-grouped: true;
     in-out property <[TimbreRow]> timbre-rows;
     callback timbre-action(int,int);
+    in-out property <bool> sidebar-index-enabled;
+    in property <int> sidebar-index-epoch;
+    in property <string> sidebar-index-prompt;
+    in property <string> sidebar-index-target;
+    in property <bool> sidebar-index-ready;
+    out property <bool> sidebar-index-allowed: root.sidebar-index-ready && !root.background-blocked
+        && !root.ai-visible && !root.task-restoring && !root.scanning && !root.index-command-pending
+        && !root.timbre-indexing && !root.style-indexing
+        && (!root.remote-mode || (root.server-can-manage && !root.remote-writes-blocked));
+    pure callback sidebar-index-state(bool, string, string, int) -> int;
+    callback sidebar-index-setting(bool);
+    callback sidebar-index-request(bool, string, string);
+    callback sidebar-index-answer(int);
     callback timbre-drop(string);
     in-out property <bool> ai-visible: false;
     in-out property <bool> ai-collapsed: false;
@@ -3320,7 +3398,7 @@ export component AppWindow inherits Window {
     in-out property <length> sidebar-preferred-width: round(240 * Theme.ui-scale) * 1px;
     // Fluent overlays a 14 logical-pixel scrollbar on the viewport, including its hover target.
     private property <length> vertical-scrollbar-inset: 14px + 4px * Theme.ui-scale;
-    private property <length> folder-row-right-padding: 4px * Theme.ui-scale;
+    private property <length> folder-row-right-padding: 26px * Theme.ui-scale;
     in-out property <length> inspector-preferred-width: round(320 * Theme.ui-scale) * 1px;
     // The saved ratio survives collapsing a section and temporary window constraints.
     in-out property <bool> folders-section-expanded: true;
@@ -3369,10 +3447,10 @@ export component AppWindow inherits Window {
     changed selected-id => { root.notes-visible = false; root.source-metadata-visible = false; }
     // A native menu remains outside the in-window overlays. Guard its items and
     // shortcuts too, so modal dialogs cannot launch overlapping operations.
-    property <bool> menu-ready: !root.timbre-visible && root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
+    property <bool> menu-ready: root.sidebar-index-prompt == "" && !root.timbre-visible && root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
     // An AI batch may wait for its own task restore, but never bypass another blocker.
     out property <bool> ai-batch-blocked: root.theme-stage>0 || root.lu-state != 0 || root.vi-state != 0 || root.migration-visible || root.startup-busy || root.closing || root.library-busy || root.library-visible || root.confirmation-visible || root.batch-visible || root.import-visible || root.settings-visible || root.peaks-visible || root.about-visible || root.help-visible || root.debug-visible || root.update-visible || root.search-task-rename-visible;
-    out property <bool> background-blocked: root.timbre-visible || root.ai-batch-blocked || root.search-workspace-loading;
+    out property <bool> background-blocked: root.sidebar-index-prompt != "" || root.timbre-visible || root.ai-batch-blocked || root.search-workspace-loading;
     in property <string> selected-id: "";
     property <AudioRow> context-file;
     private property <Point> context-anchor;
@@ -4033,6 +4111,7 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         capture-key-pressed(event) => {
             root.wave-selection-shift-held = event.modifiers.shift || event.text == Key.Shift;
+            if root.sidebar-index-prompt != "" && event.text == Key.Escape {root.sidebar-index-answer(0);return accept;}
             if root.timbre-visible && event.text == Key.Escape {root.timbre-action(1,0);return accept;}
             if root.ai-visible && (!root.background-blocked || root.ai-batch-restoring) && event.text == Key.Escape { root.ai-action(1,0); return accept; }
             if event.text == Key.Escape && root.dismiss-wave-selection() { return accept; }
@@ -4107,13 +4186,17 @@ main-scroll := ScrollView {
                         placeholder-text: root.ai-visible ? (root.chinese ? "描述声音，例如科幻爆炸…" : "Describe a sound, e.g. sci-fi explosion…") : (root.chinese ? "搜索声音、标签和源文件 Metadata…" : "Search sounds, tags and source Metadata…");
                         edited => { root.edit-search-entry(); } accepted => { root.submit-search-entry(); }
                     }
-                    Action {text-module: 1; width: 66px * Theme.ui-scale; min-height: 23px * Theme.ui-scale; label: root.chinese ? "以声搜声" : "Similar"; enabled: !root.background-blocked && !root.ai-visible; clicked => { root.timbre-action(0,0); } }
                     AiSearchAction {
                         active: root.ai-visible; chinese: root.chinese; enabled: !root.background-blocked; busy: root.ai-busy; generating: root.ai-generating; searching: root.searching;
                         toggled => { root.ai-action(root.ai-visible ? 1 : 0,0); }
                         submitted => { root.submit-search-entry(); }
                     }
                 }
+            }
+            SimilarSoundsAction {
+                y: (parent.height - self.height) / 2; chinese: root.chinese;
+                enabled: !root.background-blocked && !root.ai-visible;
+                clicked => { root.timbre-action(0,0); }
             }
             if root.ai-quick-rows.length > 0: AiQuickSearch {
                 rows: root.ai-quick-rows; selected: root.ai-selected; chinese: root.chinese;
@@ -4361,12 +4444,19 @@ main-scroll := ScrollView {
                                 folder-hit := TouchArea { x: folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - root.folder-row-right-padding - self.x); mouse-cursor: pointer;
                                     clicked => { folder-focus.focus(); root.folder-clicked(index); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
+                                    Tooltip { FolderRatingTip {
+                                        folder: folder; chinese: root.chinese;
+                                        rating: root.rating-text(false,folder.id,root.ratings-epoch);
+                                    } }
+                                }
+                                TimbreIndexMark {
+                                    x: parent.width - self.width; height: parent.height;
+                                    chinese: root.chinese; name: folder.name;
+                                    active: root.sidebar-index-enabled; allowed: root.sidebar-index-allowed;
+                                    state: root.sidebar-index-state(false,folder.id,folder.path,root.sidebar-index-epoch);
+                                    requested => { root.sidebar-index-request(false,folder.id,folder.path); }
                                 }
                                 accessible-description: root.rating-tip(false,folder.id,folder.path);
-                                Tooltip { FolderRatingTip {
-                                    folder: folder; chinese: root.chinese;
-                                    rating: root.rating-text(false,folder.id,root.ratings-epoch);
-                                } }
                             }
                         }
                         }
@@ -4410,6 +4500,9 @@ main-scroll := ScrollView {
                                 context(position) => { root.show-album-menu(album,position); }
                                 x: 0px; width: max(0px, album-list.visible-width - root.vertical-scrollbar-inset);
                                 album: album; artwork-enabled: root.artwork-enabled;
+                                chinese: root.chinese; index-active: root.sidebar-index-enabled; index-allowed: root.sidebar-index-allowed;
+                                index-state: root.sidebar-index-state(true,album.id,album.name,root.sidebar-index-epoch);
+                                index-requested => { root.sidebar-index-request(true,album.id,album.name); }
                                 show-cover: root.album-show-cover; large-cover: root.album-large-cover; show-name: root.album-show-name; show-count: root.album-show-count;
                                 selected: !root.album-filter-unavailable && root.album-filter-id == album.id;
                                 enabled: !root.background-blocked; picked => { root.album-selected(album.id); }
@@ -5043,13 +5136,17 @@ main-scroll := ScrollView {
                             edited => { root.edit-search-entry(); }
                             accepted => { root.submit-search-entry(); }
                         }
-                        Action {text-module: 1; width: 66px * Theme.ui-scale; min-height: 23px * Theme.ui-scale; label: root.chinese ? "以声搜声" : "Similar"; enabled: !root.background-blocked && !root.ai-visible; clicked => { root.timbre-action(0,0); } }
                         AiSearchAction {
                             active: root.ai-visible; chinese: root.chinese; enabled: !root.background-blocked; busy: root.ai-busy; generating: root.ai-generating; searching: root.searching;
                             toggled => { root.ai-action(root.ai-visible ? 1 : 0,0); }
                             submitted => { root.submit-search-entry(); }
                         }
                     }
+                }
+                SimilarSoundsAction {
+                    y: (parent.height - self.height) / 2; chinese: root.chinese;
+                    enabled: !root.background-blocked && !root.ai-visible;
+                    clicked => { root.timbre-action(0,0); }
                 }
                 if root.ai-quick-rows.length > 0: AiQuickSearch {
                     rows: root.ai-quick-rows; selected: root.ai-selected; chinese: root.chinese;
@@ -5238,12 +5335,19 @@ main-scroll := ScrollView {
                                 studio-folder-hit := TouchArea { x: studio-folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - root.folder-row-right-padding - self.x); mouse-cursor: pointer;
                                     clicked => { studio-folder-focus.focus(); root.folder-clicked(index); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
+                                    Tooltip { FolderRatingTip {
+                                        folder: folder; chinese: root.chinese;
+                                        rating: root.rating-text(false,folder.id,root.ratings-epoch);
+                                    } }
+                                }
+                                TimbreIndexMark {
+                                    x: parent.width - self.width; height: parent.height;
+                                    chinese: root.chinese; name: folder.name;
+                                    active: root.sidebar-index-enabled; allowed: root.sidebar-index-allowed;
+                                    state: root.sidebar-index-state(false,folder.id,folder.path,root.sidebar-index-epoch);
+                                    requested => { root.sidebar-index-request(false,folder.id,folder.path); }
                                 }
                                 accessible-description: root.rating-tip(false,folder.id,folder.path);
-                                Tooltip { FolderRatingTip {
-                                    folder: folder; chinese: root.chinese;
-                                    rating: root.rating-text(false,folder.id,root.ratings-epoch);
-                                } }
                             }
                         }
                         }
@@ -5287,6 +5391,9 @@ main-scroll := ScrollView {
                                 context(position) => { root.show-album-menu(album,position); }
                                 x: 0px; width: max(0px, studio-album-list.visible-width - root.vertical-scrollbar-inset);
                                 album: album; artwork-enabled: root.artwork-enabled;
+                                chinese: root.chinese; index-active: root.sidebar-index-enabled; index-allowed: root.sidebar-index-allowed;
+                                index-state: root.sidebar-index-state(true,album.id,album.name,root.sidebar-index-epoch);
+                                index-requested => { root.sidebar-index-request(true,album.id,album.name); }
                                 show-cover: root.album-show-cover; large-cover: root.album-large-cover; show-name: root.album-show-name; show-count: root.album-show-count;
                                 selected: !root.album-filter-unavailable && root.album-filter-id == album.id;
                                 enabled: !root.background-blocked; picked => { root.album-selected(album.id); }
@@ -6027,6 +6134,7 @@ main-scroll := ScrollView {
             MenuItem { title: root.context-file.name; enabled: false; }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "试听" : "Audition"; enabled: !root.context-file.missing; activated => { root.file-action(0); } }
+            MenuItem { title: root.chinese ? "找近似声音" : "Find similar sounds"; enabled: !root.context-file.missing && !root.background-blocked && !root.ai-visible; activated => { root.file-action(30); } }
             MenuItem { title: root.chinese ? "查看 / 编辑 Metadata" : "View / edit Metadata"; activated => { root.show-details-page(); root.file-action(1); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.theme-writable; activated => { root.theme-picker("single",root.context-file.id,root.context-anchor.x,root.context-anchor.y); } }
@@ -6568,6 +6676,22 @@ main-scroll := ScrollView {
                                         SettingsPageHeader {
                                             title: root.chinese ? "搜索与任务" : "Search and tasks";
                                             subtitle: root.chinese ? "配置多任务检索上限与结果列表的浏览方式；所有更改立即保存。" : "Configure search task limits and result list browsing. Changes are saved immediately.";
+                                        }
+                                        SettingsCard {
+                                            SettingsSectionHeader {
+                                                title: root.chinese ? "音色特质索引" : "Timbre indexing";
+                                                badge: root.chinese ? "可选" : "Optional";
+                                            }
+                                            CheckBox {
+                                                text-module: 5; wrap: true;
+                                                text: root.chinese ? "启用目录和音效库旁的索引勾选框" : "Enable index checkboxes beside folders and sound libraries";
+                                                checked <=> root.sidebar-index-enabled;
+                                                enabled: root.settings-page == 2 && !root.settings-busy && !root.settings-close-confirm && !root.library-busy && !root.ds-applying && !root.closing;
+                                                toggled => { root.sidebar-index-setting(self.checked); }
+                                            }
+                                            SettingsHint {
+                                                text: root.chinese ? "勾选后确认建库范围。子目录继承上级勾选，关闭不会删除已有向量。" : "Confirm the scope before indexing. Subfolders inherit their parent’s checkmark. Turning this off keeps existing vectors.";
+                                            }
                                         }
                                         SettingsCard {
                                             SettingsSectionHeader {
@@ -8763,6 +8887,33 @@ main-scroll := ScrollView {
             }
         }
     }
+    if root.sidebar-index-prompt != "" && !root.closing: Rectangle {
+        background: #0008;
+        TouchArea { clicked => { root.sidebar-index-answer(0); } }
+        Rectangle {
+            width: min(parent.width - 24px, 508px * Theme.ui-scale);
+            height: choice.preferred-height;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            background: Theme.panel; border-width: 1px; border-color: Theme.strong-border; border-radius: 10px * Theme.ui-scale;
+            TouchArea {}
+            choice := VerticalLayout {
+                padding: 20px * Theme.ui-scale; spacing: 14px * Theme.ui-scale;
+                Text { text: root.chinese ? "启用音色特质索引" : "Enable timbre indexing"; color: Theme.ink; font-size: Theme.font(18); font-weight: 600; }
+                Text { text: root.sidebar-index-prompt; color: Theme.accent; font-size: Theme.font(13); wrap: word-wrap; }
+                Text {
+                    text: root.chinese ? "只对以上范围建库。首次读取原音可能耗时数小时。联合建库还会在本机运行 Style 128 模型。"
+                        : "Only this scope will be indexed. Reading audio for the first time may take hours. Building both also runs the Style 128 model on this computer.";
+                    color: Theme.dim; font-size: Theme.font(13); wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px * Theme.ui-scale;
+                    Action { width: 85px * Theme.ui-scale; label: root.chinese ? "取消" : "Cancel"; clicked => { root.sidebar-index-answer(0); } }
+                    Action { width: 106px * Theme.ui-scale; label: root.chinese ? "仅建 DSP" : "DSP only"; clicked => { root.sidebar-index-answer(1); } }
+                    Action { width: 145px * Theme.ui-scale; primary: true; label: root.chinese ? "联合建库" : "Build both"; clicked => { root.sidebar-index-answer(2); } }
+                }
+            }
+        }
+    }
     if root.timbre-visible && !root.closing: TimbrePanel {
         chinese: root.chinese; busy: root.timbre-busy; style-mode: root.timbre-style;
         show-map: root.timbre-map; stars: root.timbre-stars; links: root.timbre-links;
@@ -8774,12 +8925,13 @@ main-scroll := ScrollView {
         command-pending: root.index-command-pending;
         scoped <=> root.timbre-scoped;
         album-scope <=> root.timbre-album-scope;
-        album: root.album-filter-id != "" && !root.album-filter-unavailable ? root.album-filter : "";
+        fixed-scope: root.sidebar-index-target != "";
+        album: self.fixed-scope ? (root.timbre-album-scope ? root.sidebar-index-target : "") : root.album-filter-id != "" && !root.album-filter-unavailable ? root.album-filter : "";
         only <=> root.timbre-only;
         hybrid:root.timbre-hybrid;
         keyword <=> root.timbre-keyword;
         feedback:root.timbre-feedback;
-        folder: root.selected-folder-id != "" ? root.selected-folder-path : "";
+        folder: self.fixed-scope ? (root.timbre-scoped ? root.sidebar-index-target : "") : root.selected-folder-id != "" ? root.selected-folder-path : "";
         job-scope: root.timbre-job-scope;
         speed: root.index-speed;
         dsp-fraction: root.timbre-fraction;

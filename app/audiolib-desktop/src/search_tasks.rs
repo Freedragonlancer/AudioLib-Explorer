@@ -781,6 +781,7 @@ impl Controller {
 
     pub(super) fn init_search_workspace(self: &Arc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
+        self.set_sidebar_library(&ui, String::new());
         let epoch = {
             let mut state = self.task_workspace.lock().unwrap();
             state.epoch += 1;
@@ -913,7 +914,9 @@ impl Controller {
                     .unwrap_or_else(|| state.workspace.session.tasks[0].id.clone());
                 state.workspace.session.active_task_id = Some(id.clone());
                 let deferred_search = state.deferred_search.take();
+                let scope = state.workspace.library_scope.clone();
                 drop(state);
+                c2.set_sidebar_library(&ui, scope);
                 ui.set_search_workspace_loading(false);
                 if fresh_workspace {
                     // First-use workspaces adopt the already running initial view.
