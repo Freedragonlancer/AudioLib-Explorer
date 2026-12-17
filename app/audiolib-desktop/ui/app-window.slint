@@ -883,55 +883,39 @@ component SimilarSoundsAction inherits Action {
     Tooltip { text: @markdown("\{root.action-label}"); }
 }
 
-component TimbreIndexMark inherits Rectangle {
+// Counts remain part of the row's hit area. Only the context menu changes a scope.
+component SidebarCount inherits HorizontalLayout {
+    in property <string> count;
     in property <bool> chinese;
-    in property <bool> active;
-    in property <bool> allowed;
-    in property <string> name;
-    // 0 = off, 1 = explicit, 2 = covered by a parent.
-    in property <int> state;
-    callback requested();
-    private property <bool> editable: root.active && root.allowed && root.state != 2;
-    private property <string> hint: !root.active
-        ? (root.chinese ? "请先在「设置 → 搜索与任务」启用侧栏音色特质索引" : "Enable sidebar timbre indexing in Settings → Search and tasks")
-        : root.state == 2 ? (root.chinese ? "已由上级目录启用，请在上级目录关闭" : "Included by a parent folder. Turn it off at the parent.")
-        : !root.allowed ? (root.chinese ? "当前无法更改音色特质索引" : "Timbre indexing is currently unavailable")
-        : root.state == 1 ? (root.chinese ? "关闭此范围的音色特质索引，保留已有向量" : "Disable this scope and keep existing vectors")
-        : (root.chinese ? "启用音色特质索引…" : "Enable timbre indexing…");
-    width: 23px * Theme.ui-scale;
-    accessible-role: button;
-    accessible-label: (root.chinese ? "音色特质索引 " : "Timbre index ") + root.name;
-    accessible-description: root.hint;
-    accessible-checkable: true;
-    accessible-checked: root.state != 0;
-    accessible-enabled: root.editable;
-    accessible-action-default => { if root.editable { root.requested(); } }
-    Rectangle {
-        width: 14px * Theme.ui-scale; height: self.width;
-        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        border-width: 1px; border-radius: 3px * Theme.ui-scale;
-        border-color: !root.editable ? Theme.dim : hit.has-hover || root.state != 0 ? Theme.accent : Theme.strong-border;
-        background: root.state == 0 ? Theme.panel : root.editable ? Theme.accent : Theme.dim;
-        opacity: root.editable ? 1 : root.state == 0 ? 0.38 : 0.76;
-        if root.state != 0: Image {
-            source: @image-url("icons/check.svg"); colorize: root.editable ? Theme.on-accent : Theme.panel;
-            x: 2px * Theme.ui-scale; y: self.x; width: 10px * Theme.ui-scale; height: self.width;
-            image-fit: contain; accessible-role: none;
-        }
+    // 0 = unselected, 1 = explicitly enabled, 2 = inherited from a folder.
+    in property <int> index-state;
+    in property <bool> leading;
+    private property <color> base: Theme.text(1, 1, Theme.dim);
+    accessible-role: text; accessible-label: root.count;
+    accessible-description: root.index-state == 0 ? ""
+        : root.index-state == 2 ? (root.chinese ? "继承上级目录的音色特质索引" : "Timbre indexing inherited from parent folder")
+        : (root.chinese ? "已启用音色特质索引" : "Timbre indexing enabled");
+    alignment: root.leading ? start : end;
+    spacing: 3px * Theme.ui-scale;
+    if root.index-state != 0 && root.count != "": Image {
+        width: 9px * Theme.ui-scale; height: 8px * Theme.ui-scale;
+        // Digits sit slightly above the middle of the line box. Follow the
+        // count's line (also below a large cover title), not the entire row.
+        y: digits.y + (digits.height - self.height) / 2 - digits.font-size / 11;
+        source: @image-url("icons/timbre-wave.svg");
+        colorize: Theme.accent.mix(root.base, root.index-state == 1 ? 0.46 : 0.34);
+        image-fit: contain; accessible-role: none;
     }
-    hit := TouchArea {
-        mouse-cursor: root.editable ? pointer : default;
-        clicked => { if root.editable { root.requested(); } }
+    digits := Label {
+        text-module: 1; text: root.count;
+        color: root.index-state == 0 ? root.base : Theme.accent.mix(root.base, 0.22);
+        accessible-role: none;
     }
-    Tooltip { text: @markdown("\{root.hint}"); }
 }
 
 component LibraryListRow inherits Rectangle {
     in property <bool> chinese;
-    in property <bool> index-active;
-    in property <bool> index-allowed;
     in property <int> index-state;
-    callback index-requested();
     in property <AlbumRow> album;
     in property <string> tip;
     callback context(Point);
@@ -953,7 +937,7 @@ component LibraryListRow inherits Rectangle {
     background: Theme.interactive-fill(root.selected, hit.has-hover, hit.pressed, transparent);
     accessible-role: list-item; accessible-label: root.album.name + " (" + root.album.count + ")";
     HorizontalLayout {
-        padding-left: 6px * Theme.ui-scale; padding-right: 27px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
+        padding-left: 6px * Theme.ui-scale; padding-right: 7px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
         if root.show-cover: thumbnail := Rectangle {
             width: root.cover-side; height: self.width; y: (parent.height - self.height) / 2;
             background: Theme.raised; border-radius: 3px * Theme.ui-scale;
@@ -972,7 +956,9 @@ component LibraryListRow inherits Rectangle {
             font-size: Theme.font(12); vertical-alignment: center;
         }
         if !root.expanded-cover && !root.name-visible: Rectangle { horizontal-stretch: 1; }
-        if !root.expanded-cover && root.show-count: match-count := Label { text-module: 1; text: root.album.count; horizontal-stretch: 0; horizontal-alignment: right; }
+        if !root.expanded-cover && root.show-count: match-count := SidebarCount {
+            count: root.album.count; chinese: root.chinese; index-state: root.index-state; horizontal-stretch: 0;
+        }
         if root.expanded-cover: VerticalLayout {
             min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; alignment: center;
             spacing: 2px * Theme.ui-scale;
@@ -981,11 +967,12 @@ component LibraryListRow inherits Rectangle {
                 text: root.album.name; color: root.name-color; font-size: Theme.font(12);
                 wrap: word-wrap; overflow: elide; vertical-alignment: center;
             }
-            if root.show-count: large-match-count := Label { text-module: 1; text: root.album.count; }
+            if root.show-count: large-match-count := SidebarCount {
+                count: root.album.count; chinese: root.chinese; index-state: root.index-state; leading: true;
+            }
         }
     }
     hit := TouchArea {
-        width: max(0px, parent.width - mark.width);
         Tooltip { text: @markdown("\{root.tip}"); }
         enabled: root.enabled; mouse-cursor: pointer; clicked => { root.picked(); }
         pointer-event(event) => {
@@ -993,12 +980,6 @@ component LibraryListRow inherits Rectangle {
                 root.context({x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y});
             }
         }
-    }
-    mark := TimbreIndexMark {
-        x: parent.width - self.width; height: parent.height;
-        active: root.index-active; allowed: root.index-allowed && root.enabled;
-        chinese: root.chinese; name: root.album.name; state: root.index-state;
-        requested => { root.index-requested(); }
     }
     accessible-description: root.tip;
 }
@@ -3422,7 +3403,7 @@ export component AppWindow inherits Window {
     in-out property <length> sidebar-preferred-width: round(240 * Theme.ui-scale) * 1px;
     // Fluent overlays a 14 logical-pixel scrollbar on the viewport, including its hover target.
     private property <length> vertical-scrollbar-inset: 14px + 4px * Theme.ui-scale;
-    private property <length> folder-row-right-padding: 26px * Theme.ui-scale;
+    private property <length> folder-row-right-padding: 7px * Theme.ui-scale;
     in-out property <length> inspector-preferred-width: round(320 * Theme.ui-scale) * 1px;
     // The saved ratio survives collapsing a section and temporary window constraints.
     in-out property <bool> folders-section-expanded: true;
@@ -3480,6 +3461,16 @@ export component AppWindow inherits Window {
     private property <Point> context-anchor;
     property <FolderRow> context-folder;
     property <AlbumRow> context-album;
+    // Slint toggles checked before activated, even if the build prompt is then cancelled.
+    // Refresh the menu's copy from the saved scope every time it opens.
+    private property <bool> folder-index-checked;
+    private property <bool> folder-index-inherited;
+    private property <bool> album-index-checked;
+    pure function index-menu-title(inherited: bool) -> string {
+        if inherited { return root.chinese ? "音色特质索引（继承上级目录）" : "Timbre indexing (inherited from parent)"; }
+        if !root.sidebar-index-enabled { return root.chinese ? "音色特质索引（设置中已关闭）" : "Timbre indexing (off in Settings)"; }
+        return root.chinese ? "音色特质索引" : "Timbre indexing";
+    }
     in property <int> ratings-epoch;
     pure callback rating-text(bool, string, int) -> string;
     private property <string> file-album-rating: root.has-selection && root.selected-album-id != "" ? root.rating-text(true,root.selected-album-id,root.ratings-epoch) : "";
@@ -3514,6 +3505,7 @@ export component AppWindow inherits Window {
     }
     function show-album-menu(album: AlbumRow, position: Point) {
         root.context-album = album;
+        root.album-index-checked = root.sidebar-index-state(true, album.id, album.name, root.sidebar-index-epoch) != 0;
         album-menu.show({x: position.x - album-menu.absolute-position.x, y: position.y - album-menu.absolute-position.y});
     }
     property <int> filter-count: (root.sample-filter > 0 ? 1 : 0) + (root.bit-filter > 0 ? 1 : 0) + (root.channel-filter > 0 ? 1 : 0) + (root.favorites-only ? 1 : 0) + (root.tagged-only ? 1 : 0) + (root.tag-filter != "" ? max(1, root.tag-term-count) : 0) + (root.color-filter != "" ? 1 : 0) + (root.album-filter != "" ? 1 : 0) + (root.duration-min != "" || root.duration-max != "" ? 1 : 0);
@@ -3749,6 +3741,9 @@ export component AppWindow inherits Window {
     }
     public function show-folder-menu(folder: FolderRow, position: Point) {
         root.context-folder = folder;
+        let state = root.sidebar-index-state(false, folder.id, folder.path, root.sidebar-index-epoch);
+        root.folder-index-checked = state != 0;
+        root.folder-index-inherited = state == 2;
         folder-menu.show({x: position.x - folder-menu.absolute-position.x, y: position.y - folder-menu.absolute-position.y});
     }
     function edit-sound-annotations() { root.show-details-page(); root.annotation-editor-visible = true; }
@@ -4475,22 +4470,18 @@ main-scroll := ScrollView {
                                         ink: Theme.text(1, root.selected-folder == index ? 5 : folder-hit.has-hover ? 4 : 0, Theme.text(1,0,Theme.ink));
                                         rating: root.folder-show-rating ? root.rating-text(false,folder.id,root.ratings-epoch) : "";
                                     }
-                                    folder-count := Label { text-module: 1; min-width: 28px * Theme.ui-scale; horizontal-stretch: 0; text: folder.count; horizontal-alignment: right; }
+                                    folder-count := SidebarCount {
+                                        count: folder.count; chinese: root.chinese; min-width: 28px * Theme.ui-scale; horizontal-stretch: 0;
+                                        index-state: root.sidebar-index-state(false, folder.id, folder.path, root.sidebar-index-epoch);
+                                    }
                                 }
-                                folder-hit := TouchArea { x: folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - root.folder-row-right-padding - self.x); mouse-cursor: pointer;
+                                folder-hit := TouchArea { x: folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - self.x); mouse-cursor: pointer;
                                     clicked => { folder-focus.focus(); root.folder-clicked(index); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
                                     Tooltip { FolderRatingTip {
                                         folder: folder; chinese: root.chinese;
                                         rating: root.rating-text(false,folder.id,root.ratings-epoch);
                                     } }
-                                }
-                                TimbreIndexMark {
-                                    x: parent.width - self.width; height: parent.height;
-                                    chinese: root.chinese; name: folder.name;
-                                    active: root.sidebar-index-enabled; allowed: root.sidebar-index-allowed;
-                                    state: root.sidebar-index-state(false,folder.id,folder.path,root.sidebar-index-epoch);
-                                    requested => { root.sidebar-index-request(false,folder.id,folder.path); }
                                 }
                                 accessible-description: root.rating-tip(false,folder.id,folder.path);
                             }
@@ -4536,9 +4527,8 @@ main-scroll := ScrollView {
                                 context(position) => { root.show-album-menu(album,position); }
                                 x: 0px; width: max(0px, album-list.visible-width - root.vertical-scrollbar-inset);
                                 album: album; artwork-enabled: root.artwork-enabled;
-                                chinese: root.chinese; index-active: root.sidebar-index-enabled; index-allowed: root.sidebar-index-allowed;
+                                chinese: root.chinese;
                                 index-state: root.sidebar-index-state(true,album.id,album.name,root.sidebar-index-epoch);
-                                index-requested => { root.sidebar-index-request(true,album.id,album.name); }
                                 show-cover: root.album-show-cover; large-cover: root.album-large-cover; show-name: root.album-show-name; show-count: root.album-show-count;
                                 selected: !root.album-filter-unavailable && root.album-filter-id == album.id;
                                 enabled: !root.background-blocked; picked => { root.album-selected(album.id); }
@@ -5366,22 +5356,18 @@ main-scroll := ScrollView {
                                         ink: Theme.text(1, root.selected-folder == index ? 5 : studio-folder-hit.has-hover ? 4 : 0, Theme.text(1,0,Theme.ink));
                                         rating: root.folder-show-rating ? root.rating-text(false,folder.id,root.ratings-epoch) : "";
                                     }
-                                    studio-folder-count := Label { text-module: 1; min-width: 28px * Theme.ui-scale; horizontal-stretch: 0; text: folder.count; horizontal-alignment: right; }
+                                    studio-folder-count := SidebarCount {
+                                        count: folder.count; chinese: root.chinese; min-width: 28px * Theme.ui-scale; horizontal-stretch: 0;
+                                        index-state: root.sidebar-index-state(false, folder.id, folder.path, root.sidebar-index-epoch);
+                                    }
                                 }
-                                studio-folder-hit := TouchArea { x: studio-folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - root.folder-row-right-padding - self.x); mouse-cursor: pointer;
+                                studio-folder-hit := TouchArea { x: studio-folder-indent.width + 22px * Theme.ui-scale; width: max(0px, parent.width - self.x); mouse-cursor: pointer;
                                     clicked => { studio-folder-focus.focus(); root.folder-clicked(index); }
                                     pointer-event(event) => { if event.button == PointerEventButton.right && event.kind == PointerEventKind.down { root.show-folder-menu(folder, {x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y}); } }
                                     Tooltip { FolderRatingTip {
                                         folder: folder; chinese: root.chinese;
                                         rating: root.rating-text(false,folder.id,root.ratings-epoch);
                                     } }
-                                }
-                                TimbreIndexMark {
-                                    x: parent.width - self.width; height: parent.height;
-                                    chinese: root.chinese; name: folder.name;
-                                    active: root.sidebar-index-enabled; allowed: root.sidebar-index-allowed;
-                                    state: root.sidebar-index-state(false,folder.id,folder.path,root.sidebar-index-epoch);
-                                    requested => { root.sidebar-index-request(false,folder.id,folder.path); }
                                 }
                                 accessible-description: root.rating-tip(false,folder.id,folder.path);
                             }
@@ -5427,9 +5413,8 @@ main-scroll := ScrollView {
                                 context(position) => { root.show-album-menu(album,position); }
                                 x: 0px; width: max(0px, studio-album-list.visible-width - root.vertical-scrollbar-inset);
                                 album: album; artwork-enabled: root.artwork-enabled;
-                                chinese: root.chinese; index-active: root.sidebar-index-enabled; index-allowed: root.sidebar-index-allowed;
+                                chinese: root.chinese;
                                 index-state: root.sidebar-index-state(true,album.id,album.name,root.sidebar-index-epoch);
-                                index-requested => { root.sidebar-index-request(true,album.id,album.name); }
                                 show-cover: root.album-show-cover; large-cover: root.album-large-cover; show-name: root.album-show-name; show-count: root.album-show-count;
                                 selected: !root.album-filter-unavailable && root.album-filter-id == album.id;
                                 enabled: !root.background-blocked; picked => { root.album-selected(album.id); }
@@ -6222,6 +6207,12 @@ main-scroll := ScrollView {
             MenuSeparator { }
             MenuItem { title: root.chinese ? "设置评分…" : "Set rating…"; enabled: root.theme-writable && root.ratings-epoch != 0;
                 activated => { root.edit-rating(true,root.context-album.id,root.context-album.name,root.context-album.name); } }
+            MenuItem {
+                title: root.index-menu-title(false); checkable: true; checked <=> root.album-index-checked;
+                icon: root.album-index-checked ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg");
+                enabled: root.sidebar-index-enabled && root.sidebar-index-allowed;
+                activated => { root.sidebar-index-request(true, root.context-album.id, root.context-album.name); }
+            }
         }
     }
     folder-menu := ContextMenuArea { x: 0px; y: 0px; width: 0px; height: 0px;
@@ -6232,6 +6223,12 @@ main-scroll := ScrollView {
             MenuItem { title: root.chinese ? "复制文件夹路径" : "Copy folder path"; activated => { root.copy-text(root.context-folder.path); } }
             MenuItem { title: root.chinese ? "设置评分…" : "Set rating…"; enabled: root.theme-writable && root.ratings-epoch != 0;
                 activated => { root.edit-rating(false,root.context-folder.id,root.context-folder.path,root.context-folder.name); } }
+            MenuItem {
+                title: root.index-menu-title(root.folder-index-inherited); checkable: true; checked <=> root.folder-index-checked;
+                icon: root.folder-index-checked ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg");
+                enabled: root.sidebar-index-enabled && root.sidebar-index-allowed && !root.folder-index-inherited;
+                activated => { root.sidebar-index-request(false, root.context-folder.id, root.context-folder.path); }
+            }
             MenuSeparator { }
             MenuItem { title: (root.chinese ? "增量扫描此文件夹…" : "Incremental scan this folder…") + root.ro-suffix; enabled: !root.scanning && !root.remote-mode; activated => { root.prepare-scan(0, root.context-folder.path); } }
             MenuItem { title: (root.chinese ? "全量扫描此文件夹…" : "Full scan this folder…") + root.ro-suffix; enabled: !root.scanning && !root.remote-mode; activated => { root.prepare-scan(1, root.context-folder.path); } }
@@ -6720,13 +6717,13 @@ main-scroll := ScrollView {
                                             }
                                             CheckBox {
                                                 text-module: 5; wrap: true;
-                                                text: root.chinese ? "启用目录和音效库旁的索引勾选框" : "Enable index checkboxes beside folders and sound libraries";
+                                                text: root.chinese ? "允许右键管理目录和音效库的音色索引" : "Manage timbre indexing from folder and library context menus";
                                                 checked <=> root.sidebar-index-enabled;
                                                 enabled: root.settings-page == 2 && !root.settings-busy && !root.settings-close-confirm && !root.library-busy && !root.ds-applying && !root.closing;
                                                 toggled => { root.sidebar-index-setting(self.checked); }
                                             }
                                             SettingsHint {
-                                                text: root.chinese ? "勾选后确认建库范围。子目录继承上级勾选，关闭不会删除已有向量。" : "Confirm the scope before indexing. Subfolders inherit their parent’s checkmark. Turning this off keeps existing vectors.";
+                                                text: root.chinese ? "数量前的小波形表示已启用。子目录继承上级设置，关闭后保留已有向量。" : "A small waveform beside the count marks enabled scopes. Subfolders inherit their parent’s setting. Turning this off keeps existing vectors.";
                                             }
                                         }
                                         SettingsCard {
