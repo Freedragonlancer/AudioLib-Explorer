@@ -54,12 +54,21 @@ pub fn spectrum(mut file: File, range: Range, cancel: &AtomicBool) -> Result<Str
     file.rewind()?;
     let len = file.metadata()?.len();
     let info = crate::wav::read_info_reader(&mut file, len, false, false)?;
-    spectrum_with_info(file, info, range, cancel)
+    spectrum_with_info(file, info, range, cancel)?.ok_or_else(empty)
+}
+
+fn empty() -> Error {
+    Error::Validation("Empty Style 128 reference".into())
 }
 
 /// Read the WAV header only once per leased file. Cloned handles have a shared cursor,
-/// so intervals from the same file are consumed in order.
-pub fn spectra(mut file: File, ranges: &[Range], cancel: &AtomicBool) -> Result<Vec<String>> {
+/// so intervals from the same file are consumed in order. A quiet interval returns None
+/// in its original slot. I/O errors and cancellation never become silence.
+pub fn spectra(
+    mut file: File,
+    ranges: &[Range],
+    cancel: &AtomicBool,
+) -> Result<Vec<Option<String>>> {
     if ranges.is_empty() || ranges.len() > audiolib_core::style::BATCH {
         return Err(Error::Validation("Invalid Style batch".into()));
     }
@@ -76,7 +85,7 @@ fn spectrum_with_info(
     info: crate::wav::WavInfo,
     range: Range,
     cancel: &AtomicBool,
-) -> Result<String> {
+) -> Result<Option<String>> {
     spectrum_from_decoder(Decoder::open_analysis(file, info)?, range, cancel)
 }
 
@@ -84,7 +93,7 @@ pub(super) fn spectrum_from_decoder(
     decoder: Decoder,
     range: Range,
     cancel: &AtomicBool,
-) -> Result<String> {
+) -> Result<Option<String>> {
     let info = &decoder.info;
     let rate = info.metadata.sample_rate;
     let channels = usize::from(info.metadata.channels);
@@ -120,8 +129,11 @@ pub(super) fn spectrum_from_decoder(
     }
     samples.truncate(WINDOW48);
     let len = samples.len();
-    if len == 0 || levels.iter().all(|l| l.peak < -108.) {
-        return Err(Error::Validation("Empty Style 128 reference".into()));
+    if len == 0 {
+        return Err(empty());
+    }
+    if levels.iter().all(|l| l.peak < -108.) {
+        return Ok(None);
     }
     for _ in 1..WINDOW48 / len {
         samples.extend_from_within(..len);
@@ -160,7 +172,7 @@ pub(super) fn spectrum_from_decoder(
         let bytes = energies.map(|e| (e.max(1e-10).log10() * 20. + 200.).round() as u8);
         compressed.write_all(&bytes)?;
     }
-    Ok(STANDARD.encode(compressed.finish()?))
+    Ok(Some(STANDARD.encode(compressed.finish()?)))
 }
 /// Decode bounded data only. Do not allow compressed responses to choose tensor dimensions.
 pub fn unpack(encoded: &str) -> Result<Vec<f32>> {
@@ -185,17 +197,27 @@ pub fn inputs(file: File, range: Range, budget: usize, cancel: &AtomicBool) -> R
     if selected.is_empty() {
         return Err(Error::Validation("No active audio".into()));
     }
-    selected
-        .into_iter()
-        .map(|v| {
-            let event = analysis
-                .events
-                .iter()
-                .find(|e| e.feature == v)
-                .ok_or_else(|| Error::Validation("Missing event".into()))?;
-            spectrum(file.try_clone()?, event.range, cancel)
-        })
-        .collect()
+    let mut file = file;
+    file.rewind()?;
+    let len = file.metadata()?.len();
+    let info = crate::wav::read_info_reader(&mut file, len, false, false)?;
+    let mut out = Vec::new();
+    for feature in selected {
+        let event = analysis
+            .events
+            .iter()
+            .find(|e| e.feature == feature)
+            .ok_or_else(|| Error::Validation("Missing event".into()))?;
+        if let Some(item) =
+            spectrum_with_info(file.try_clone()?, info.clone(), event.range, cancel)?
+        {
+            out.push(item);
+        }
+    }
+    if out.is_empty() {
+        return Err(empty());
+    }
+    Ok(out)
 }
 #[cfg(test)]
 mod tests {

@@ -602,8 +602,9 @@ impl RemoteClient {
         self.style_library_id()?;
         q.validate()
             .map_err(|e| RemoteError::Validation(e.to_string()))?;
-        let out: audiolib_core::similarity::Response =
-            self.write("POST", "/timbre/assist", Some(&serde_json::json!(q)))?;
+        let out: audiolib_core::similarity::Response = crate::style::retry_busy(|| {
+            self.write("POST", "/timbre/assist", Some(&serde_json::json!(q)))
+        })?;
         Self::validate_hits(
             out.results.iter().map(|r| r.hit.clone()).collect(),
             q.query.options.limit,
@@ -648,8 +649,9 @@ impl RemoteClient {
         self.style_library_id()?;
         q.validate()
             .map_err(|e| RemoteError::Validation(e.to_string()))?;
-        let out: Vec<audiolib_core::similarity::Clip> =
-            self.write("POST", "/timbre/clips", Some(&serde_json::json!(q)))?;
+        let out: Vec<audiolib_core::similarity::Clip> = crate::style::retry_busy(|| {
+            self.write("POST", "/timbre/clips", Some(&serde_json::json!(q)))
+        })?;
         if out.len() != q.refs.len()
             || out.iter().zip(&q.refs).any(|(clip, r)| {
                 let a = &clip.reference;
@@ -689,8 +691,9 @@ impl RemoteClient {
         query
             .validate()
             .map_err(|e| RemoteError::Validation(e.to_string()))?;
-        let hits: Vec<audiolib_core::timbre::Hit> =
-            self.write("POST", "/timbre/search", Some(&serde_json::json!(query)))?;
+        let hits: Vec<audiolib_core::timbre::Hit> = crate::style::retry_busy(|| {
+            self.write("POST", "/timbre/search", Some(&serde_json::json!(query)))
+        })?;
         Self::validate_hits(hits, query.options.limit, query.options.transpose)
     }
     fn validate_hits(
@@ -751,8 +754,9 @@ impl RemoteClient {
             url.push_str("?job=");
             url.push_str(job);
         }
-        let status: style_api::Coverage = self.json(&url, true)?;
+        let status: style_api::Coverage = crate::style::retry_busy(|| self.json(&url, true))?;
         if status.model != style_api::MODEL
+            || status.total.checked_add(status.quiet).is_none()
             || status.indexed > status.total
             || status.leased > status.total - status.indexed
         {
@@ -781,6 +785,8 @@ impl RemoteClient {
             || batch.spectra.len() > style_api::BATCH
             || batch.spectra.iter().any(|s| s.len() > 100_000)
             || batch.skipped > style_api::BATCH as u32
+            || batch.quiet > batch.skipped
+            || batch.skipped as usize + batch.spectra.len() > style_api::BATCH
             || batch.done != (batch.spectra.is_empty() && batch.skipped == 0)
             || (!batch.done && batch.spectra.is_empty() && batch.next == after)
         {
@@ -802,11 +808,13 @@ impl RemoteClient {
     }
     /// A guarded library reference or selection, never a server pathname.
     pub fn style_seed(&self, item: &audiolib_core::timbre::Reference) -> Result<style_api::Seed> {
-        let seed: style_api::Seed = self.write(
-            "POST",
-            "/timbre/style/seed",
-            Some(&serde_json::json!({"model":style_api::MODEL,"reference":item})),
-        )?;
+        let seed: style_api::Seed = crate::style::retry_busy(|| {
+            self.write(
+                "POST",
+                "/timbre/style/seed",
+                Some(&serde_json::json!({"model":style_api::MODEL,"reference":item})),
+            )
+        })?;
         let ok = match &seed {
             style_api::Seed::Indexed(v) => {
                 (1..=16).contains(&v.len()) && v.iter().all(|v| v.validate().is_ok())
@@ -825,14 +833,18 @@ impl RemoteClient {
         q.validate()
             .map_err(|e| RemoteError::Validation(e.to_string()))?;
         Self::validate_hits(
-            self.write("POST", "/timbre/style/search", Some(&serde_json::json!(q)))?,
+            crate::style::retry_busy(|| {
+                self.write("POST", "/timbre/style/search", Some(&serde_json::json!(q)))
+            })?,
             q.limit,
             false,
         )
     }
     /// Fetch three coordinates and up to four nearest neighbors per displayed result.
     pub fn timbre_map(&self, q: &style_api::MapRequest) -> Result<style_api::Map> {
-        let map: style_api::Map = self.write("POST", "/timbre/map", Some(&serde_json::json!(q)))?;
+        let map: style_api::Map = crate::style::retry_busy(|| {
+            self.write("POST", "/timbre/map", Some(&serde_json::json!(q)))
+        })?;
         map.validate(q.points.len())
             .map_err(|e| RemoteError::Protocol(e.to_string()))?;
         Ok(map)

@@ -1017,3 +1017,121 @@ fn joint_consumer_failure_cancels_and_releases_the_local_job() {
     assert_eq!(index.build(&*db, open, &cancel).unwrap().indexed, 3);
     assert_eq!(index.handoff().len(), 0);
 }
+
+#[test]
+fn quiet_head_slots_survive_release_and_preserve_exact_representative_alignment() {
+    use audiolib_core::style::{MODEL, Submit, Vector};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sounds");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("quiet.wav");
+    let mut hz = vec![0.; 8];
+    hz.extend([330., 0., 1200., 0.]);
+    sample(&file, &hz);
+    let db = Arc::new(SqliteProvider::open(&root.path().join("index.db")).unwrap());
+    let scan = || {
+        ScanService::new(db.clone())
+            .scan(
+                &dir,
+                &ScanOptions::default(),
+                &ScanCancellation::default(),
+                |_| {},
+            )
+            .unwrap()
+    };
+    scan();
+    let idx = db.timbre(None).unwrap();
+    let cancel = AtomicBool::new(false);
+    idx.build(&*db, open, &cancel).unwrap();
+    let id = db.timbre_sources(None).unwrap()[0].id;
+    // A continuous bed can have quiet representative windows. Use deterministic
+    // head boundaries so the test does not depend on the DSP segmentation threshold.
+    let conn = idx.connection().unwrap();
+    let template: Vec<u8> = conn
+        .query_row("SELECT heads FROM sounds WHERE id=?1", [id], |r| r.get(0))
+        .unwrap();
+    let mut heads = Vec::new();
+    let mut ranges = Vec::new();
+    for i in 0..12u16 {
+        let mut h = template[..codec::FULL].to_vec();
+        let start = u64::from(i) * 24000;
+        h[..8].copy_from_slice(&start.to_le_bytes());
+        h[8..12].copy_from_slice(&24000u32.to_le_bytes());
+        h[12..14].copy_from_slice(&i.to_le_bytes());
+        h[14..16].copy_from_slice(&i.to_le_bytes());
+        heads.extend(h);
+        ranges.push(Range {
+            start,
+            end: start + 24000,
+        });
+    }
+    conn.execute(
+        "UPDATE sounds SET heads=?1,tails=X'' WHERE id=?2",
+        params![heads, id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE timbre_meta SET head_bytes=?1,tail_bytes=0",
+        [heads.len() as i64],
+    )
+    .unwrap();
+    drop(conn);
+    let claim = || idx.style_claim(&*db, 0, open, &cancel).unwrap();
+    let submit = |token, vectors| {
+        idx.style_submit(
+            &*db,
+            &Submit {
+                model: MODEL.into(),
+                token,
+                vectors,
+            },
+            open,
+        )
+    };
+    let batch = claim();
+    assert_eq!(batch.spectra.len(), 2);
+    let coverage = idx.style_status().unwrap();
+    assert_eq!(
+        (coverage.total, coverage.quiet, coverage.leased),
+        (2, 10, 2)
+    );
+    submit(batch.token, vec![]).unwrap();
+    let again = claim();
+    assert_eq!(again.spectra, batch.spectra);
+    let a = Vector(vec![127; 128]);
+    let b = Vector(vec![-127; 128]);
+    submit(again.token, vec![a.clone(), b.clone()]).unwrap();
+    assert!(claim().done);
+    let c = idx.style_connection().unwrap();
+    let row = style::indexed(&c, id).unwrap().unwrap();
+    assert_eq!(row.vector(ranges[8]), Some(&a));
+    assert_eq!(row.vector(ranges[9]), None);
+    assert_eq!(row.vector(ranges[10]), Some(&b));
+    assert!(row.vector(ranges[11]).is_none());
+    drop(c);
+    let hits = idx
+        .style_search(
+            &*db,
+            &audiolib_core::style::Search {
+                model: MODEL.into(),
+                vectors: vec![b],
+                exclude: vec![],
+                limit: 10,
+                explore: false,
+                group_files: true,
+            },
+            open,
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(hits[0].matches[0].range, ranges[10]);
+    assert_eq!(hits[0].matches.len(), 2);
+    sample(&file, &[650.]);
+    scan();
+    idx.build(&*db, open, &cancel).unwrap();
+    let next = claim();
+    assert_eq!(next.spectra.len(), 1);
+    assert_eq!(idx.style_status().unwrap().quiet, 0);
+    submit(next.token, vec![a]).unwrap();
+    assert_eq!(idx.style_status().unwrap().indexed, 1);
+}

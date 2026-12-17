@@ -57,8 +57,8 @@ impl BufferedWav {
         let decoder = Decoder::open_analysis_bytes(&self.bytes, self.info.clone())?;
         analyze_decoder(decoder, Range::default(), gap, cancel, checkpoint)
     }
-    /// Extract ordered, original-rate intervals from the same source used by DSP.
-    pub fn spectra(&self, ranges: &[Range], cancel: &AtomicBool) -> Result<Vec<String>> {
+    /// Extract ordered intervals from the source used by DSP. Quiet slots are None.
+    pub fn spectra(&self, ranges: &[Range], cancel: &AtomicBool) -> Result<Vec<Option<String>>> {
         if ranges.is_empty() || ranges.len() > audiolib_core::style::BATCH {
             return Err(Error::Validation("Invalid Style batch".into()));
         }

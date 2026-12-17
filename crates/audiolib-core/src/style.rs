@@ -42,8 +42,12 @@ impl Vector {
 pub struct Coverage {
     pub model: String,
     pub indexed: u64,
+    /// Representatives eligible for inference, excluding confirmed quiet slots.
     pub total: u64,
     pub leased: u64,
+    /// Separately tracked quiet representatives. Absent on pre-sparse servers.
+    #[serde(default)]
+    pub quiet: u64,
 }
 /// Job request, ordered by original file ID.
 #[derive(Debug, Serialize, Deserialize)]
@@ -64,7 +68,11 @@ pub struct Batch {
     /// The next cursor does not depend on this ticket. Older servers issue serial batches.
     #[serde(default)]
     pub prefetch: bool,
+    /// Total skipped in this reply, including quiet intervals for older clients.
     pub skipped: u32,
+    /// Subset of skipped known to be quiet rather than a transient file error.
+    #[serde(default)]
+    pub quiet: u32,
     pub done: bool,
 }
 /// A single-use ticket. An empty upload releases the lease without committing any data.

@@ -4,7 +4,23 @@ use super::*;
 use crate::{TimbreLink, TimbreStar};
 use audiolib_core::style::Coverage;
 
+fn quiet_note(c: &Coverage, cn: bool) -> String {
+    match (c.quiet, cn) {
+        (0, _) => String::new(),
+        (n, true) => format!(" · 近静音 {n}"),
+        (n, false) => format!(" · Quiet {n}"),
+    }
+}
+
 fn coverage(c: &Coverage, backend: &str, skipped: u64, cn: bool) -> String {
+    if c.total == 0 && c.quiet > 0 {
+        return if cn {
+            "没有可编码的代表片段"
+        } else {
+            "No eligible clips"
+        }
+        .into();
+    }
     if c.total == 0 {
         return if cn {
             "请先建立 DSP 384 索引"
@@ -27,10 +43,16 @@ fn coverage(c: &Coverage, backend: &str, skipped: u64, cn: bool) -> String {
 }
 
 fn ratio(c: &Coverage) -> f32 {
+    if c.total == 0 && c.quiet > 0 {
+        return 1.;
+    }
     (c.indexed as f32 / c.total.max(1) as f32).min(1.)
 }
 fn work_label(work: &audiolib_remote::style::Work, cn: bool, following: bool) -> String {
     let c = &work.coverage;
+    if c.total == 0 && c.quiet > 0 {
+        return coverage(c, work.backend, work.skipped, cn);
+    }
     if c.total == 0 {
         return if cn {
             "正在等待 DSP 代表片段…"
@@ -135,10 +157,11 @@ impl Controller {
                 if !build {
                     return target
                         .status()
-                        .map(|c| (coverage(&c, "", 0, cn), ratio(&c)));
+                        .map(|c| (coverage(&c, "", 0, cn) + &quiet_note(&c, cn), ratio(&c)));
                 }
                 let notify = |work: &audiolib_remote::style::Work| {
-                    let text = work_label(work, cn, scope.is_some());
+                    let text =
+                        work_label(work, cn, scope.is_some()) + &quiet_note(&work.coverage, cn);
                     let fraction = ratio(&work.coverage);
                     let c = app.clone();
                     let id = cancel.clone();
@@ -156,7 +179,7 @@ impl Controller {
                 } else {
                     target.build(&cancel, &pause, notify)?
                 };
-                let text = if work.coverage.total == 0 {
+                let text = if work.coverage.total == 0 && work.coverage.quiet == 0 {
                     if cn {
                         "该范围内没有可编码的代表片段"
                     } else {
@@ -164,7 +187,7 @@ impl Controller {
                     }
                     .into()
                 } else {
-                    work_label(&work, cn, false)
+                    work_label(&work, cn, false) + &quiet_note(&work.coverage, cn)
                 };
                 Ok((text, ratio(&work.coverage)))
             });

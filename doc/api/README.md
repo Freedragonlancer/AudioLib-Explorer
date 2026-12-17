@@ -954,18 +954,20 @@ X-AudioLib-Library-Id: <当前库身份>
 
 #### 6.12.1 Style 128 与三维星图
 
-[请求结构及校验](../../crates/audiolib-core/src/style.rs)和 [DSP 引用](../../crates/audiolib-core/src/timbre.rs)由服务端和客户端共用。所有请求必须携带当前快照的 `X-AudioLib-Library-Id`。POST 请求为 JSON，正文最多 65,536 字节，读取类 POST 也遵循现有客户端兼容头规则。客户端只传 ID、版本戳、区间或特征。六个新增接口与 DSP 查询共用并发额度。服务端不从 HTTP 接收模型文件或运行库位置。
+[请求结构及校验](../../crates/audiolib-core/src/style.rs)和 [DSP 引用](../../crates/audiolib-core/src/timbre.rs)由服务端和客户端共用。所有请求必须携带当前快照的 `X-AudioLib-Library-Id`。POST 请求为 JSON，正文最多 65,536 字节，读取类 POST 也遵循现有客户端兼容头规则。客户端只传 ID、版本戳、区间或特征。DSP 查询、Style 查询、参考编码准备、融合和星图共享两个执行名额。Style 领取、向量提交、覆盖状态和试听各有一个独立名额。每一类额外最多排队四个请求，等候上限 600 毫秒。任务控制、领取和提交仅在重载设置并验证管理权限的短阶段串行，仍须通过原有鉴权、库身份和格式检查。服务端不从 HTTP 接收模型文件或运行库位置。
 
 | 路由 | 输入 | 返回 |
 |---|---|---|
-| GET `/timbre/style/status` | 无正文 | `model` 为固定模型 SHA256。按有效代表段计数，返回 `indexed`、`total`、`leased` |
-| POST `/timbre/style/claim` | `model` 及从 0 开始的 `after` | `token`、`next`、`spectra`、`skipped`、`done` 和可选的 `prefetch`。按顺序返回最多 8 段，下一次原样传回 `next`。单文件未处理完时游标可不变 |
+| GET `/timbre/style/status` | 无正文 | `model` 为固定模型 SHA256。返回已编码数 `indexed`、有效片段数 `total`、已分配数 `leased` 和近静音数 `quiet` |
+| POST `/timbre/style/claim` | `model` 及从 0 开始的 `after` | `token`、`next`、`spectra`、`skipped`、`done` 和可选的 `prefetch`、`quiet`。按顺序返回最多 8 段，下一次原样传回 `next`。单文件未处理完时游标可不变 |
 | POST `/timbre/style/submit` | `model`、`token` 和等长有序 `vectors` | 本批提交的向量数。空数组释放租约。模型、数量、有效期、源版本、访问权限和 DSP 代表数均须匹配 |
 | POST `/timbre/style/seed` | `model` 和一个 `reference`，字段同 DSP 的单个 `refs` 项 | 已建区间返回 `{"Indexed":[...]}`，需要推理的区间返回 `{"Spectra":[...]}`，最多 16 项 |
 | POST `/timbre/style/search` | `model`、1–16 个 `vectors`、0–16 个 `exclude` 引用、`limit`（1–100）、`explore`、`group_files` | 与 DSP 相同的命中数组，`semitones` 为 0 |
 | POST `/timbre/map` | DSP 省略 `model`，Style 提交同一模型哈希。`points` 为 1–100 个命中引用，保留精确帧范围 | `nodes` 按请求顺序返回归一化 `xyz` 和最多四个从 0 开始的近邻行号 |
 
 每个向量为 128 个 JSON 有符号整数，范围 −127 到 127，至少一个值的绝对值为 127。频谱为 1001 × 64 个字节，按时间行优先排列，解码后每格为 `byte * 0.5 - 100` dB。传输顺序为 zlib 再标准 Base64。频谱可能携带可识别的音频内容，应按原有素材访问策略保护。
+
+状态响应的 `total` 不含已确认近静音的代表，`total + quiet` 对应原始代表数。领取响应中 `quiet` 是当批 `skipped` 中因近静音跳过的数量。旧服务端没有 `quiet` 时按零处理。只为收到的有效频谱提交向量。整批安静且游标不变时，服务端持久记录这些位置并继续查找，避免客户端停在同一个空批次。
 
 仅当 `prefetch=true` 时，当前批次的 `next` 已跨过最后一个文件，允许在提交前预取一批。字段缺失或为 `false` 时先提交，再继续领取，防止跳过同一文件剩余的片段。旧客户端可忽略新增字段。暂停、取消或编码失败时，客户端用空向量数组归还未提交的租约。
 

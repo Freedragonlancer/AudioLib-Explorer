@@ -3,6 +3,7 @@
 mod pipeline;
 use audiolib_core::{Error, Result, style::*};
 use ort::{ep, session::Session, value::Tensor};
+pub(crate) use pipeline::retry_busy;
 use std::{path::PathBuf, sync::OnceLock};
 
 #[derive(serde::Deserialize)]
@@ -209,7 +210,7 @@ impl Target<'_> {
                 }),
                 None => Err(fail("Unknown audio job")),
             },
-            Self::Server(client) => pipeline::remote(|| client.style_status_in(scope)),
+            Self::Server(client) => client.style_status_in(scope).map_err(Error::from),
         }
     }
     fn submit(self, job: &Submit) -> Result<usize> {
@@ -277,7 +278,7 @@ impl Target<'_> {
             }
         }
         let coverage = self.coverage(scope)?;
-        if scope.is_none() && coverage.total == 0 {
+        if scope.is_none() && coverage.total == 0 && coverage.quiet == 0 {
             return Err(fail("build DSP 384 first / 请先建立 DSP 384 索引"));
         }
         let mut work = Work {
@@ -367,7 +368,7 @@ impl Target<'_> {
                     break;
                 }
                 after = batch.next;
-                work.skipped += u64::from(batch.skipped);
+                work.skipped += u64::from(batch.skipped - batch.quiet);
                 if !batch.spectra.is_empty() {
                     if encoder.is_none() {
                         encoder = Some(Encoder::open()?);
@@ -417,7 +418,7 @@ impl Target<'_> {
                 |s| local_file(s, roots),
                 cancel,
             ),
-            Self::Server(client) => client.style_search(&request).map_err(fail),
+            Self::Server(client) => client.style_search(&request).map_err(Error::from),
         }
     }
     fn prepare_search(
@@ -453,7 +454,7 @@ impl Target<'_> {
                         |s| local_file(s, roots),
                         cancel,
                     )?,
-                    Self::Server(client) => client.style_seed(reference).map_err(fail)?,
+                    Self::Server(client) => client.style_seed(reference).map_err(Error::from)?,
                 }
             };
             match seed {
@@ -529,9 +530,7 @@ impl Target<'_> {
                 db.existing_timbre(None)?
                     .assist(db, &req, |s| local_file(s, roots), cancel)
             }
-            Self::Server(c) => c
-                .audio_assist(&req)
-                .map_err(|e| Error::Validation(e.to_string())),
+            Self::Server(c) => c.audio_assist(&req).map_err(Error::from),
         }
     }
     /// Fetch explicit previews or acoustic summaries, without downloading whole remote files.
@@ -545,9 +544,7 @@ impl Target<'_> {
             Self::Local(db, roots) => {
                 audiolib_db::timbre::clips(db, req, |s| local_file(s, roots), cancel)
             }
-            Self::Server(c) => c
-                .audio_clips(req)
-                .map_err(|e| Error::Validation(e.to_string())),
+            Self::Server(c) => c.audio_clips(req).map_err(Error::from),
         }
     }
     /// Compute a result-local 3D map in the selected channel without downloading the index.
@@ -571,7 +568,7 @@ impl Target<'_> {
                 db.existing_timbre(None)?
                     .timbre_map(db, &request, |s| local_file(s, roots), cancel)
             }
-            Self::Server(client) => client.timbre_map(&request).map_err(fail),
+            Self::Server(client) => client.timbre_map(&request).map_err(Error::from),
         }
     }
 }
