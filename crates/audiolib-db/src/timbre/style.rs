@@ -615,6 +615,11 @@ pub(super) struct Bank {
     stamp: (i64, i64),
     rows: Arc<Vec<Row>>,
 }
+impl Bank {
+    pub(super) fn allocated_bytes(&self) -> u64 {
+        (self.rows.capacity() * std::mem::size_of::<Row>()) as u64
+    }
+}
 fn inv(v: &[i8]) -> f32 {
     1. / (v.iter().map(|&x| i32::from(x) * i32::from(x)).sum::<i32>() as f32)
         .sqrt()

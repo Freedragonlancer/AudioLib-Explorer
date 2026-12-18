@@ -955,6 +955,12 @@ X-AudioLib-Library-Id: <当前库身份>
 
 联合工作端将 DSP 返回的 UUID 作为 `GET /timbre/style/status?job=…` 和 `POST /timbre/style/claim` 的可选 `job` 字段。只统计和领取该计划中的文件。新的 DSP 任务替换计划或服务器重启后，使用旧 UUID 会失败，调用方须刷新当前状态。不传 `job` 保持原全库行为。UUID 用于绑定范围，不能替代库身份、客户端兼容性和管理权限验证。
 
+音色管理扩展沿用当前库身份校验，客户端遇到旧版 404 时应提示升级。
+
+- `GET /timbre/inventory` 返回 `coverage`（同上）、`folders`、`albums` 和 `storage`。两种列表元素均为 `[id, 有效文件数]`，目录包含后代。用当前库快照解析名称。存储字段 `dsp_disk`、`style_disk` 为各索引及 WAL 字节数，`dsp_memory`、`style_memory` 为缓存向量的估算字节数。
+- `POST /timbre/memory/release` 请求体 `{}`，要求管理权限与写入身份校验。DSP 建库中返回忙。成功返回上述存储字段。释放进程内向量引用，保留两个磁盘索引，已在使用的引用会随查询完成而释放。
+- `GET /timbre/style/model` 仅在管理员配置 `AUDIOLIB_STYLE_SERVER_MODEL_FILE` 时可用，默认 404。固定模型经长度与 SHA-256 校验后返回 `application/octet-stream`。客户端独立校验，不接受服务端提供的运行库、路径或下载地址。
+
 #### 6.12.1 Style 128 与三维星图
 
 [请求结构及校验](../../crates/audiolib-core/src/style.rs)和 [DSP 引用](../../crates/audiolib-core/src/timbre.rs)由服务端和客户端共用。所有请求必须携带当前快照的 `X-AudioLib-Library-Id`。POST 请求为 JSON，正文最多 65,536 字节，读取类 POST 也遵循现有客户端兼容头规则。客户端只传 ID、版本戳、区间或特征。DSP 查询、Style 查询、参考编码准备、融合和星图共享两个执行名额。Style 领取、向量提交、覆盖状态和试听各有一个独立名额。每一类额外最多排队四个请求，等候上限 600 毫秒。任务控制、领取和提交仅在重载设置并验证管理权限的短阶段串行，仍须通过原有鉴权、库身份和格式检查。服务端不从 HTTP 接收模型文件或运行库位置。

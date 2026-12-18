@@ -198,6 +198,64 @@ async fn timbre_http_real_snapshot_job_query_and_reopen() {
 async fn style_client_inference_over_http() {
     roundtrip(true).await
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires an isolated empty client directory, canonical server model and internet or pinned ORT archive"]
+async fn download_style_pack_and_run_inference() {
+    use audiolib_remote::style::{Encoder, install};
+    assert!(std::env::var_os("AUDIOLIB_STYLE_DIR").is_some());
+    assert!(!install::configured());
+    assert!(std::env::var_os("AUDIOLIB_STYLE_SERVER_MODEL_FILE").is_some());
+    assert!(std::env::var_os("AUDIOLIB_STYLE_MODEL_FILE").is_none());
+    assert!(std::env::var_os("AUDIOLIB_STYLE_MODEL_URL").is_none());
+    let (root, _, state) = setup("all");
+    let id = state.library_id().to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(serve(
+        listener,
+        router(state),
+        async {
+            let _ = stopped.await;
+        },
+        ServeOptions::default(),
+    ));
+    tokio::task::spawn_blocking(move || {
+        let client = RemoteClient::new(&url, TEST_TOKEN)
+            .unwrap()
+            .with_library_id(&id)
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        install::install(Some(&client), None, &cancel, |_, _| {}).unwrap();
+        assert!(install::configured());
+        install::install(None, None, &cancel, |_, _| panic!("already installed")).unwrap();
+        let mut encoder = Encoder::open().unwrap();
+        let sample = fs::read_dir(root.path().join("samples"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let spec = audiolib_audio::timbre::style::spectrum(
+            fs::File::open(sample).unwrap(),
+            Default::default(),
+            &cancel,
+        )
+        .unwrap();
+        let vector = encoder.encode(&spec).unwrap();
+        vector.validate().unwrap();
+        println!(
+            "backend={}, dimensions={}",
+            encoder.backend(),
+            vector.0.len()
+        );
+    })
+    .await
+    .unwrap();
+    let _ = stop.send(());
+    serving.await.unwrap();
+}
+
 async fn roundtrip(real: bool) {
     let (root, cfg, state) = setup("all");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -223,6 +281,8 @@ async fn roundtrip(real: bool) {
             .state;
         let db = SqliteProvider::open_read_only(&cache.database_path(&snapshot)).unwrap();
         assert!(client.timbre_coverage().is_err());
+        assert!(client.timbre_inventory().is_err());
+        assert!(client.release_timbre_memory().is_err());
         assert!(
             client
                 .clone()
@@ -256,6 +316,11 @@ async fn roundtrip(real: bool) {
         assert_eq!((p.indexed, p.events, p.failed), (3, 3, 0));
         let coverage = client.timbre_coverage().unwrap();
         assert_eq!((coverage.root_folders, coverage.files), (1, 3));
+        let inventory = client.timbre_inventory().unwrap();
+        assert_eq!(inventory.coverage, coverage);
+        assert!(inventory.folders.contains(&(folder.id, 3)));
+        assert!(inventory.storage.dsp_disk > 0);
+        assert_eq!(client.release_timbre_memory().unwrap().dsp_memory, 0);
         assert_eq!((p.total, p.checked), (3, 3));
         assert_eq!(p.folder_id, real.then_some(folder.id));
         assert_eq!(client.style_status_in(Some(&job)).unwrap().total, 3);

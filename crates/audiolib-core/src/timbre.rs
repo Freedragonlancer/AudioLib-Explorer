@@ -261,6 +261,24 @@ pub struct IndexCoverage {
     pub files: u64,
 }
 
+/// Current sidecar sizes and cached vector allocations, in bytes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexStorage {
+    pub dsp_disk: u64,
+    pub style_disk: u64,
+    pub dsp_memory: u64,
+    pub style_memory: u64,
+}
+
+/// The caller resolves these catalog IDs against its own bound library snapshot.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexInventory {
+    pub coverage: IndexCoverage,
+    pub folders: Vec<(i64, u64)>,
+    pub albums: Vec<(i64, u64)>,
+    pub storage: IndexStorage,
+}
+
 /// Cancellable indexing job status and persistent coverage.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]

@@ -201,6 +201,9 @@ impl Controller {
                 }
                 ui.set_style_indexing(false);
                 ui.set_style_paused(false);
+                if build {
+                    c.inventory(&ui, false);
+                }
                 if cancel.load(Ordering::Acquire) {
                     ui.set_style_coverage(c.localized(
                         "已停止，已提交的片段可继续使用",

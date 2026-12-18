@@ -1,5 +1,6 @@
 // crates/audiolib-remote/src/style.rs
-//! Local inference only. Neither HTTP nor a database can supply model paths or executable code.
+//! Local inference only. Paths and native runtime identities are chosen on the client.
+pub mod install;
 mod pipeline;
 use audiolib_core::{Error, Result, style::*};
 use ort::{ep, session::Session, value::Tensor};
@@ -28,10 +29,7 @@ impl Encoder {
         Self::open_for(&std::env::var("AUDIOLIB_STYLE_DEVICE").unwrap_or_else(|_| "auto".into()))
     }
     fn open_for(device: &str) -> Result<Self> {
-        let root = match std::env::var_os("AUDIOLIB_STYLE_DIR") {
-            Some(path) => PathBuf::from(path),
-            None => audiolib_core::config::AppConfig::default_root()?.join("style128"),
-        };
+        let root = install::directory()?;
         let config = std::fs::read(root.join("runtime.json"))
             .map_err(|_| fail("client model pack not configured / 请配置本机模型包"))?;
         let cfg: Runtime = serde_json::from_slice(&config).map_err(fail)?;
@@ -46,18 +44,11 @@ impl Encoder {
             return Err(fail("use absolute local runtime paths"));
         }
         let path = root.join("style128.onnx");
-        if std::fs::metadata(&path)?.len() != 58_365_325 {
+        if std::fs::metadata(&path)?.len() != MODEL_BYTES as u64 {
             return Err(fail("wrong model size"));
         }
         let data = std::fs::read(path)?;
-        let digest = ring::digest::digest(&ring::digest::SHA256, &data);
-        if digest
-            .as_ref()
-            .iter()
-            .map(|v| format!("{v:02x}"))
-            .collect::<String>()
-            != MODEL
-        {
+        if !install::verified(&data, MODEL_BYTES, MODEL) {
             return Err(fail("model integrity check failed"));
         }
         if !matches!(device, "auto" | "cuda" | "cpu") {

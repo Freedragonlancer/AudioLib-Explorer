@@ -1149,8 +1149,41 @@ fn child_timbre_search() {
     assert_eq!(f.ui.get_timbre_references().row_data(0).unwrap().kind, 2);
     f.ui.invoke_timbre_action(42, 15);
     assert_eq!(f.ui.get_timbre_references().row_count(), 15);
+    // Read the same index through Library Manager, with no search tab ownership.
     f.c.reset_timbre();
     assert!(f.ui.get_timbre_references().row_count() == 0);
+    assert!(!f.ui.get_timbre_visible());
+    f.ui.set_library_visible(true);
+    f.ui.set_sm_selected(0);
+    f.ui.set_sm_local_page(0);
+    assert!(f.ui.get_index_manager_open());
+    f.ui.invoke_index_management(0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || {
+        let ui = weak.unwrap();
+        !ui.get_inventory_loading() && ui.get_index_inventory().folders.row_count() > 0
+    });
+    assert!(
+        f.ui.get_index_inventory()
+            .folders
+            .iter()
+            .any(|r| r.path == folder.path.as_str())
+    );
+    f.ui.set_sm_local_page(1);
+    f.ui.invoke_index_management(0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || {
+        let ui = weak.unwrap();
+        !ui.get_inventory_loading() && ui.get_index_inventory().cached
+    });
+    let before = db.timbre_inventory(None, &[]).unwrap().coverage;
+    assert!(before.files > 0);
+    f.ui.invoke_index_management(1);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_inventory_loading());
+    let report = f.ui.get_index_inventory();
+    assert!(report.error.is_empty() && !report.cached);
+    assert_eq!(db.timbre_inventory(None, &[]).unwrap().coverage, before);
     assert!(!f.ui.get_timbre_visible());
 }
 

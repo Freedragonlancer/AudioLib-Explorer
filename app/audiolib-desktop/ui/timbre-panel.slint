@@ -2,6 +2,7 @@
 import { ComboBox, ListView, ScrollView } from "std-widgets.slint";
 import { Theme, ThemedLineEdit as LineEdit, ThemedCheckBox as CheckBox, ThemedSlider as Slider } from "theme.slint";
 
+import { StylePack, StyleInstaller } from "timbre-manager.slint";
 import { FavoriteStar } from "favorite-star.slint";
 import { ReferencePicker, TimbreReference } from "timbre-references.slint";
 
@@ -207,6 +208,8 @@ export component TimbrePanel inherits Rectangle {
     in property <float> dsp-fraction;
     in property <float> style-fraction;
     in property <string> style-coverage;
+    in property <StylePack> pack;
+    callback deploy(int);
     in property <bool> style-mode;
     in property <bool> show-map;
     in property <[TimbreStar]> stars;
@@ -343,6 +346,9 @@ export component TimbrePanel inherits Rectangle {
                         }
                         IndexMeter {title:"DSP 384";detail:root.coverage;ratio:root.dsp-fraction; tint: Theme.accent;}
                         IndexMeter {title:"Style 128";detail:root.style-coverage;ratio:root.style-fraction;tint:#38b7ad;}
+                        if !root.pack.ready || root.pack.busy || root.pack.note != "": StyleInstaller {
+                            chinese: root.chinese; pack: root.pack; deploy(action) => { root.deploy(action); }
+                        }
                         Rectangle { height: 1px; background: Theme.border; }
                         HorizontalLayout {
                             spacing: 6px * Theme.ui-scale;
