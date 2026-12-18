@@ -1,8 +1,8 @@
 # AudioLib Explorer 版本规范
 
-当前正式版为 **[1.7.1](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.1)**，于 2026-12-18 02:33:53 UTC（北京时间 10:33:53）发布。本次升 PATCH，更新 Style 128 安装、索引明细与缓存管理。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。正式提交与校验和见 [1.7.1 发布记录](Rust_Release_1.7.1.md)。
+当前正式版为 **[1.7.2](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.2)**，于 2026-12-18 09:15:06 UTC（北京时间 17:15:06）发布。本次升 PATCH，更新参考音编辑、Agent 工具和公开模型安装。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。模型兼容性、正式提交与校验和见 [1.7.2 发布记录](Rust_Release_1.7.2.md)。
 
-上一正式版为 **[1.7.0](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.0)**，于 2026-12-17 19:28:24 UTC（北京时间 2026-12-18 03:28:24）发布。本次升 MINOR，新增多模式近似声音查找、合成与再合成及桌面服务器升级入口。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。索引兼容性、正式提交及校验和见 [1.7.0 发布记录](Rust_Release_1.7.0.md)。
+上一正式版为 **[1.7.1](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.1)**，于 2026-12-18 02:33:53 UTC（北京时间 10:33:53）发布。本次升 PATCH，更新 Style 128 安装、索引明细与缓存管理。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。正式提交与校验和见 [1.7.1 发布记录](Rust_Release_1.7.1.md)。
 
 历史正式版为 **[1.6.1](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.6.1)**，于 2026-12-16 01:25:53 UTC（北京时间 09:25:53）发布。本次升 PATCH，优化桌面刷新、Waveform 绘制和 Agent 技能。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。正式提交、注释标签及校验和见 [1.6.1 发布记录](Rust_Release_1.6.1.md)。
 

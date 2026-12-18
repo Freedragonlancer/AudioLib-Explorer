@@ -12,6 +12,8 @@
 
 如需继续使用旧模型和旧索引，在客户端与服务端启动前都设置 `AUDIOLIB_STYLE_LEGACY=1`。远程使用建议两端同步升级，Docker 请替换镜像。详见[模型安装与验证](https://github.com/Freedragonlancer/AudioLib-Explorer/blob/v1.7.2/doc/Rust_Timbre_Search.md#安装与验证模型)。
 
+[下载 1.7.2](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.2) · [1.7.2 发布记录](Rust_Release_1.7.2.md)
+
 # 1.7.1 Style 128 安装与音色索引管理
 
 程序 1.7.1 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
