@@ -194,6 +194,8 @@ export component TimbrePanel inherits Rectangle {
     in property <bool> fixed-scope;
     in property <bool> dsp-running;
     in property <bool> style-running;
+    in property <string> style-metrics;
+    in property <bool> remote;
     in property <bool> command-pending;
     in-out property <bool> scoped;
     in-out property <bool> album-scope;
@@ -347,7 +349,15 @@ export component TimbrePanel inherits Rectangle {
                         }
                         IndexMeter {title:"DSP 384";detail:root.coverage;ratio:root.dsp-fraction; tint: Theme.accent;}
                         IndexMeter {title:"Style 128";detail:root.style-coverage;ratio:root.style-fraction;tint:#38b7ad;}
-                        if !root.pack.ready || root.pack.busy || root.pack.note != "": StyleInstaller {
+                        if root.style-running && root.style-metrics != "": Text {
+                            min-width: 0px; font-size: Theme.font(11.5); color: Theme.accent; wrap: word-wrap;
+                            text: root.paused ? (root.chinese ? "本机推理已暂停" : "Local inference paused") : root.style-metrics;
+                        }
+                        if root.remote: Text {
+                            min-width: 0px; font-size: Theme.font(11); color: Theme.dim; wrap: word-wrap;
+                            text: root.chinese ? "索引保存在服务器 · 客户端共享已建向量，只补建缺失片段" : "Shared server index · Clients encode missing clips only";
+                        }
+                        if !root.style-running || root.pack.busy: StyleInstaller {
                             chinese: root.chinese; pack: root.pack; deploy(action, link) => { root.deploy(action, link); }
                         }
                         Rectangle { height: 1px; background: Theme.border; }

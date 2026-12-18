@@ -48,6 +48,44 @@ fn ratio(c: &Coverage) -> f32 {
     }
     (c.indexed as f32 / c.total.max(1) as f32).min(1.)
 }
+fn device_metrics(work: &audiolib_remote::style::Work, cn: bool) -> String {
+    if work.backend == "idle" {
+        return String::new();
+    }
+    let speed = work.clips_per_second;
+    let mut text = if cn {
+        format!(
+            "{} · 本机已处理 {} 段 · {speed:.1} 段/秒",
+            work.backend, work.processed
+        )
+    } else {
+        format!(
+            "{} · {} local clips · {speed:.1} clips/s",
+            work.backend, work.processed
+        )
+    };
+    if let Some(g) = &work.gpu {
+        let label = if cn { "整卡显存" } else { "Board VRAM" };
+        text.push_str(&format!(
+            " · {label} {} / {} MiB · {}",
+            g.used_mib, g.total_mib, g.name
+        ));
+    } else if work.backend == "CUDA" {
+        text.push_str(if cn {
+            " · 显存读数不可用"
+        } else {
+            " · VRAM unavailable"
+        });
+    } else if work.fallback.is_some() {
+        text.push_str(if cn {
+            " · CUDA 不可用，自动回退"
+        } else {
+            " · CUDA unavailable, automatic fallback"
+        });
+    }
+    text
+}
+
 fn work_label(work: &audiolib_remote::style::Work, cn: bool, following: bool) -> String {
     let c = &work.coverage;
     if c.total == 0 && c.quiet > 0 {
@@ -141,6 +179,7 @@ impl Controller {
         if build {
             ui.set_style_fraction(0.);
         }
+        ui.set_style_metrics(Default::default());
         ui.set_style_indexing(build);
         ui.set_style_paused(false);
         ui.set_style_coverage(if build {
@@ -163,6 +202,7 @@ impl Controller {
                     let text =
                         work_label(work, cn, scope.is_some()) + &quiet_note(&work.coverage, cn);
                     let fraction = ratio(&work.coverage);
+                    let metrics = device_metrics(work, cn);
                     let c = app.clone();
                     let id = cancel.clone();
                     post(app.ui.clone(), move |ui| {
@@ -171,6 +211,7 @@ impl Controller {
                         {
                             ui.set_style_coverage(text.into());
                             ui.set_style_fraction(fraction);
+                            ui.set_style_metrics(metrics.into());
                         }
                     });
                 };

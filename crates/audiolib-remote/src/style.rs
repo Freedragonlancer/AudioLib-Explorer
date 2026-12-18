@@ -1,8 +1,12 @@
 // crates/audiolib-remote/src/style.rs
 //! Local inference only. Paths and native runtime identities are chosen on the client.
+mod cuda_pack;
+pub mod device;
 pub mod install;
+mod metrics;
 mod pipeline;
 use audiolib_core::{Error, Result, style::*};
+use device::Mode;
 use ort::{ep, session::Session, value::Tensor};
 pub(crate) use pipeline::retry_busy;
 use std::{path::PathBuf, sync::OnceLock};
@@ -22,27 +26,34 @@ pub struct Encoder {
     session: Session,
     automatic: bool,
     backend: &'static str,
+    fallback: Option<String>,
 }
+
+// ORT keeps the first native library for the process lifetime, even after a session closes.
+static LOADED: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
 impl Encoder {
     /// Load only the locally configured runtime. GPU can be required, disabled or selected automatically.
     pub fn open() -> Result<Self> {
-        Self::open_for(&std::env::var("AUDIOLIB_STYLE_DEVICE").unwrap_or_else(|_| "auto".into()))
+        Self::open_for(Mode::current()?)
     }
-    fn open_for(device: &str) -> Result<Self> {
+    /// Check inference with a fixed synthetic mel input, including Auto's actual fallback.
+    pub fn verify() -> Result<Self> {
+        Self::verify_for(Mode::current()?)
+    }
+    fn verify_for(mode: Mode) -> Result<Self> {
+        let mut encoder = Self::open_for(mode)?;
+        encoder.project(vec![-60.; audiolib_audio::timbre::style::FEATURES])?;
+        Ok(encoder)
+    }
+    fn needs_restart(cfg: &Runtime, mode: Mode) -> bool {
+        mode != Mode::Cpu
+            && LOADED.get().is_some_and(|loaded| {
+                loaded.as_ref().is_err() || loaded.as_ref().is_ok_and(|path| path != &cfg.library)
+            })
+    }
+    fn open_for(mode: Mode) -> Result<Self> {
         let root = install::directory()?;
-        let config = std::fs::read(root.join("runtime.json"))
-            .map_err(|_| fail("client model pack not configured / 请配置本机模型包"))?;
-        let cfg: Runtime = serde_json::from_slice(&config).map_err(fail)?;
-        if !root.is_absolute()
-            || !cfg.library.is_absolute()
-            || !cfg.library.is_file()
-            || [&cfg.cuda, &cfg.cudnn]
-                .into_iter()
-                .flatten()
-                .any(|v| !v.is_absolute())
-        {
-            return Err(fail("use absolute local runtime paths"));
-        }
+        let cfg = device::runtime(&root, mode)?;
         let path = root.join("style128.onnx");
         if std::fs::metadata(&path)?.len() != MODEL_BYTES as u64 {
             return Err(fail("wrong model size"));
@@ -51,20 +62,21 @@ impl Encoder {
         if !install::verified(&data, MODEL_BYTES, active_model()) {
             return Err(fail("model integrity check failed"));
         }
-        if !matches!(device, "auto" | "cuda" | "cpu") {
-            return Err(fail("choose auto, cuda or cpu"));
-        }
-        static RUNTIME: OnceLock<std::result::Result<(), String>> = OnceLock::new();
-        RUNTIME
+        let loaded = LOADED
             .get_or_init(|| {
                 ort::init_from(&cfg.library)
                     .map_err(|e| e.to_string())?
                     .with_name("AudioLibStyle")
                     .commit();
-                Ok(())
+                Ok(cfg.library.clone())
             })
             .as_ref()
             .map_err(fail)?;
+        if mode != Mode::Cpu && *loaded != cfg.library {
+            return Err(fail(
+                "Restart to load the selected runtime / 请重启客户端加载所选运行库",
+            ));
+        }
         let create = |gpu: bool| -> Result<Session> {
             let mut builder = Session::builder()
                 .map_err(fail)?
@@ -87,24 +99,31 @@ impl Encoder {
             }
             builder.commit_from_memory(&data).map_err(fail)
         };
-        if device != "cpu" {
+        let mut fallback = None;
+        if mode != Mode::Cpu {
             match create(true) {
                 Ok(session) => {
                     return Ok(Self {
                         session,
-                        automatic: device == "auto",
+                        automatic: mode == Mode::Auto,
                         backend: "CUDA",
+                        fallback: None,
                     });
                 }
-                Err(err) if device == "cuda" => return Err(err),
-                Err(_) => {}
+                Err(err) if mode == Mode::Cuda => return Err(err),
+                Err(err) => fallback = Some(err.to_string()),
             }
         }
         Ok(Self {
             session: create(false)?,
             automatic: false,
             backend: "CPU",
+            fallback,
         })
+    }
+    /// Why Auto used CPU. Explicit CPU selection has no fallback.
+    pub fn fallback(&self) -> Option<&str> {
+        self.fallback.as_deref()
     }
     /// Actual provider, after optional fallback.
     pub fn backend(&self) -> &'static str {
@@ -113,10 +132,16 @@ impl Encoder {
     /// Project the four hidden stages and quantize once, with no text encoder.
     pub fn encode(&mut self, encoded: &str) -> Result<Vector> {
         let values = audiolib_audio::timbre::style::unpack(encoded)?;
+        self.project(values)
+    }
+    fn project(&mut self, values: Vec<f32>) -> Result<Vector> {
         if self.automatic {
             match self.infer(values.clone()) {
                 Ok(v) => return Ok(v),
-                Err(_) => *self = Self::open_for("cpu")?,
+                Err(err) => {
+                    *self = Self::open_for(Mode::Cpu)?;
+                    self.fallback = Some(err.to_string());
+                }
             }
         }
         self.infer(values)
@@ -210,6 +235,12 @@ pub struct Work {
     pub skipped: u64,
     pub spectrum_bytes: u64,
     pub backend: &'static str,
+    /// Throughput of this client's accepted representatives.
+    pub clips_per_second: f64,
+    /// Current board usage when CUDA and NVIDIA telemetry are available.
+    pub gpu: Option<metrics::Gpu>,
+    /// Auto mode fallback reason, if any.
+    pub fallback: Option<String>,
 }
 fn alive(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Acquire) {
@@ -316,6 +347,9 @@ impl Target<'_> {
             skipped: 0,
             spectrum_bytes: 0,
             backend: "idle",
+            clips_per_second: 0.,
+            gpu: None,
+            fallback: None,
         };
         if scope.is_none() && work.coverage.indexed == work.coverage.total {
             return Ok(work);
@@ -323,6 +357,7 @@ impl Target<'_> {
         progress(&work);
         pipeline::run(self, scope, cancel, |queue| {
             let mut encoder: Option<Encoder> = None;
+            let mut meter = metrics::Meter::new();
             let mut after = 0;
             let mut checked = None;
             let mut last_coverage = Instant::now();
@@ -341,6 +376,7 @@ impl Target<'_> {
                         alive(cancel)?;
                         std::thread::sleep(Duration::from_millis(100));
                     }
+                    meter.reset(&mut work);
                     checked = None;
                 }
                 if let Some(job) = scope
@@ -401,6 +437,7 @@ impl Target<'_> {
                 if !batch.spectra.is_empty() {
                     if encoder.is_none() {
                         encoder = Some(Encoder::open()?);
+                        meter.reset(&mut work);
                     }
                     let encoder = encoder.as_mut().unwrap();
                     // A split file must finish before its continuation can be leased.
@@ -424,6 +461,8 @@ impl Target<'_> {
                     work.coverage.indexed += n;
                     work.coverage.total = work.coverage.total.max(work.coverage.indexed);
                     work.backend = encoder.backend();
+                    work.fallback = encoder.fallback().map(str::to_owned);
+                    meter.update(&mut work);
                 }
                 progress(&work);
             }
