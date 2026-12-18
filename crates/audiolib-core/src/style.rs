@@ -28,6 +28,8 @@ pub const MODEL_BYTES: usize = 58_365_325;
 pub const WIDTH: usize = 128;
 /// At most this many spectrograms are leased to a worker per request.
 pub const BATCH: usize = 8;
+/// Negotiated binary batches, also bounded by the maximum number of spectra per lease.
+pub const MAX_WIRE_BATCH: usize = 32;
 
 /// Reject foreign feature spaces before accepting or comparing any coordinates.
 pub fn check_model(key: &str) -> Result<()> {

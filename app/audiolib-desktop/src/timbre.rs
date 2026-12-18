@@ -520,10 +520,26 @@ impl Controller {
     fn index_command(
         self: &Arc<Self>,
         action: Action,
-        mut selection: Scope,
+        selection: Scope,
         session: Option<i64>,
         joint: bool,
         shortcut: Option<sidebar::Choice>,
+    ) {
+        self.index_choices(
+            action,
+            selection,
+            session,
+            joint,
+            shortcut.into_iter().collect(),
+        );
+    }
+    fn index_choices(
+        self: &Arc<Self>,
+        action: Action,
+        mut selection: Scope,
+        session: Option<i64>,
+        joint: bool,
+        choices: Vec<sidebar::Choice>,
     ) {
         let db = self.provider();
         let remote = self.remote_read_only();
@@ -543,16 +559,26 @@ impl Controller {
                 if !Arc::ptr_eq(&db, &app.provider()) || !app.available() {
                     return Err("Source changed".to_string());
                 }
-                if let Some(choice) = &shortcut {
+                for choice in &choices {
                     choice.validate(&db, cn)?;
                 }
+                let group = || {
+                    choices
+                        .iter()
+                        .map(sidebar::Choice::scope)
+                        .collect::<Vec<_>>()
+                };
                 if remote {
                     let ctx = app.remote_drag_source()?;
                     if !Arc::ptr_eq(&db, &app.provider()) {
                         return Err("Source changed".to_string());
                     }
                     return if action == Action::Build {
-                        ctx.client.timbre_build_selected(selection, session)
+                        if choices.len() > 1 {
+                            ctx.client.timbre_build_scopes(&group())
+                        } else {
+                            ctx.client.timbre_build_selected(selection, session)
+                        }
                     } else {
                         ctx.client.timbre_control(action)
                     }
@@ -580,9 +606,16 @@ impl Controller {
                     state.job = Some(Arc::downgrade(&index));
                     drop(state);
                     index
-                        .start_scoped(db.clone(), roots.clone(), selection, move |s| {
-                            local_file(s, &roots)
-                        })
+                        .start_scopes(
+                            db.clone(),
+                            roots.clone(),
+                            if choices.len() > 1 {
+                                group()
+                            } else {
+                                vec![selection]
+                            },
+                            move |s| local_file(s, &roots),
+                        )
                         .map_err(|e| e.to_string())
                 } else {
                     index
@@ -605,7 +638,13 @@ impl Controller {
                 .ok()
                 .filter(|p| p.running || joint)
                 .map(|p| {
-                    if let Some(id) = p.album_id {
+                    if p.scope_count > 1 {
+                        if cn {
+                            format!("已选 {} 个范围（去重）", p.scope_count)
+                        } else {
+                            format!("{} scopes · deduplicated", p.scope_count)
+                        }
+                    } else if let Some(id) = p.album_id {
                         db.get_album(id)
                             .map(|a| a.name)
                             .unwrap_or_else(|_| format!("#{id}"))
@@ -632,13 +671,13 @@ impl Controller {
                 }
                 match update {
                     Ok(p) => {
-                        if let Some(choice) = shortcut
+                        if let [choice] = choices.as_slice()
                             && p.folder_id == selection.folder_id
                             && p.album_id == selection.album_id
                             && p.error.is_none()
                             && !p.cancelled
                         {
-                            c.set_sidebar_choice(&ui, choice, true);
+                            c.set_sidebar_choice(&ui, choice.clone(), true);
                         }
                         let finished =
                             !p.running && (ui.get_timbre_indexing() || action == Action::Build);

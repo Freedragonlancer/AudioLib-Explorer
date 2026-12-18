@@ -65,6 +65,7 @@ fn version(file: &File, source: &Source) -> Result<i64> {
 struct Plan {
     roots: Vec<PathBuf>,
     scope: Scope,
+    additional: Vec<Scope>,
 }
 
 struct Selection {
@@ -268,14 +269,43 @@ impl Index {
     where
         F: Fn(&Source) -> Result<File> + Send + Sync + 'static,
     {
-        scope.validate()?;
-        if let Some(id) = scope.folder_id {
-            db.get_folder(id)?;
+        self.start_scopes(db, roots, vec![scope], open)
+    }
+    /// Resolve a nonempty union under one lease. Only a single explicit empty scope means all.
+    pub fn start_scopes<F>(
+        self: &Arc<Self>,
+        db: Arc<SqliteProvider>,
+        roots: Vec<PathBuf>,
+        scopes: Vec<Scope>,
+        open: F,
+    ) -> Result<Progress>
+    where
+        F: Fn(&Source) -> Result<File> + Send + Sync + 'static,
+    {
+        let Some((&first, rest)) = scopes.split_first() else {
+            return Err(Error::Validation("Empty indexing selection".into()));
+        };
+        if scopes.len() > 256 || (scopes.len() > 1 && scopes.iter().any(|s| !s.selected())) {
+            return Err(Error::Validation(
+                "Invalid indexing selection (maximum 256 scopes)".into(),
+            ));
         }
-        if let Some(id) = scope.album_id {
-            db.get_album(id)?;
+        for scope in &scopes {
+            scope.validate()?;
+            if let Some(id) = scope.folder_id {
+                db.get_folder(id)?;
+            }
+            if let Some(id) = scope.album_id {
+                db.get_album(id)?;
+            }
         }
+        let scope = first;
+        let additional = rest.to_vec();
         let lease = self.reserve(scope)?;
+        self.progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .scope_count = scopes.len() * usize::from(first.selected());
         let me = self.clone();
         let started = std::thread::Builder::new()
             .name("timbre-index".into())
@@ -285,7 +315,11 @@ impl Index {
                     lease,
                     open,
                     &AtomicBool::new(false),
-                    &Plan { roots, scope },
+                    &Plan {
+                        roots,
+                        scope,
+                        additional,
+                    },
                 );
             });
         if let Err(err) = started {
@@ -347,7 +381,11 @@ impl Index {
             self.reserve(scope)?,
             open,
             cancel,
-            &Plan { roots, scope },
+            &Plan {
+                roots,
+                scope,
+                additional: Vec::new(),
+            },
         )
     }
     /// Run an explicitly requested local joint job. Keep the provider borrowed until both
@@ -375,7 +413,17 @@ impl Index {
             let build = std::thread::Builder::new()
                 .name("timbre-index".into())
                 .spawn_scoped(threads, move || {
-                    self.run(db, lease, open, cancel, &Plan { roots, scope })
+                    self.run(
+                        db,
+                        lease,
+                        open,
+                        cancel,
+                        &Plan {
+                            roots,
+                            scope,
+                            additional: Vec::new(),
+                        },
+                    )
                 })
                 .inspect_err(|_| {
                     self.progress
@@ -452,7 +500,16 @@ impl Index {
         plan: &Plan,
     ) -> Result<()> {
         self.checkpoint(external)?;
-        let ids = Arc::new(db.timbre_plan(&plan.roots, plan.scope, &self.cancel)?);
+        let mut ids = db.timbre_plan(&plan.roots, plan.scope, &self.cancel)?;
+        if !plan.additional.is_empty() {
+            let mut union = std::collections::BTreeSet::from_iter(ids);
+            for &other in &plan.additional {
+                self.checkpoint(external)?;
+                union.extend(db.timbre_plan(&plan.roots, other, &self.cancel)?);
+            }
+            ids = union.into_iter().collect();
+        }
+        let ids = Arc::new(ids);
         let mut conn = self.connection()?;
         {
             let mut status = self.progress.lock().unwrap_or_else(|e| e.into_inner());

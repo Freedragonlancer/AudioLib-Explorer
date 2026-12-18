@@ -734,6 +734,67 @@ fn coverage_ignores_indexed_files_without_representatives() {
 }
 
 #[test]
+fn combined_folder_and_album_exclude_unselected_files_in_both_channels() {
+    let (dir, db) = fixture();
+    let root = dir.path().join("clips");
+    for name in ["wood", "water", "outside"] {
+        fs::create_dir(root.join(name)).unwrap();
+        sample(&root.join(name).join(format!("{name}.wav")), &[310.]);
+    }
+    ScanService::new(db.clone())
+        .scan(
+            &root,
+            &ScanOptions::default(),
+            &ScanCancellation::default(),
+            |_| {},
+        )
+        .unwrap();
+    let files = db.timbre_sources(None).unwrap();
+    let album = |name: &str| {
+        let id = files.iter().find(|s| s.path.ends_with(name)).unwrap().id;
+        Scope {
+            album_id: Some(db.get_audio(id).unwrap().album_id.unwrap()),
+            folder_id: None,
+        }
+    };
+    let wood = Scope {
+        folder_id: Some(
+            db.find_folder_by_path(&root.join("wood"))
+                .unwrap()
+                .unwrap()
+                .id,
+        ),
+        album_id: None,
+    };
+    let index = db.timbre(None).unwrap();
+    let choices = vec![wood, album("wood.wav"), album("water.wav")];
+    for expected in [2, 0] {
+        let p = index
+            .start_scopes(db.clone(), vec![root.clone()], choices.clone(), open)
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while index.control(Action::Status).unwrap().running {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let done = index.control(Action::Status).unwrap();
+        assert_eq!(p.job, done.job);
+        assert_eq!(
+            (
+                done.scope_count,
+                done.total,
+                done.checked,
+                done.updated,
+                done.indexed
+            ),
+            (3, 2, 2, expected, 2)
+        );
+        let job = done.job.as_deref().unwrap();
+        assert_eq!(index.style_status_in(Some(job)).unwrap().total, 2);
+    }
+}
+
+#[test]
 fn selected_folder_limits_both_channels_without_purging_sibling() {
     let (dir, db) = fixture();
     let cancel = AtomicBool::new(false);

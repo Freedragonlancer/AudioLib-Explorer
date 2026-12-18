@@ -188,6 +188,8 @@ export component TimbrePanel inherits Rectangle {
     in property <bool> can-manage;
     in property <bool> shortcuts-enabled;
     callback manage(TimbreScope, bool);
+    callback scope-action(int);
+    in property <bool> allow-build;
     callback settings();
     private property <bool> inline-count: root.width >= 890px * Theme.ui-scale;
     private property <bool> request-count: true;
@@ -342,8 +344,8 @@ export component TimbrePanel inherits Rectangle {
                             if root.speed != "" && root.wide: Text {text: root.speed; color:Theme.dim; font-size:Theme.font(11);vertical-alignment:center;}
                             if root.dsp-running && !root.style-running: Tool { label:root.chinese ? "接入 Style" : "Join Style"; enabled:!root.command-pending; width:80px * Theme.ui-scale; clicked=>{root.act(34,0);} }
                             Tool {label:root.chinese ? "刷新" : "Refresh";width:76px * Theme.ui-scale; enabled:!root.command-pending; clicked => {root.act(10,0);} }
-                            if !root.indexing: Tool {label:root.style-mode && !root.scoped && !root.album-scope ? (root.chinese ? "仅补建 Style" : "Style only") : (root.chinese ? "仅建 DSP" : "DSP only");width:112px * Theme.ui-scale;enabled:!root.command-pending; clicked => {root.act(11,0);} }
-                            if !root.indexing: Tool {label:root.chinese ? "联合建库 / 续建" : "Build / resume both";primary:true; width:154px * Theme.ui-scale;enabled:!root.command-pending;clicked => {root.act(32,0);} }
+                            if !root.indexing: Tool {label:root.style-mode && !root.scoped && !root.album-scope ? (root.chinese ? "仅补建 Style" : "Style only") : (root.chinese ? "仅建 DSP" : "DSP only");width:112px * Theme.ui-scale;enabled:!root.command-pending; clicked => {if !root.scoped && !root.album-scope {root.scope-action(root.style-mode ? 5 : 4);}else{root.act(11,0);}} }
+                            if !root.indexing: Tool {label:root.chinese ? "联合建库 / 续建" : "Build / resume both";primary:true; width:154px * Theme.ui-scale;enabled:!root.command-pending;clicked => {if !root.scoped && !root.album-scope {root.scope-action(4);}else{root.act(32,0);}} }
                             if root.indexing: Tool {label:root.paused ? (root.chinese ? "继续" : "Resume") : (root.chinese ? "暂停" : "Pause");primary:true;enabled:!root.command-pending; width:86px * Theme.ui-scale;clicked => {root.act(root.paused ? 13 : 12,0);} }
                             if root.indexing: Tool {label:root.chinese ? "停止建库" : "Stop build";width:96px * Theme.ui-scale;enabled:!root.command-pending;clicked => {root.act(14,0);} }
                         }
@@ -361,18 +363,35 @@ export component TimbrePanel inherits Rectangle {
                             chinese: root.chinese; pack: root.pack; deploy(action, link) => { root.deploy(action, link); }
                         }
                         Rectangle { height: 1px; background: Theme.border; }
-                        HorizontalLayout {
-                            spacing: 6px * Theme.ui-scale;
-                            Text {
-                                text: (root.chinese ? "本机启用范围  " : "Enabled on this device  ") + root.scopes.length
-                                    + (root.shortcuts-enabled ? "" : (root.chinese ? " · 右键管理已关闭" : " · Shortcuts off"));
-                                color: Theme.ink; font-size: Theme.font(12); font-weight: 600;
-                                horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                        Rectangle {
+                            height: (root.wide ? 28px : 62px) * Theme.ui-scale;
+                            HorizontalLayout {
+                                width: parent.width; height: 28px * Theme.ui-scale; y: 0px;
+                                spacing: 6px * Theme.ui-scale;
+                                Text {
+                                    text: (root.chinese ? "本机启用范围  " : "Enabled on this device  ") + root.scopes.length
+                                        + (root.shortcuts-enabled ? "" : (root.chinese ? " · 右键管理已关闭" : " · Shortcuts off"));
+                                    color: Theme.ink; font-size: Theme.font(12); font-weight: 600; min-width: 0px;
+                                    horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
+                                }
+                                if root.wide: Rectangle { width: actions.width; }
+                                Tool { label: root.chinese ? "索引设置" : "Settings"; width: 82px * Theme.ui-scale; clicked => { root.settings(); } }
                             }
-                            Tool { label: root.chinese ? "索引设置" : "Settings"; width: 82px * Theme.ui-scale; clicked => { root.settings(); } }
+                            actions := HorizontalLayout {
+                                width: root.wide ? 450px * Theme.ui-scale : parent.width;
+                                height: 28px * Theme.ui-scale;
+                                x: root.wide ? parent.width - self.width - 88px * Theme.ui-scale : 0px;
+                                y: root.wide ? 0px : 34px * Theme.ui-scale;
+                                spacing: 6px * Theme.ui-scale;
+                                Tool { label:root.chinese ? "+ 路径" : "+ Folder"; horizontal-stretch:1; enabled:root.can-manage && !root.busy; clicked=>{root.scope-action(1);} }
+                                Tool { label:root.chinese ? "+ 专辑" : "+ Album"; horizontal-stretch:1; enabled:root.can-manage && !root.busy; clicked=>{root.scope-action(2);} }
+                                Tool { label:root.chinese ? "统一建库 / 续建" : "Build / resume selected"; horizontal-stretch: 2; active:root.scopes.length>0;
+                                    enabled:root.can-manage && !root.busy && root.scopes.length>0; clicked=>{root.scope-action(3);} }
+                                Tool { label:root.chinese ? "全库索引…" : "Full library…"; horizontal-stretch:1.4; enabled:root.allow-build && !root.busy; clicked=>{root.scope-action(4);} }
+                            }
                         }
                         if root.scopes.length == 0: Text {
-                            text: root.chinese ? "在左侧右键点击目录或音效库专辑，选择「音色特征索引」以启用。" : "Right-click a folder or album in the sidebar to enable timbre indexing.";
+                            text: root.chinese ? (root.shortcuts-enabled ? "添加已入库的路径或专辑，也可从左侧右键快捷添加。" : "在「索引设置」中开启侧栏音色索引后可管理范围。") : (root.shortcuts-enabled ? "Add a folder or album here or from the sidebar." : "Enable sidebar indexing in Settings to manage scopes.");
                             color: Theme.dim; font-size: Theme.font(11); wrap: word-wrap;
                         }
                         for scope in root.scopes: HorizontalLayout {

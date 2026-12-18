@@ -1383,6 +1383,25 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
             );
         }
         if chinese {
+            ui.set_sidebar_index_ready(true);
+            ui.set_sidebar_index_enabled(true);
+            ui.set_index_candidates(ModelRc::new(VecModel::from(vec![crate::TimbreScope {
+                folder: true,
+                scope_id: "17".into(),
+                identity: "/Library/Foley/Footsteps".into(),
+                inherited: false,
+            }])));
+            ui.set_index_picker(1);
+            paint();
+            crate::ui_scale_tests::save_snapshot(&ui, "scope-picker.png");
+            ui.set_index_picker(0);
+            ui.set_index_all_warning(true);
+            ui.set_sidebar_index_prompt("全库 · 所有可访问的目录和专辑".into());
+            paint();
+            crate::ui_scale_tests::save_snapshot(&ui, "scope-warning.png");
+            ui.set_sidebar_index_prompt("".into());
+            ui.set_index_all_warning(false);
+            paint();
             click_label(&ui, "索引设置");
             assert!(ui.get_settings_visible());
             assert_eq!(ui.get_settings_page(), 2);
