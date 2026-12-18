@@ -27,6 +27,8 @@ export { AiSuggestion }
 import { TimbreRow, TimbrePanel, TimbreStar, TimbreLink, TimbreOverview, TimbreScope } from "timbre-panel.slint";
 import { TimbreReference } from "timbre-references.slint";
 export { TimbreReference }
+import { TimbreManager, IndexedLocation, IndexInventoryView, StylePack } from "timbre-manager.slint";
+export { IndexedLocation, IndexInventoryView, StylePack }
 export { TimbreRow, TimbreStar, TimbreLink, TimbreOverview, TimbreScope }
 // Exported so tests can exercise non-default scales; the desktop does not touch it yet.
 export { Theme }
@@ -1766,6 +1768,20 @@ export component AppWindow inherits Window {
     in-out property <bool> timbre-paused;
     in-out property <string> timbre-coverage;
     in property <TimbreOverview> timbre-overview;
+    in property <StylePack> style-pack;
+    in property <IndexInventoryView> index-inventory;
+    in property <bool> inventory-loading;
+    callback index-management(int);
+    callback style-deploy(int);
+    out property <bool> index-manager-open: root.library-visible && root.sm-active && !root.sm-local-form
+        && (root.remote-mode ? root.sm-server && (root.sm-page == 1 || root.sm-page == 3) : !root.sm-server && root.sm-local-page <= 1);
+    out property <bool> index-manageable: root.index-manager-open && !root.index-command-pending && !root.library-busy && !root.ds-applying
+        && (!root.remote-mode || (root.sm-manageable && root.server-can-manage));
+    Timer {
+        running: root.index-manager-open && root.timbre-indexing && !root.timbre-visible && !root.index-command-pending;
+        interval: 1500ms;
+        triggered => { root.index-management(33); }
+    }
     in property <[TimbreScope]> timbre-scopes;
     callback manage-timbre-scope(TimbreScope, bool);
     in-out property <string> timbre-message;
@@ -6084,6 +6100,7 @@ main-scroll := ScrollView {
         show-map: root.timbre-map; stars: root.timbre-stars; links: root.timbre-links;
         rotate(x,y) => {root.timbre-rotate(x,y);}
         indexing: root.timbre-indexing || root.style-indexing;
+        pack: root.style-pack; deploy(action) => { root.style-deploy(action); }
         dsp-running: root.timbre-indexing;
         style-running: root.style-indexing;
         paused: root.timbre-paused || root.style-paused;
@@ -7890,8 +7907,23 @@ main-scroll := ScrollView {
                                                     }
                                                 }
                                             }
+                                            if !root.remote-mode && root.sm-local-page == 0: TimbreManager {
+                                                chinese: root.chinese; locations: true; remote: root.remote-mode;
+                                                data: root.index-inventory; loading: root.inventory-loading;
+                                                requested(action) => { root.index-management(action); }
+                                            }
                                             // Local Tab 1 (Repair & covers) / Server Cache Tab 0 (Overview & covers).
                                             if (!root.remote-mode && root.sm-local-page == 1) || (root.remote-mode && root.sm-cache-page == 0): VerticalLayout { spacing: 10px * Theme.ui-scale;
+                                                if !root.remote-mode: TimbreManager {
+                                                    chinese: root.chinese; locations: false; remote: root.remote-mode;
+                                                    data: root.index-inventory; loading: root.inventory-loading;
+                                                    requested(action) => { root.index-management(action); }
+                                                    pack: root.style-pack; deploy(action) => { root.style-deploy(action); }
+                                                    can-change: root.index-manageable;
+                                                    running: root.timbre-indexing || root.style-indexing;
+                                                    paused: root.timbre-paused || root.style-paused;
+                                                    job: root.timbre-indexing ? root.timbre-coverage : root.style-coverage;
+                                                }
                                                 if root.remote-mode: SettingsCard { card-padding: 10px * Theme.ui-scale; card-spacing: 4px * Theme.ui-scale;
                                                     Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); color: Theme.text(7, 1, Theme.dim); text: root.chinese ? "扫描请到「目录与扫描」页。" : "Scans are on the Roots and scans page."; }
                                                 }
@@ -8262,8 +8294,8 @@ main-scroll := ScrollView {
                                     SettingsAction { text-module: 7; primary: true; enabled: root.sm-pending-select == -2 && !root.ds-applying && !root.library-busy; label: root.ds-applying ? (root.chinese ? "保存中…" : "Saving…") : (root.sm-new ? (root.chinese ? "保存为新服务器" : "Save new server") : (root.chinese ? "保存" : "Save")); clicked => { root.sm-save-requested(); } }
                                 }
                             }
-                            if root.library-visible && root.sm-server && root.sm-page == 3: server-database-scroll := ScrollView { width: parent.width; height: parent.height; viewport-width: self.visible-width;
-                                VerticalLayout { padding-right: root.vertical-scrollbar-inset; spacing: 10px * Theme.ui-scale; alignment: start;
+                            if root.library-visible && root.sm-server && root.sm-page == 3: server-database-scroll := ScrollView { width: parent.width; height: parent.height; viewport-width: self.visible-width; viewport-height: database-body.preferred-height;
+                                database-body := VerticalLayout { width: server-database-scroll.visible-width; height: self.preferred-height; padding-bottom: 10px * Theme.ui-scale; padding-right: root.vertical-scrollbar-inset; spacing: 10px * Theme.ui-scale; alignment: start;
                                     if !root.sm-active || !root.remote-mode: SettingsCard {
                                         SettingsSectionHeader {
                                             text-module: 7;
@@ -8294,7 +8326,17 @@ main-scroll := ScrollView {
                                             }
                                             if root.sm-db-busy || root.sm-db-message != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); color: Theme.text(7, 6, Theme.accent); text: root.sm-db-busy ? (root.chinese ? "正在与服务器通信…" : "Contacting server…") : root.sm-db-message; }
                                         }
-                                        SettingsCard { card-padding: 10px * Theme.ui-scale; card-spacing: 7px * Theme.ui-scale;
+                                        TimbreManager {
+                                            chinese: root.chinese; locations: false; remote: root.remote-mode;
+                                            data: root.index-inventory; loading: root.inventory-loading;
+                                            requested(action) => { root.index-management(action); }
+                                            pack: root.style-pack; deploy(action) => { root.style-deploy(action); }
+                                            can-change: root.index-manageable;
+                                            running: root.timbre-indexing || root.style-indexing;
+                                            paused: root.timbre-paused || root.style-paused;
+                                            job: root.timbre-indexing ? root.timbre-coverage : root.style-coverage;
+                                        }
+                                        SettingsCard { min-height: self.preferred-height; card-padding: 10px * Theme.ui-scale; card-spacing: 7px * Theme.ui-scale;
                                             SettingsSectionHeader {
                                                 text-module: 7;
                                                 title: root.chinese ? "服务器波形与后台读取" : "Server Waveforms and background reads";
@@ -8305,67 +8347,75 @@ main-scroll := ScrollView {
                                                 CheckBox { text-module: 7; horizontal-stretch: 1; wrap: true; enabled: root.sm-db-can-change && !root.sm-db-busy; checked <=> root.sm-db-stat; text: root.chinese ? "试听起始 3 秒暂缓波形文件属性读取" : "Defer Waveform file stats for 3 s on playback"; toggled => { root.sm-stat-setting(self.checked ? 1 : 0); } }
                                                 SettingsAction { text-module: 7; subtle: true; enabled: root.sm-db-can-change && !root.sm-db-busy; label: root.chinese ? "使用配置值" : "Use config"; clicked => { root.sm-stat-setting(-1); } }
                                             }
-                                            if root.sm-wave-supported: VerticalLayout { spacing: 6px * Theme.ui-scale;
-                                                sm-wave-pregenerate-check := CheckBox { text-module: 7;
-                                                    wrap: true;
-                                                    enabled: root.sm-wave-can-change && !root.sm-wave-busy;
-                                                    text: root.chinese ? "服务器预生成列表波形" : "Pre-generate list Waveforms on the server";
-                                                    checked <=> root.sm-wave-pregenerate;
-                                                    toggled => { root.sm-wave-pregenerate-requested(self.checked); }
-                                                }
-                                                SettingsHint { text-module: 7; font-size: Theme.font(10.5);
-                                                    text: (root.chinese ? "服务器设置 pregenerate_list_waveforms：开启后服务器以最低优先级为全库补齐缩略波形（NAS 会保持唤醒），试听和扫描时让路；关闭时只计算客户端请求的行。" : "Server setting pregenerate_list_waveforms: when on, the server fills in thumbnails for the whole library at the lowest priority (the NAS stays awake), yielding to auditions and scans; when off it only computes rows clients ask for.") + (root.sm-wave-can-change ? "" : (root.chinese ? " 服务器不允许本机修改，只能查看。" : " The server does not allow this PC to change it; view only."));
-                                                }
-                                                if root.sm-wave-status != "": Text { text: root.sm-wave-status; color: root.sm-wave-error ? Theme.text(7, 9, Theme.warning) : Theme.text(7, 1, Theme.dim); font-size: Theme.font(11); wrap: word-wrap; }
-                                                if root.sm-wave-message != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); color: Theme.text(7, 8, Theme.warning); text: root.sm-wave-message; }
-                                                if root.sm-wc-visible: Rectangle {
-                                                    background: Theme.trough;
-                                                    border-radius: 7px * Theme.ui-scale;
-                                                    border-width: 1px;
-                                                    border-color: Theme.border;
-                                                    VerticalLayout { padding: 9px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
-                                                        HorizontalLayout { spacing: 8px * Theme.ui-scale;
-                                                            Text { horizontal-stretch: 1; text: root.chinese ? "波形缓存" : "Waveform cache"; color: Theme.text(7, 0, Theme.ink); font-size: Theme.font(12.5); font-weight: 600; vertical-alignment: center; }
-                                                            Text { text: (root.chinese ? "状态：" : "State: ") + root.sm-wc-run-state; color: Theme.text(7, 1, Theme.dim); font-size: Theme.font(11); vertical-alignment: center; }
-                                                        }
-                                                        Rectangle { height: 7px * Theme.ui-scale; border-radius: 3.5px * Theme.ui-scale; background: Theme.raised; border-width: 1px; border-color: Theme.border;
-                                                            accessible-role: progress-indicator; accessible-value: Math.round(max(0, min(1, root.sm-wc-progress)) * 100) + "%";
-                                                            Rectangle { x: 0px; y: 0px; height: parent.height; width: parent.width * max(0, min(1, root.sm-wc-progress)); border-radius: 3.5px * Theme.ui-scale; background: Theme.accent; }
-                                                        }
-                                                        if root.sm-wc-progress-text != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); text: root.sm-wc-progress-text; }
-                                                        if root.sm-wc-rate-text != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); text: root.sm-wc-rate-text; }
-                                                        if root.sm-wc-job-text != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); text: root.sm-wc-job-text; }
-                                                        if root.sm-wc-last-error != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); color: Theme.text(7, 9, Theme.warning); text: root.sm-wc-last-error; }
-                                                        if root.sm-wc-confirm == 0 && root.sm-wc-jobs && (root.sm-wc-offers-missing || root.sm-wc-offers-failed || root.sm-wc-offers-rebuild): HorizontalLayout { spacing: 6px * Theme.ui-scale;
-                                                            if root.sm-wc-offers-missing: SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && !root.sm-wc-job-active; label: root.chinese ? "补齐缺失" : "Fill missing"; clicked => { root.sm-wc-job-requested(0); } }
-                                                            if root.sm-wc-offers-failed: SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && !root.sm-wc-job-active && root.sm-wc-has-failed; label: root.chinese ? "重试失败" : "Retry failed"; clicked => { root.sm-wc-job-requested(1); } }
-                                                            if root.sm-wc-offers-rebuild: SettingsAction { text-module: 7; flexible: true; min-width: 0px; danger: true; enabled: root.sm-wc-ready && !root.sm-wc-job-active; label: root.chinese ? "全部重建…" : "Rebuild all…"; clicked => { root.sm-wc-confirm = 1; } }
-                                                        }
-                                                        if root.sm-wc-confirm == 0: HorizontalLayout { spacing: 6px * Theme.ui-scale;
-                                                            SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && !root.sm-wc-paused && (!root.sm-wc-jobs || root.sm-wc-job-active); label: root.chinese ? "暂停" : "Pause"; clicked => { root.sm-wc-control-requested(0); } }
-                                                            SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && root.sm-wc-paused; label: root.chinese ? "继续" : "Resume"; clicked => { root.sm-wc-control-requested(1); } }
-                                                            if root.sm-wc-jobs: SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && root.sm-wc-job-active; label: root.chinese ? "停止" : "Stop"; clicked => { root.sm-wc-control-requested(2); } }
-                                                        }
-                                                        if root.sm-wc-confirm == 0 && root.sm-wave-busy: Label { text-module: 7; wrap: word-wrap; text: root.chinese ? "处理中…" : "Working…"; }
-                                                        if root.sm-wc-confirm == 1 || root.sm-wc-confirm == 2: SettingsDangerConfirm { text-module: 7;
-                                                            message: root.sm-wc-confirm == 1 ? (root.chinese ? "全部重建会先清空服务器上本库的全部列表缩略波形缓存，再重新读取所有文件生成。确定要继续吗？" : "Rebuild all first clears this library's whole list thumbnail Waveform cache on the server, then reads every file again. Continue?") : (root.chinese ? "再次确认：现有缓存将被清空，服务器会重新读取所有文件，NAS 会长时间保持唤醒。" : "Confirm again: the existing cache is cleared and the server re-reads every file; the NAS stays awake for a long time.");
-                                                            HorizontalLayout { spacing: 6px * Theme.ui-scale;
-                                                                SettingsAction { text-module: 7; danger: true; enabled: root.sm-wc-ready && !root.sm-wc-job-active; label: root.sm-wc-confirm == 1 ? (root.chinese ? "继续…" : "Continue…") : (root.chinese ? "确认全部重建" : "Rebuild all"); clicked => { if root.sm-wc-confirm == 1 { root.sm-wc-confirm = 2; } else { root.sm-wc-confirm = 0; root.sm-wc-rebuild-confirmed(); } } }
-                                                                SettingsAction { text-module: 7; label: root.chinese ? "取消" : "Cancel"; clicked => { root.sm-wc-confirm = 0; } }
-                                                                Rectangle { horizontal-stretch: 1; }
-                                                            }
-                                                        }
-                                                        if root.sm-wc-jobs && root.sm-wc-rate-setting: HorizontalLayout { height: 32px * Theme.ui-scale; vertical-stretch: 0; spacing: 6px * Theme.ui-scale;
-                                                            Label { text-module: 7; vertical-stretch: 0; vertical-alignment: center; text: root.chinese ? "生成限速（文件/秒）" : "Rate limit (files/s)"; }
-                                                            LineEdit { text-module: 7; min-width: 96px * Theme.ui-scale; max-width: 96px * Theme.ui-scale; horizontal-stretch: 0; height: 32px * Theme.ui-scale; enabled: root.sm-wc-ready; input-label: root.chinese ? "生成限速" : "Rate limit"; placeholder-text: root.chinese ? "默认" : "default"; text <=> root.sm-wc-rate-draft; accepted => { root.sm-wc-rate-requested(root.sm-wc-rate-draft); } }
-                                                            SettingsAction { text-module: 7; enabled: root.sm-wc-ready; label: root.chinese ? "应用" : "Apply"; clicked => { root.sm-wc-rate-requested(root.sm-wc-rate-draft); } }
-                                                            Label { text-module: 7; horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; text: root.chinese ? "1–1000，留空 = 恢复默认" : "1–1000, empty = default"; color: Theme.text(7, 2, Theme.muted); font-size: Theme.font(10); }
-                                                        }
-                                                        if !root.sm-wc-can-manage: SettingsHint { text-module: 7; font-size: Theme.font(10); text: root.chinese ? "服务器不允许本机管理波形缓存（manage_mode），只能查看。" : "The server does not allow this PC to manage the Waveform cache (manage_mode); view only."; }
-                                                    }
-                                                }
+                                            if root.sm-wave-supported: CheckBox { text-module: 7;
+                                                wrap: true;
+                                                enabled: root.sm-wave-can-change && !root.sm-wave-busy;
+                                                text: root.chinese ? "服务器预生成列表波形" : "Pre-generate list Waveforms on the server";
+                                                checked <=> root.sm-wave-pregenerate;
+                                                toggled => { root.sm-wave-pregenerate-requested(self.checked); }
+                                            }
+                                            if root.sm-wave-supported: SettingsHint {
+                                                height: self.preferred-height;
+                                                text-module: 7; font-size: Theme.font(10.5);
+                                                text: (root.chinese ? "开启后，服务器在空闲时补齐列表波形，可能使 NAS 保持唤醒。关闭后，只生成客户端请求的波形。" : "Fill in list Waveforms when idle. This can keep the NAS awake. Turn off to generate them on demand.")
+                                                    + (root.sm-wave-can-change ? "" : (root.chinese ? " 服务器仅允许本机查看。" : " Read-only on this device."));
+                                            }
+                                            if root.sm-wave-supported && root.sm-wave-status != "": Text {
+                                                height: self.preferred-height;
+                                                text: root.sm-wave-status; color: root.sm-wave-error ? Theme.text(7, 9, Theme.warning) : Theme.text(7, 1, Theme.dim); font-size: Theme.font(11); wrap: word-wrap;
+                                            }
+                                            if root.sm-wave-supported && root.sm-wave-message != "": Label {
+                                                height: self.preferred-height;
+                                                text-module: 7; wrap: word-wrap; font-size: Theme.font(11); color: Theme.text(7, 8, Theme.warning); text: root.sm-wave-message;
                                             }
                                             if !root.sm-wave-supported: Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); color: root.sm-library-error ? Theme.text(7, 9, Theme.warning) : Theme.text(7, 2, Theme.muted); text: root.sm-library-loading ? (root.chinese ? "正在读取服务器的列表波形与波形缓存…" : "Loading the server list Waveforms and Waveform cache…") : root.sm-library-error ? root.sm-library-status : (root.chinese ? "此服务器未提供列表波形接口，无法管理波形缓存。" : "This server does not offer list Waveforms, so its Waveform cache cannot be managed."); }
+                                        }
+                                        if root.sm-wave-supported && root.sm-wc-visible: Rectangle {
+                                            height: wave-cache-body.preferred-height;
+                                            background: Theme.trough;
+                                            border-radius: 7px * Theme.ui-scale;
+                                            border-width: 1px;
+                                            border-color: Theme.border;
+                                            wave-cache-body := VerticalLayout { padding: 9px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
+                                                HorizontalLayout { spacing: 8px * Theme.ui-scale;
+                                                    Text { horizontal-stretch: 1; text: root.chinese ? "波形缓存" : "Waveform cache"; color: Theme.text(7, 0, Theme.ink); font-size: Theme.font(12.5); font-weight: 600; vertical-alignment: center; }
+                                                    Text { text: (root.chinese ? "状态：" : "State: ") + root.sm-wc-run-state; color: Theme.text(7, 1, Theme.dim); font-size: Theme.font(11); vertical-alignment: center; }
+                                                }
+                                                Rectangle { height: 7px * Theme.ui-scale; border-radius: 3.5px * Theme.ui-scale; background: Theme.raised; border-width: 1px; border-color: Theme.border;
+                                                    accessible-role: progress-indicator; accessible-value: Math.round(max(0, min(1, root.sm-wc-progress)) * 100) + "%";
+                                                    Rectangle { x: 0px; y: 0px; height: parent.height; width: parent.width * max(0, min(1, root.sm-wc-progress)); border-radius: 3.5px * Theme.ui-scale; background: Theme.accent; }
+                                                }
+                                                if root.sm-wc-progress-text != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); text: root.sm-wc-progress-text; }
+                                                if root.sm-wc-rate-text != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); text: root.sm-wc-rate-text; }
+                                                if root.sm-wc-job-text != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); text: root.sm-wc-job-text; }
+                                                if root.sm-wc-last-error != "": Label { text-module: 7; wrap: word-wrap; font-size: Theme.font(11); color: Theme.text(7, 9, Theme.warning); text: root.sm-wc-last-error; }
+                                                if root.sm-wc-confirm == 0 && root.sm-wc-jobs && (root.sm-wc-offers-missing || root.sm-wc-offers-failed || root.sm-wc-offers-rebuild): HorizontalLayout { spacing: 6px * Theme.ui-scale;
+                                                    if root.sm-wc-offers-missing: SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && !root.sm-wc-job-active; label: root.chinese ? "补齐缺失" : "Fill missing"; clicked => { root.sm-wc-job-requested(0); } }
+                                                    if root.sm-wc-offers-failed: SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && !root.sm-wc-job-active && root.sm-wc-has-failed; label: root.chinese ? "重试失败" : "Retry failed"; clicked => { root.sm-wc-job-requested(1); } }
+                                                    if root.sm-wc-offers-rebuild: SettingsAction { text-module: 7; flexible: true; min-width: 0px; danger: true; enabled: root.sm-wc-ready && !root.sm-wc-job-active; label: root.chinese ? "全部重建…" : "Rebuild all…"; clicked => { root.sm-wc-confirm = 1; } }
+                                                }
+                                                if root.sm-wc-confirm == 0: HorizontalLayout { spacing: 6px * Theme.ui-scale;
+                                                    SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && !root.sm-wc-paused && (!root.sm-wc-jobs || root.sm-wc-job-active); label: root.chinese ? "暂停" : "Pause"; clicked => { root.sm-wc-control-requested(0); } }
+                                                    SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && root.sm-wc-paused; label: root.chinese ? "继续" : "Resume"; clicked => { root.sm-wc-control-requested(1); } }
+                                                    if root.sm-wc-jobs: SettingsAction { text-module: 7; flexible: true; min-width: 0px; enabled: root.sm-wc-ready && root.sm-wc-job-active; label: root.chinese ? "停止" : "Stop"; clicked => { root.sm-wc-control-requested(2); } }
+                                                }
+                                                if root.sm-wc-confirm == 0 && root.sm-wave-busy: Label { text-module: 7; wrap: word-wrap; text: root.chinese ? "处理中…" : "Working…"; }
+                                                if root.sm-wc-confirm == 1 || root.sm-wc-confirm == 2: SettingsDangerConfirm { text-module: 7;
+                                                    message: root.sm-wc-confirm == 1 ? (root.chinese ? "全部重建会先清空服务器上本库的全部列表缩略波形缓存，再重新读取所有文件生成。确定要继续吗？" : "Rebuild all first clears this library's whole list thumbnail Waveform cache on the server, then reads every file again. Continue?") : (root.chinese ? "再次确认：现有缓存将被清空，服务器会重新读取所有文件，NAS 会长时间保持唤醒。" : "Confirm again: the existing cache is cleared and the server re-reads every file; the NAS stays awake for a long time.");
+                                                    HorizontalLayout { spacing: 6px * Theme.ui-scale;
+                                                        SettingsAction { text-module: 7; danger: true; enabled: root.sm-wc-ready && !root.sm-wc-job-active; label: root.sm-wc-confirm == 1 ? (root.chinese ? "继续…" : "Continue…") : (root.chinese ? "确认全部重建" : "Rebuild all"); clicked => { if root.sm-wc-confirm == 1 { root.sm-wc-confirm = 2; } else { root.sm-wc-confirm = 0; root.sm-wc-rebuild-confirmed(); } } }
+                                                        SettingsAction { text-module: 7; label: root.chinese ? "取消" : "Cancel"; clicked => { root.sm-wc-confirm = 0; } }
+                                                        Rectangle { horizontal-stretch: 1; }
+                                                    }
+                                                }
+                                                if root.sm-wc-jobs && root.sm-wc-rate-setting: HorizontalLayout { height: 32px * Theme.ui-scale; vertical-stretch: 0; spacing: 6px * Theme.ui-scale;
+                                                    Label { text-module: 7; vertical-stretch: 0; vertical-alignment: center; text: root.chinese ? "生成限速（文件/秒）" : "Rate limit (files/s)"; }
+                                                    LineEdit { text-module: 7; min-width: 96px * Theme.ui-scale; max-width: 96px * Theme.ui-scale; horizontal-stretch: 0; height: 32px * Theme.ui-scale; enabled: root.sm-wc-ready; input-label: root.chinese ? "生成限速" : "Rate limit"; placeholder-text: root.chinese ? "默认" : "default"; text <=> root.sm-wc-rate-draft; accepted => { root.sm-wc-rate-requested(root.sm-wc-rate-draft); } }
+                                                    SettingsAction { text-module: 7; enabled: root.sm-wc-ready; label: root.chinese ? "应用" : "Apply"; clicked => { root.sm-wc-rate-requested(root.sm-wc-rate-draft); } }
+                                                    Label { text-module: 7; horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; text: root.chinese ? "1–1000，留空 = 恢复默认" : "1–1000, empty = default"; color: Theme.text(7, 2, Theme.muted); font-size: Theme.font(10); }
+                                                }
+                                                if !root.sm-wc-can-manage: SettingsHint { text-module: 7; font-size: Theme.font(10); text: root.chinese ? "服务器不允许本机管理波形缓存（manage_mode），只能查看。" : "The server does not allow this PC to manage the Waveform cache (manage_mode); view only."; }
+                                            }
                                         }
                                     }
                                 }
@@ -8471,6 +8521,11 @@ main-scroll := ScrollView {
                                                     Rectangle { horizontal-stretch: 1; }
                                                 }
                                             }
+                                        }
+                                        if root.sm-active && root.remote-mode: TimbreManager {
+                                            chinese: root.chinese; locations: true; remote: root.remote-mode;
+                                            data: root.index-inventory; loading: root.inventory-loading;
+                                            requested(action) => { root.index-management(action); }
                                         }
                                         SettingsCard {
                                             SettingsSectionHeader {

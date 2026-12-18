@@ -5677,6 +5677,120 @@ fn wheel_scrolls_after_native_drag_consumes_mouse_release() {
     ui.hide().unwrap();
 }
 
+#[test]
+fn index_manager_routes_only_active_source_actions_and_keeps_the_waveform_footer_reachable() {
+    use crate::ui_scale_tests::{init_software_backend, save_snapshot};
+    init_software_backend();
+    let ui = AppWindow::new().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1067., 734.));
+    ui.set_chinese(true);
+    ui.set_sm_sources(source_rows(true));
+    ui.set_remote_mode(true);
+    ui.set_sm_can_manage(true);
+    ui.set_server_can_manage(true);
+    ui.set_sm_wave_supported(true);
+    ui.set_sm_db_stat_supported(true);
+    ui.set_sm_wave_can_change(true);
+    ui.set_sm_wc_visible(true);
+    ui.set_sm_wc_offers_missing(true);
+    ui.set_sm_wc_offers_failed(true);
+    ui.set_sm_wc_offers_rebuild(true);
+    ui.set_sm_db_legacy_supported(true);
+    ui.set_sm_wave_status("预生成进行中 · 已缓存 115357 / 1115376 · 缓存 561 / 640 MiB".into());
+    ui.set_sm_wc_jobs(true);
+    ui.set_sm_wc_job_active(true);
+    ui.set_sm_wc_can_manage(true);
+    ui.set_sm_wc_rate_setting(true);
+    ui.set_sm_wc_rate_draft("40".into());
+    ui.set_sm_wc_run_state("运行中".into());
+    ui.set_sm_wc_progress(0.18);
+    ui.set_sm_wc_progress_text("已缓存 115357 / 1115376 · 待生成 967368".into());
+    ui.set_sm_wc_rate_text("速度估算中（限速 40）· 预计剩余时间估算中".into());
+    ui.set_sm_wc_job_text("任务进行中 · 148008 / 1115376".into());
+    ui.set_sm_wc_last_error("AUDIO unexpected end of file · ".repeat(7).into());
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let events = commands.clone();
+    ui.on_index_management(move |action| events.borrow_mut().push(action));
+    let installs = Rc::new(RefCell::new(Vec::new()));
+    let events = installs.clone();
+    ui.on_style_deploy(move |action| events.borrow_mut().push(action));
+    let rate = Rc::new(RefCell::new(String::new()));
+    let input = rate.clone();
+    ui.on_sm_wc_rate_requested(move |value| *input.borrow_mut() = value.to_string());
+    let rows = ModelRc::new(VecModel::from(
+        (1..=7)
+            .map(|n| crate::IndexedLocation {
+                name: format!("Dogs {n}").into(),
+                path: format!("/Library/1_Boom/Dogs {n}").into(),
+                files: "118".into(),
+            })
+            .collect::<Vec<_>>(),
+    ));
+    ui.set_index_inventory(crate::IndexInventoryView {
+        folders: rows.clone(),
+        albums: rows,
+        summary: "1 个根目录 · 7 个专辑 · 826 个有效文件".into(),
+        dsp: "DSP 384    磁盘 320.6 MiB  ·  向量内存 91.2 MiB  ·  826 个文件".into(),
+        style: "Style 128    磁盘 84.1 MiB  ·  向量内存 5.6 MiB  ·  代表片段 904 / 904 · 近静音 2"
+            .into(),
+        cached: true,
+        ..Default::default()
+    });
+    ui.invoke_open_library(0);
+    ui.set_sm_selected(1);
+    ui.set_sm_page(3);
+    ui.show().unwrap();
+    let frame = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(300));
+    frame();
+    save_snapshot(&ui, "index-manager.png");
+    assert!(ui.get_index_manageable());
+    assert!(commands.borrow().contains(&0));
+    click_label(&ui, "释放内存");
+    assert_eq!(commands.borrow().last(), Some(&1));
+    ui.set_remote_writes_blocked(true);
+    assert!(!ui.get_index_manageable());
+    let count = commands.borrow().len();
+    click_label(&ui, "释放内存");
+    assert_eq!(commands.borrow().len(), count);
+    click_label(&ui, "下载并安装");
+    assert_eq!(*installs.borrow(), vec![1]);
+    ui.set_style_pack(crate::StylePack {
+        busy: true,
+        progress: 54,
+        ..Default::default()
+    });
+    frame();
+    click_label(&ui, "取消");
+    assert_eq!(*installs.borrow(), vec![1, 3]);
+    for _ in 0..2 {
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(660., 425.),
+            delta_x: 0.,
+            delta_y: -5000.,
+        });
+        frame();
+    }
+    save_snapshot(&ui, "index-waveform-footer.png");
+    click_label(&ui, "应用");
+    assert_eq!(rate.borrow().as_str(), "40");
+    ui.set_sm_page(1);
+    frame();
+    save_snapshot(&ui, "index-locations.png");
+    click_label(&ui, "音效库专辑 7");
+    ui.set_sm_selected(0);
+    frame();
+    assert!(!ui.get_index_manager_open());
+    assert!(!has_label(&ui, "释放内存"));
+    ui.set_remote_mode(false);
+    ui.set_sm_sources(source_rows(false));
+    ui.set_sm_local_page(1);
+    frame();
+    save_snapshot(&ui, "index-local.png");
+    assert!(ui.get_index_manager_open());
+    assert!(has_label(&ui, "释放内存"));
+    ui.hide().unwrap();
+}
+
 fn source_rows(server_active: bool) -> ModelRc<SourceRow> {
     ModelRc::new(VecModel::from(vec![
         SourceRow {

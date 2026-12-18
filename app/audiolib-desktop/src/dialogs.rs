@@ -197,6 +197,7 @@ pub enum FileKind {
     ExportDatabase,
     RelocateDatabase,
     Audio,
+    StyleModel,
     Image,
     JsonLines,
     Csv,
@@ -263,6 +264,7 @@ pub fn choose(
             "Library SQLite database (*.db)\0*.db\0All files\0*.*\0\0",
             "db",
         ),
+        (FileKind::StyleModel, _) => ("Style 128 (*.onnx)\0*.onnx\0\0", "onnx"),
         (FileKind::Audio, _) => (
             "WAV / BWF / FLAC / Ogg / MP3 / AIFF\0*.wav;*.bwf;*.flac;*.ogg;*.oga;*.mp3;*.aif;*.aiff\0\0",
             "wav",
@@ -300,6 +302,8 @@ pub fn choose(
         (FileKind::Database, true, false) => "Back up sound library",
         (FileKind::Database, false, true) => "选择音效库数据库",
         (FileKind::Database, false, false) => "Choose sound library database",
+        (FileKind::StyleModel, _, true) => "选择 Style 128 模型文件",
+        (FileKind::StyleModel, _, false) => "Select the Style 128 model",
         (FileKind::Audio, _, true) => "选择音频文件，修复文件引用",
         (FileKind::Audio, _, false) => "Choose audio to repair file reference",
         (FileKind::Image, _, true) => "选择专辑封面",
@@ -326,7 +330,9 @@ pub fn choose(
             FileKind::JsonLines | FileKind::Annotations => {
                 format!("AudioLib-annotations-{date}.jsonl")
             }
-            FileKind::Audio | FileKind::Image | FileKind::VendorTable => String::new(),
+            FileKind::Audio | FileKind::StyleModel | FileKind::Image | FileKind::VendorTable => {
+                String::new()
+            }
         };
         for (target, value) in file.iter_mut().zip(name.encode_utf16()) {
             *target = value;
@@ -399,6 +405,8 @@ pub fn choose(
         (FileKind::Database, true, false) => "Back up sound library",
         (FileKind::Database, false, true) => "选择音效库数据库",
         (FileKind::Database, false, false) => "Choose sound library database",
+        (FileKind::StyleModel, _, true) => "选择 Style 128 模型文件",
+        (FileKind::StyleModel, _, false) => "Select the Style 128 model",
         (FileKind::Audio, _, true) => "选择音频文件，修复文件引用",
         (FileKind::Audio, _, false) => "Choose audio to repair file reference",
         (FileKind::Image, _, true) => "选择专辑封面",
@@ -415,6 +423,7 @@ pub fn choose(
         | FileKind::NewLibrary
         | FileKind::ExportDatabase
         | FileKind::RelocateDatabase => "db\nsqlite\nsqlite3",
+        FileKind::StyleModel => "onnx",
         FileKind::Audio => "wav\nbwf\nflac\nogg\noga\nmp3\naif\naiff",
         FileKind::Image => "png\njpg\njpeg",
         FileKind::JsonLines => "jsonl",
@@ -433,7 +442,9 @@ pub fn choose(
             FileKind::JsonLines | FileKind::Annotations => {
                 format!("AudioLib-annotations-{date}.jsonl")
             }
-            FileKind::Audio | FileKind::Image | FileKind::VendorTable => String::new(),
+            FileKind::Audio | FileKind::StyleModel | FileKind::Image | FileKind::VendorTable => {
+                String::new()
+            }
         }
     } else {
         String::new()
