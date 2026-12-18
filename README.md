@@ -8,6 +8,8 @@
 
 **AI Agent** 可通过 CLI 查询音效库、分析波形、获取 WAV 原件或按帧截取的片段。配合 [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) 等端到端音频模型，可搭建覆盖选材、剪辑、分层混音和质检的[工程化声音制作管线](#ai-agent-与声音制作管线)。
 
+**[v1.7.2 更新](doc/Rust_Release_1.7.2.md)** 批量拖入参考音，快速标记正负参考，使用 Agent 批量试听。客户端可直接下载公开版 Style 128。原 DSP 索引可复用，使用新版模型请主动补建 Style。
+
 **[v1.7.1 更新](doc/Rust_Release_1.7.1.md)** 支持在客户端[安装并验证 Style 128](doc/Rust_Timbre_Search.md#安装与验证模型)，按目录或专辑查看音色索引覆盖量，管理缓存与建库任务。请先配置模型来源或导入本地文件。
 
 **[v1.7.0 更新](doc/Rust_Release_1.7.0.md)** 新增[以声搜声](doc/Rust_Timbre_Search.md)，用 DSP 384、AI 音色 Style 128 或融合模式查找近似片段。首次使用可从一个目录开始，仅建 DSP 无需额外模型。另有离线合成、再合成与桌面服务器升级入口。
