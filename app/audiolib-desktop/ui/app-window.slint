@@ -1773,7 +1773,7 @@ export component AppWindow inherits Window {
     in property <IndexInventoryView> index-inventory;
     in property <bool> inventory-loading;
     callback index-management(int);
-    callback style-deploy(int);
+    callback style-deploy(int, string);
     out property <bool> index-manager-open: root.library-visible && root.sm-active && !root.sm-local-form
         && (root.remote-mode ? root.sm-server && (root.sm-page == 1 || root.sm-page == 3) : !root.sm-server && root.sm-local-page <= 1);
     out property <bool> index-manageable: root.index-manager-open && !root.index-command-pending && !root.library-busy && !root.ds-applying
@@ -6112,7 +6112,7 @@ main-scroll := ScrollView {
         show-map: root.timbre-map; stars: root.timbre-stars; links: root.timbre-links;
         rotate(x,y) => {root.timbre-rotate(x,y);}
         indexing: root.timbre-indexing || root.style-indexing;
-        pack: root.style-pack; deploy(action) => { root.style-deploy(action); }
+        pack: root.style-pack; deploy(action, link) => { root.style-deploy(action, link); }
         dsp-running: root.timbre-indexing;
         style-running: root.style-indexing;
         paused: root.timbre-paused || root.style-paused;
@@ -7930,7 +7930,7 @@ main-scroll := ScrollView {
                                                     chinese: root.chinese; locations: false; remote: root.remote-mode;
                                                     data: root.index-inventory; loading: root.inventory-loading;
                                                     requested(action) => { root.index-management(action); }
-                                                    pack: root.style-pack; deploy(action) => { root.style-deploy(action); }
+                                                    pack: root.style-pack; deploy(action, link) => { root.style-deploy(action, link); }
                                                     can-change: root.index-manageable;
                                                     running: root.timbre-indexing || root.style-indexing;
                                                     paused: root.timbre-paused || root.style-paused;
@@ -8342,7 +8342,7 @@ main-scroll := ScrollView {
                                             chinese: root.chinese; locations: false; remote: root.remote-mode;
                                             data: root.index-inventory; loading: root.inventory-loading;
                                             requested(action) => { root.index-management(action); }
-                                            pack: root.style-pack; deploy(action) => { root.style-deploy(action); }
+                                            pack: root.style-pack; deploy(action, link) => { root.style-deploy(action, link); }
                                             can-change: root.index-manageable;
                                             running: root.timbre-indexing || root.style-indexing;
                                             paused: root.timbre-paused || root.style-paused;

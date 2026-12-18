@@ -5767,7 +5767,7 @@ fn index_manager_routes_only_active_source_actions_and_keeps_the_waveform_footer
     ui.on_index_management(move |action| events.borrow_mut().push(action));
     let installs = Rc::new(RefCell::new(Vec::new()));
     let events = installs.clone();
-    ui.on_style_deploy(move |action| events.borrow_mut().push(action));
+    ui.on_style_deploy(move |action, link| events.borrow_mut().push((action, link.to_string())));
     let rate = Rc::new(RefCell::new(String::new()));
     let input = rate.clone();
     ui.on_sm_wc_rate_requested(move |value| *input.borrow_mut() = value.to_string());
@@ -5807,7 +5807,25 @@ fn index_manager_routes_only_active_source_actions_and_keeps_the_waveform_footer
     click_label(&ui, "释放内存");
     assert_eq!(commands.borrow().len(), count);
     click_label(&ui, "下载并安装");
-    assert_eq!(*installs.borrow(), vec![1]);
+    assert_eq!(*installs.borrow(), vec![(1, String::new())]);
+    ui.set_style_pack(crate::StylePack {
+        needs_source: true,
+        ..Default::default()
+    });
+    frame();
+    save_snapshot(&ui, "index-model-source.png");
+    assert!(has_label(&ui, "导入模型…"));
+    click_label(&ui, "重试下载");
+    assert_eq!(installs.borrow().last(), Some(&(1, String::new())));
+    let url = "https://example.invalid/models/style128.onnx";
+    click_label(&ui, "Style 128 模型下载链接");
+    send_keys(&ui, &[url.into()]);
+    frame();
+    click_label(&ui, "从链接安装");
+    assert_eq!(installs.borrow().last(), Some(&(1, url.to_owned())));
+    frame();
+    assert!(has_label(&ui, "重试下载"));
+    let count = installs.borrow().len();
     ui.set_style_pack(crate::StylePack {
         busy: true,
         progress: 54,
@@ -5815,7 +5833,8 @@ fn index_manager_routes_only_active_source_actions_and_keeps_the_waveform_footer
     });
     frame();
     click_label(&ui, "取消");
-    assert_eq!(*installs.borrow(), vec![1, 3]);
+    assert_eq!(installs.borrow().last(), Some(&(3, String::new())));
+    assert_eq!(installs.borrow().len(), count + 1);
     for _ in 0..2 {
         ui.window().dispatch_event(WindowEvent::PointerScrolled {
             position: slint::LogicalPosition::new(660., 425.),

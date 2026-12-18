@@ -215,6 +215,13 @@ impl Controller {
                             ui.set_style_coverage(text.into());
                             ui.set_style_fraction(fraction);
                         }
+                        Err(e) if e.contains("client model pack not configured") => {
+                            ui.set_style_coverage(c.localized(
+                                "请先安装本机模型，安装后可接入 Style 或续建",
+                                "Install the local model, then join Style or resume indexing",
+                            ));
+                            c.deploy_style(&ui, 0, String::new());
+                        }
                         Err(e) => ui.set_style_coverage(e.into()),
                     }
                 }

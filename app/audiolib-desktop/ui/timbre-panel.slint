@@ -210,7 +210,7 @@ export component TimbrePanel inherits Rectangle {
     in property <float> style-fraction;
     in property <string> style-coverage;
     in property <StylePack> pack;
-    callback deploy(int);
+    callback deploy(int, string);
     in property <bool> style-mode;
     in property <bool> show-map;
     in property <[TimbreStar]> stars;
@@ -348,7 +348,7 @@ export component TimbrePanel inherits Rectangle {
                         IndexMeter {title:"DSP 384";detail:root.coverage;ratio:root.dsp-fraction; tint: Theme.accent;}
                         IndexMeter {title:"Style 128";detail:root.style-coverage;ratio:root.style-fraction;tint:#38b7ad;}
                         if !root.pack.ready || root.pack.busy || root.pack.note != "": StyleInstaller {
-                            chinese: root.chinese; pack: root.pack; deploy(action) => { root.deploy(action); }
+                            chinese: root.chinese; pack: root.pack; deploy(action, link) => { root.deploy(action, link); }
                         }
                         Rectangle { height: 1px; background: Theme.border; }
                         HorizontalLayout {

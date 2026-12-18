@@ -110,8 +110,9 @@
 在「以声搜声 → 管理索引」或音效库管理的音色特征索引卡片中选择「下载并安装」。客户端会下载和校验模型及 CPU 运行库，在本机生成配置，再加载模型。可在传输期间取消。下载只在主动点击后进行，浏览、查询已有向量和普通扫描都不会触发。安装本身不启动建库，DSP 任务运行期间可以在安装完成后点「接入 Style」。
 
 - 管理员可在启动服务前把 `AUDIOLIB_STYLE_SERVER_MODEL_FILE` 设为获准分发的原版 `style128.onnx` 绝对路径。只有绑定当前音效库的客户端能取回模型。服务器无需 GPU 或推理环境。
-- 本地库或没有镜像的服务器可在客户端设置 `AUDIOLIB_STYLE_MODEL_URL`（HTTPS 直链，禁止重定向）或 `AUDIOLIB_STYLE_MODEL_FILE`（本机绝对路径），也可点「导入模型…」选取文件。选择文件优先于环境变量，本机文件优先于 HTTPS 和服务器。项目安装包不附带模型，也没有默认公共模型地址。
-- 自动安装支持 Windows x64、macOS 14+ arm64 和 Linux x64/arm64。客户端从 files.pythonhosted.org 获取固定的 ONNX Runtime 1.26.0 CPU 包，只解包原生库和随附声明。离线安装时同时提供模型文件和 `AUDIOLIB_STYLE_RUNTIME_ARCHIVE` 指向的[对应平台原包](../crates/audiolib-remote/src/style/install.rs)。两者都校验长度与 SHA-256，失败不会发布临时目录。
+- 如果当前库没有提供模型，客户端会显示来源选择。可以点「导入模型…」选择原版 `style128.onnx`，或填写可信 HTTPS 直链后点「从链接安装」。链接仅本次有效，不写入偏好、不携带音效库凭据、不跟随重定向。管理员开启镜像后，留空链接再点「重试下载」。也可以直接点「指定链接」。没有镜像不影响 DSP 建库。
+- 默认安装包不含模型，也没有默认公共模型地址。客户端优先使用本次选择的文件或直链，其次是 `AUDIOLIB_STYLE_MODEL_FILE`（绝对路径）、`AUDIOLIB_STYLE_MODEL_URL`（HTTPS 直链）、当前数据目录下的 `models/style128.onnx`、客户端可执行文件旁的 `models/style128.onnx`，最后才向当前已绑定的服务器请求。仅在指定来源可用且校验通过时安装。不同客户端配置之间不会自动复制模型或加载对方的运行库。
+- 自动安装支持 Windows x64、macOS 14+ arm64 和 Linux x64/arm64。客户端从 files.pythonhosted.org 获取固定的 ONNX Runtime 1.26.0 CPU 包，只解包原生库和随附声明。离线安装可把[对应平台的原始 wheel 文件](../crates/audiolib-remote/src/style/install.rs)保持原文件名放在所选模型旁，或显式设置 `AUDIOLIB_STYLE_RUNTIME_ARCHIVE`。两者都校验长度与 SHA-256，失败不会发布临时目录。不会直接使用来源目录中的 DLL 或运行配置。
 - 已配置的运行库和 GPU 设置会保留。点「验证模型」可以核对实际加载的推理设备。手动配置 CUDA 时按下文操作。已存在但不完整的模型目录需要先检查或改用空闲的新路径。
 
 #### 查看范围和缓存

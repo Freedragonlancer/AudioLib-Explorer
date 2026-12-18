@@ -108,10 +108,10 @@ fn describe(
 impl Controller {
     pub(super) fn bind_timbre_manager(self: &Arc<Self>, ui: &AppWindow) {
         let c = self.clone();
-        ui.on_style_deploy(move |action| {
+        ui.on_style_deploy(move |action, link| {
             let Some(ui) = c.ui.upgrade() else { return };
             if c.available() && (ui.get_timbre_visible() || ui.get_index_manager_open()) {
-                c.deploy_style(&ui, action);
+                c.deploy_style(&ui, action, link.trim().to_owned());
             }
         });
         let c = self.clone();
@@ -135,7 +135,7 @@ impl Controller {
                     {
                         return;
                     }
-                    c.deploy_style(&ui, 0);
+                    c.deploy_style(&ui, 0, String::new());
                     c.timbre_control(Action::Status);
                     c.inventory(&ui, action == 1);
                 }
@@ -261,7 +261,7 @@ impl Controller {
     }
 
     // 0 probes the local files only. Downloads require a deliberate click on this device.
-    pub(super) fn deploy_style(self: &Arc<Self>, ui: &AppWindow, action: i32) {
+    pub(super) fn deploy_style(self: &Arc<Self>, ui: &AppWindow, action: i32, link: String) {
         let mut slot = self.timbre.deployment.lock().unwrap();
         if let Some(id) = slot.as_ref() {
             if action == 3 {
@@ -272,6 +272,7 @@ impl Controller {
         if !matches!(action, 0..=2 | 4) {
             return;
         }
+        let mut needs_source = ui.get_style_pack().needs_source;
         let cancel = Arc::new(AtomicBool::new(false));
         if action != 0 {
             *slot = Some(cancel.clone());
@@ -310,18 +311,21 @@ impl Controller {
                     } else {
                         None
                     };
-                    let source = if action == 1 && remote {
-                        Some(app.remote_drag_source()?)
-                    } else {
-                        None
-                    };
+                    let url = (action == 1 && !link.is_empty()).then_some(link.as_str());
+                    let source =
+                        if action == 1 && remote && url.is_none() && install::needs_server() {
+                            Some(app.remote_drag_source()?)
+                        } else {
+                            None
+                        };
                     if !Arc::ptr_eq(&db, &app.provider()) || !app.available() {
                         return Ok(String::new());
                     }
                     let previous = std::cell::Cell::new(0);
-                    install::install(
+                    let setup = install::install_from(
                         source.as_ref().map(|ctx| &ctx.client),
                         file.as_deref(),
+                        url,
                         &cancel,
                         |n, total| {
                             let percent = (100 * n / total) as i32;
@@ -343,6 +347,10 @@ impl Controller {
                         },
                     )
                     .map_err(|e| e.to_string())?;
+                    if setup == install::Setup::ChooseSource {
+                        needs_source = true;
+                        return Ok(String::new());
+                    }
                 }
                 let encoder = Encoder::open().map_err(|e| e.to_string())?;
                 let backend = encoder.backend();
@@ -369,6 +377,7 @@ impl Controller {
                 ui.set_style_pack(StylePack {
                     ready,
                     note,
+                    needs_source: needs_source && !ready,
                     ..Default::default()
                 });
                 if action != 0 && ready && ui.get_timbre_visible() && !ui.get_style_indexing() {

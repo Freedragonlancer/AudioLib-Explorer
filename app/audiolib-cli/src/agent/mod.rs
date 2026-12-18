@@ -186,11 +186,8 @@ fn execute(
                 "INVALID_INPUT: confirm installation"
             );
             let file = input["model_file"].as_str().map(std::path::Path::new);
-            let use_server = server
-                && file.is_none()
-                && std::env::var_os("AUDIOLIB_STYLE_MODEL_FILE").is_none()
-                && std::env::var_os("AUDIOLIB_STYLE_MODEL_URL").is_none()
-                && !audiolib_remote::style::install::configured();
+            let use_server =
+                server && file.is_none() && audiolib_remote::style::install::needs_server();
             let client = if use_server {
                 Some(Library::open(cfg)?.client()?)
             } else {

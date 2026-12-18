@@ -178,7 +178,7 @@ impl Controller {
         {
             ui.set_timbre_album_scope(false);
         }
-        self.deploy_style(ui, 0);
+        self.deploy_style(ui, 0, String::new());
         self.style_control(ui, 10);
         self.timbre_control(Action::Status);
     }

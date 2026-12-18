@@ -135,6 +135,9 @@ fn read_checked(
         if n == 0 {
             break;
         }
+        if n > bytes - data.len() {
+            return Err(fail("Unexpected size / 下载内容超过预期大小"));
+        }
         data.extend_from_slice(&buf[..n]);
         progress(data.len() as u64);
     }
@@ -168,17 +171,79 @@ fn unpack(data: Vec<u8>, pkg: &Package, stage: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Obtain the canonical encoder plus a CPU runtime. Explicit model files and optional
-/// local mirrors are never treated as runtime configuration. Never replace an existing pack.
+/// A missing mirror is a source selection step, not a damaged installation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setup {
+    /// The configuration exists or has just been installed. Open the encoder to verify it.
+    Ready,
+    /// No configured model file, local distribution, or server mirror.
+    ChooseSource,
+}
+
+/// Optionally stage a model next to the app or inside this profile, without sharing
+/// settings, runtime configuration, credentials or library data between profiles.
+fn local_distribution() -> Option<PathBuf> {
+    let roots = [
+        audiolib_core::config::AppConfig::default_root().ok(),
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf)),
+    ];
+    roots
+        .into_iter()
+        .flatten()
+        .map(|root| root.join("models").join("style128.onnx"))
+        .find(|p| p.is_absolute() && p.is_file())
+}
+
+/// Whether automatic setup actually needs a bound AudioLib server.
+pub fn needs_server() -> bool {
+    !configured()
+        && std::env::var_os("AUDIOLIB_STYLE_MODEL_FILE").is_none()
+        && std::env::var_os("AUDIOLIB_STYLE_MODEL_URL").is_none()
+        && local_distribution().is_none()
+}
+
+fn server_model(
+    server: Option<&crate::RemoteClient>,
+) -> Result<Option<ureq::http::Response<ureq::Body>>> {
+    let Some(server) = server else {
+        return Ok(None);
+    };
+    match server.style_model_response() {
+        Ok(response) => Ok(Some(response)),
+        Err(crate::RemoteError::NotFound(_)) => Ok(None),
+        Err(other) => Err(other.into()),
+    }
+}
+
+/// Obtain the canonical encoder plus a CPU runtime. Never replace an existing pack.
 pub fn install(
     server: Option<&crate::RemoteClient>,
     selected: Option<&Path>,
     cancel: &AtomicBool,
     progress: impl Fn(u64, u64),
 ) -> Result<()> {
+    match install_from(server, selected, None, cancel, progress)? {
+        Setup::Ready => Ok(()),
+        Setup::ChooseSource => Err(fail(
+            "No model source. Use --model-file or AUDIOLIB_STYLE_MODEL_URL / 无模型源，请指定 --model-file 或配置 HTTPS 镜像",
+        )),
+    }
+}
+
+/// Use an explicit, one-off HTTPS link or file if supplied. Neither the URL nor
+/// credentials are stored. A missing server mirror never disables local installation.
+pub fn install_from(
+    server: Option<&crate::RemoteClient>,
+    selected: Option<&Path>,
+    link: Option<&str>,
+    cancel: &AtomicBool,
+    progress: impl Fn(u64, u64),
+) -> Result<Setup> {
     let root = directory()?;
     if configured() {
-        return Ok(());
+        return Ok(Setup::Ready);
     }
     if root.try_exists()? {
         return Err(fail(
@@ -194,27 +259,28 @@ pub fn install(
     if cancel.load(Ordering::Acquire) {
         return Err(Error::Cancelled);
     }
-    let local = selected
-        .map(Path::to_path_buf)
-        .or_else(|| std::env::var_os("AUDIOLIB_STYLE_MODEL_FILE").map(PathBuf::from));
+    let mut local = selected.map(Path::to_path_buf);
+    let mut url = link.map(str::to_owned);
+    if local.is_none() && url.is_none() {
+        local = std::env::var_os("AUDIOLIB_STYLE_MODEL_FILE").map(PathBuf::from);
+        url = std::env::var("AUDIOLIB_STYLE_MODEL_URL").ok();
+        if local.is_none() && url.is_none() {
+            local = local_distribution();
+        }
+    }
     let tick = |n| progress(n, total);
-    let model = if let Some(file) = local {
+    let model = if let Some(file) = local.as_deref() {
         if !file.is_absolute() || !file.is_file() {
             return Err(fail("Invalid local ONNX model"));
         }
         read_checked(fs::File::open(file)?, MODEL_BYTES, MODEL, cancel, tick)?
     } else {
-        let mut response = if let Ok(url) = std::env::var("AUDIOLIB_STYLE_MODEL_URL") {
+        let mut response = if let Some(url) = url {
             download(&url)?
-        } else if let Some(client) = server {
-            client.style_model_response().map_err(|e| match e {
-                crate::RemoteError::NotFound(_)=> fail("No server mirror. Import style128.onnx / 服务器未提供模型，请导入 style128.onnx"),
-                _=>fail(e)
-            })?
+        } else if let Some(response) = server_model(server)? {
+            response
         } else {
-            return Err(fail(
-                "Choose style128.onnx or configure a mirror / 请导入 style128.onnx 或配置模型镜像",
-            ));
+            return Ok(Setup::ChooseSource);
         };
         read_checked(
             response.body_mut().as_reader(),
@@ -228,7 +294,18 @@ pub fn install(
         return Err(Error::Cancelled);
     }
     let tick = |n| progress(MODEL_BYTES as u64 + n, total);
-    let runtime = if let Some(path) = std::env::var_os("AUDIOLIB_STYLE_RUNTIME_ARCHIVE") {
+    // An offline distribution can contain the exact platform wheel alongside
+    // the ONNX. Never load an arbitrary neighboring DLL or runtime.json.
+    let archive = std::env::var_os("AUDIOLIB_STYLE_RUNTIME_ARCHIVE")
+        .map(PathBuf::from)
+        .or_else(|| {
+            local
+                .as_deref()?
+                .parent()
+                .map(|p| p.join(pkg.url.rsplit('/').next().unwrap()))
+                .filter(|p| p.is_file())
+        });
+    let runtime = if let Some(path) = archive {
         read_checked(fs::File::open(path)?, pkg.bytes, pkg.sha, cancel, tick)?
     } else {
         let mut response = download(pkg.url)?;
@@ -264,12 +341,35 @@ pub fn install(
         return Err(fail("Installation directory changed"));
     }
     fs::rename(stage.path(), &root)?;
-    Ok(())
+    Ok(Setup::Ready)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn style_deployment_distinguishes_absent_mirror_from_auth_or_server_failure() {
+        use crate::test_server::{TestResponse, TestServer};
+        assert!(server_model(None).unwrap().is_none());
+        for status in [404, 401, 403, 409, 503] {
+            let server = TestServer::start(move |req| {
+                assert_eq!(req.path, "/api/v1/timbre/style/model");
+                assert_eq!(req.header("X-AudioLib-Library-Id"), Some("test-style"));
+                TestResponse::json(status, "{}")
+            });
+            let client = crate::RemoteClient::new(&server.url, "")
+                .unwrap()
+                .with_library_id("test-style")
+                .unwrap();
+            let result = server_model(Some(&client));
+            if status == 404 {
+                assert!(result.unwrap().is_none())
+            } else {
+                assert!(result.is_err())
+            }
+        }
+    }
+
     #[test]
     fn style_deployment_rejects_tampering_cancellation_and_insecure_sources() {
         let flag = AtomicBool::new(false);

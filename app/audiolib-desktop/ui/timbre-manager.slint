@@ -1,6 +1,6 @@
 // app/audiolib-desktop/ui/timbre-manager.slint
 import { ListView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, ThemedLineEdit as LineEdit } from "theme.slint";
 import { SettingsAction, SettingsCard, SettingsSectionHeader } from "settings-widgets.slint";
 
 export struct IndexedLocation { name: string, path: string, files: string }
@@ -8,7 +8,7 @@ export struct IndexInventoryView {
     summary: string, dsp: string, style: string, cached: bool,
     folders: [IndexedLocation], albums: [IndexedLocation], error: string,
 }
-export struct StylePack { ready: bool, busy: bool, progress: int, note: string }
+export struct StylePack { ready: bool, busy: bool, progress: int, note: string, needs-source: bool }
 
 component Detail inherits Text {
     color: Theme.text(7, 1, Theme.dim);
@@ -20,7 +20,15 @@ component Detail inherits Text {
 export component StyleInstaller inherits VerticalLayout {
     in property <StylePack> pack;
     in property <bool> chinese;
-    callback deploy(int);
+    callback deploy(int, string);
+    private property <bool> show-link;
+    private property <string> link;
+    private property <bool> editing: !root.pack.ready && !root.pack.busy && (root.pack.needs-source || root.show-link);
+    function submit() {
+        let url = root.editing ? root.link : "";
+        root.link = "";
+        root.deploy(root.pack.ready ? 4 : 1, url);
+    }
     spacing: 4px * Theme.ui-scale;
     HorizontalLayout {
         spacing: 6px * Theme.ui-scale;
@@ -31,16 +39,34 @@ export component StyleInstaller inherits VerticalLayout {
                 ? (root.pack.progress >= 100 ? (root.chinese ? "正在校验并加载模型…" : "Verifying and loading model…")
                     : (root.chinese ? "正在安装 Style 128  " : "Installing Style 128  ") + root.pack.progress + "%")
                 : root.pack.ready ? (root.chinese ? "本机 Style 128 模型已配置" : "Style 128 configured on this device")
+                : root.pack.needs-source ? (root.chinese ? "未找到模型源，请导入 style128.onnx 或填写下载链接。" : "No mirror available. Import style128.onnx or enter a download link.")
                 : (root.chinese ? "本机缺少 Style 128 模型 · 自动安装含 CPU 运行库" : "Style 128 is missing · Setup includes the CPU runtime");
         }
-        if root.pack.busy: SettingsAction { text-module: 7; label: root.chinese ? "取消" : "Cancel"; clicked => { root.deploy(3); } }
-        if !root.pack.busy && !root.pack.ready: SettingsAction { text-module: 7; label: root.chinese ? "导入模型…" : "Import model…"; clicked => { root.deploy(2); } }
+        if root.pack.busy && root.pack.progress < 100: SettingsAction { text-module: 7; label: root.chinese ? "取消" : "Cancel"; clicked => { root.deploy(3, ""); } }
+        if !root.pack.busy && !root.pack.ready && !root.pack.needs-source: SettingsAction {
+            text-module: 7; subtle: true; label: root.chinese ? (root.show-link ? "收起" : "指定链接") : (root.show-link ? "Hide" : "Use URL");
+            clicked => { root.show-link = !root.show-link; root.link = ""; }
+        }
+        if !root.pack.busy && !root.pack.ready: SettingsAction {
+            text-module: 7; primary: root.pack.needs-source && root.link == "";
+            label: root.chinese ? "导入模型…" : "Import model…"; clicked => { root.link = ""; root.deploy(2, ""); }
+        }
         if !root.pack.busy: SettingsAction {
             text-module: 7;
-            primary: !root.pack.ready;
-            label: root.pack.ready ? (root.chinese ? "验证模型" : "Verify model") : (root.chinese ? "下载并安装" : "Download & install");
-            clicked => { root.deploy(root.pack.ready ? 4 : 1); }
+            primary: !root.pack.ready && (!root.pack.needs-source || root.link != "");
+            label: root.pack.ready ? (root.chinese ? "验证模型" : "Verify model")
+                : root.editing && root.link != "" ? (root.chinese ? "从链接安装" : "Install from URL")
+                : root.pack.needs-source ? (root.chinese ? "重试下载" : "Retry download")
+                : (root.chinese ? "下载并安装" : "Download & install");
+            clicked => { root.submit(); }
         }
+    }
+    if root.editing: LineEdit {
+        text-module: 7; height: 30px * Theme.ui-scale;
+        input-label: root.chinese ? "Style 128 模型下载链接" : "Style 128 model URL";
+        placeholder-text: root.chinese ? "粘贴可信的 HTTPS 模型直链，仅本次使用" : "Paste a trusted HTTPS model URL for this installation only";
+        text <=> root.link;
+        accepted => { if root.link != "" { root.submit(); } }
     }
     if root.pack.busy: Rectangle {
         height: 3px * Theme.ui-scale; background: Theme.border;
@@ -61,7 +87,7 @@ export component TimbreManager inherits SettingsCard {
     in property <IndexInventoryView> data;
     in property <StylePack> pack;
     callback requested(int);
-    callback deploy(int);
+    callback deploy(int, string);
     private property <bool> albums;
     private property <[IndexedLocation]> rows: root.albums ? root.data.albums : root.data.folders;
     card-padding: 10px * Theme.ui-scale;
@@ -126,6 +152,6 @@ export component TimbreManager inherits SettingsCard {
             if !root.running: SettingsAction { text-module: 7; enabled: root.can-change && !root.loading && root.data.cached; label: root.chinese ? "释放内存" : "Release memory"; clicked => { root.requested(1); } }
         }
         Rectangle { height: 1px; background: Theme.border; }
-        StyleInstaller { chinese: root.chinese; pack: root.pack; deploy(action) => { root.deploy(action); } }
+        StyleInstaller { chinese: root.chinese; pack: root.pack; deploy(action, link) => { root.deploy(action, link); } }
     }
 }
