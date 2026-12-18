@@ -297,7 +297,7 @@ pub(super) fn model_status(verify: bool) -> Result<Value> {
         None
     };
     Ok(
-        json!({"configured":configured,"verified":backend.is_some(),"backend":backend,"model":audiolib_core::style::MODEL,"dimensions":128,"location":"client"}),
+        json!({"configured":configured,"verified":backend.is_some(),"backend":backend,"model":audiolib_core::style::active_model(),"dimensions":128,"location":"client"}),
     )
 }
 

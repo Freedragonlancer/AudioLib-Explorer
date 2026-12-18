@@ -105,6 +105,15 @@
 3. 可以暂停、继续或停止本机任务。暂停在提交当前批次后生效。关掉检索面板可继续后台推理，切库和应用关闭时取消任务。进程意外中断后最多等待 180 秒释放未提交的租约，再点续建。多个客户端各自领取未完成部分，其他客户端仍在处理或跳过的文件可稍后刷新。重扫完成后主动点续建即可补齐，服务端不会自行请求 GPU。覆盖数按代表片段计，跳过数按本次打不开或无法分析的文件计。
 4. 其他客户端只使用已索引库内片段、星图和试听时，无需模型包。未升级的服务器没有新增接口，使用原有 DSP 功能即可。任一端报告模型不兼容时先核对两端版本及模型哈希。
 
+#### 切换公开版 Style 128
+
+[Style 128 CC0 v1.0.0](https://github.com/Freedragonlancer/AudioLib-Models/releases/tag/style128-cc0-v1.0.0) 沿用 LAION CLAP 音频底座，使用 CC0 音效重新拟合中心和 128 维 PCA 投影。旧版和公开版维数、文件大小相同，坐标系不同。以完整模型 SHA-256 确认身份，禁止混用、改名复用数据库或原地替换模型。
+
+- 已发布的 AudioLib Explorer 1.7.1 只认旧模型，不能导入公开版。使用匹配公开版哈希的客户端，远程库的服务器也需要支持同一代模型。模型安装不更新应用或服务器。
+- 当前源码默认使用公开版。模型目录为 `style128-cc0-v1`，索引为 `*.timbre.style128-cc0-v1.db`。如曾用 `AUDIOLIB_STYLE_DIR` 指定旧目录，先取消覆盖或指定新目录。新建库前检查可用空间，新旧索引会同时占用磁盘。
+- 先检查 DSP 代表段覆盖，再主动选择「仅补建 Style」。该步骤会重读所选音频的代表片段，无需重做 DSP 或主库扫描。新库为空不代表旧库已删除。客户端与服务端版本不一致时，显式 Style 请求会被拒绝，自动模式仍可仅用 DSP。
+- 如需继续用或回退至原模型，启动客户端和服务端前都设置 `AUDIOLIB_STYLE_LEGACY=1`，重启后使用原有 `style128` 目录和 `*.timbre.style128.db`。旧模型 ID 为 `8f19042b7c70d6cb6e3e758108288a1611f859911f2b56cb6b438056a4981c09`，沿用已有授权的本机模型包。取消该变量并重启可切回公开版。不会自动下载旧权重，也不会删除任一代索引。
+
 #### 安装与验证模型
 
 在「以声搜声 → 管理索引」或音效库管理的音色特征索引卡片中选择「下载并安装」。客户端会下载和校验模型及 CPU 运行库，在本机生成配置，再加载模型。可在传输期间取消。下载只在主动点击后进行，浏览、查询已有向量和普通扫描都不会触发。安装本身不启动建库，DSP 任务运行期间可以在安装完成后点「接入 Style」。
@@ -112,8 +121,7 @@
 - 管理员可在启动服务前把 `AUDIOLIB_STYLE_SERVER_MODEL_FILE` 设为获准分发的原版 `style128.onnx` 绝对路径。只有绑定当前音效库的客户端能取回模型。服务器无需 GPU 或推理环境。
 - 如果 GitHub 与库服务器均未提供可下载的模型，客户端会显示来源选择。可以点「导入模型…」选择原版 `style128.onnx`，或填写可信 HTTPS 直链后点「从链接安装」。链接只在本次安装使用，不写入偏好、不携带音效库凭据。自定义下载地址必须直接返回文件。管理员开启镜像后，留空链接再点「重试下载」。也可以直接点「指定链接」。没有镜像不影响 DSP 建库。
 - 应用安装包不含模型。客户端优先使用本次选择的文件或直链，其次是 `AUDIOLIB_STYLE_MODEL_FILE`（绝对路径）、`AUDIOLIB_STYLE_MODEL_URL`（HTTPS 直链）、当前数据目录下的 `models/style128.onnx`、客户端可执行文件旁的 `models/style128.onnx`，最后使用自动下载。明确指定的来源校验失败时会停止安装。不同客户端配置之间不会自动复制模型或加载对方的运行库。
-- 自动下载先匿名请求 GitHub Releases 的固定资源 `Freedragonlancer/AudioLib-Models` → `style128-v1.0.0` → `style128.onnx`。仅此固定地址允许一次跳转到 GitHub 的 HTTPS 发布资产域名。客户端不使用漂移的 latest 地址。资源未发布、网络不可达或服务暂时不可用时才尝试当前已绑定的库服务器。内容校验失败或跳转不受信任时直接停止。只用本地库也能在资源可用时安装。模型 ID 不变，现有向量可继续使用。
-- 已发布的 1.7.1 客户端不跟随 GitHub 下载跳转。可以先用浏览器下载发布页中的 `style128.onnx` 并校验 SHA-256，再使用「导入模型…」。
+- 自动下载先匿名请求 GitHub Releases 的固定资源 `Freedragonlancer/AudioLib-Models` → `style128-cc0-v1.0.0` → `style128.onnx`。仅此固定地址允许一次跳转到 GitHub 的 HTTPS 发布资产域名。客户端不使用漂移的 latest 地址。资源未发布、网络不可达或服务暂时不可用时才尝试当前已绑定的库服务器。内容校验失败或跳转不受信任时直接停止。只用本地库也能在资源可用时安装。同一模型 ID 的向量可继续使用。
 - 自动安装支持 Windows x64、macOS 14+ arm64 和 Linux x64/arm64。客户端从 files.pythonhosted.org 获取固定的 ONNX Runtime 1.26.0 CPU 包，只解包原生库和随附声明。离线安装可把[对应平台的原始 wheel 文件](../crates/audiolib-remote/src/style/install.rs)保持原文件名放在所选模型旁，或显式设置 `AUDIOLIB_STYLE_RUNTIME_ARCHIVE`。两者都校验长度与 SHA-256，失败不会发布临时目录。不会直接使用来源目录中的 DLL 或运行配置。
 - 已配置的运行库和 GPU 设置会保留。点「验证模型」可以核对实际加载的推理设备。手动配置 CUDA 时按下文操作。已存在但不完整的模型目录需要先检查或改用空闲的新路径。
 
@@ -125,9 +133,9 @@
 
 #### 推理环境
 
-[客户端编码器](../crates/audiolib-remote/src/style.rs)只在实际需要时动态加载 ONNX Runtime。使用同一套固定权重与 PCA，模型 `style128.onnx` 为 58,365,325 字节，SHA256 为 `8f19042b7c70d6cb6e3e758108288a1611f859911f2b56cb6b438056a4981c09`。普通 CLAP 文件不能替换它。模型、驱动及原生运行库不包含在代码仓库或普通安装包中。服务端的正式依赖树不包含 ONNX Runtime。运行时不调用 Python。
+[客户端编码器](../crates/audiolib-remote/src/style.rs)只在实际需要时动态加载 ONNX Runtime。使用同一套固定权重与 PCA，模型 `style128.onnx` 为 58,365,325 字节，公开版 SHA256 为 `7906cf29227ad18b7a67e834021ae96fb240cba81845fab6d2e4fd36c8961086`。普通 CLAP 文件不能替换它。模型、驱动及原生运行库不包含在代码仓库或普通安装包中。服务端的正式依赖树不包含 ONNX Runtime。运行时不调用 Python。
 
-客户端从 `AUDIOLIB_STYLE_DIR` 或默认数据目录下的 `style128` 读取模型和 `runtime.json`。使用可信本地文件，运行库按绝对路径指定。需要 ONNX Runtime API 23 或更新版本。此轮 Windows 测试使用 1.26.0。CPU 只需 `library` 字段，CUDA 可设置依赖目录，参见 [ONNX Runtime CUDA 配置](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html)。修改运行库后重启客户端。
+客户端从 `AUDIOLIB_STYLE_DIR` 或默认数据目录下的 `style128-cc0-v1`（旧版模式为 `style128`） 读取模型和 `runtime.json`。使用可信本地文件，运行库按绝对路径指定。需要 ONNX Runtime API 23 或更新版本。此轮 Windows 测试使用 1.26.0。CPU 只需 `library` 字段，CUDA 可设置依赖目录，参见 [ONNX Runtime CUDA 配置](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html)。修改运行库后重启客户端。
 
 ```json
 {
@@ -218,7 +226,7 @@ DSP 分出的同一条长录音里，某些代表区间可能没有足够信号�
 
 ## Style 128 的兼容升级和容量
 
-[独立索引](../crates/audiolib-db/src/timbre/style.rs)与原有 `*.timbre.db` 相邻，名称为 `*.timbre.style128.db`。业务库 schema 8/9、DSP 派生格式 3、DSP 特征版本 4 和快照契约保持原样。仅使用 DSP 不创建 Style 数据。Style 派生库的格式 1 和 2 在首次打开时通过事务升级为格式 3。已有向量原样保留，新增的 `quiet` 列记录每个文件中确认近静音的代表位置。旧版程序直接打开新版 Style 库会拒绝该派生格式，回退本地程序前应保留匹配版本的派生库副本。远程客户端不直接打开服务端的 Style 数据库。DSP 分段特征版本升级时，失效的是相应的 Style 派生内容。新于当前程序的格式、错误的应用标记、模型或库身份会被拒绝并保留原文件。DSP 可继续使用。旧程序更新过 DSP 后，新程序按文件 ID、版本戳、实际修改时间和代表数重新核对。删除或变更的记录不再参与命中，过期记录仍可能占据磁盘空间。
+[独立索引](../crates/audiolib-db/src/timbre/style.rs)与原有 `*.timbre.db` 相邻，公开版名称为 `*.timbre.style128-cc0-v1.db`。业务库 schema 8/9、DSP 派生格式 3、DSP 特征版本 4 和快照契约保持原样。仅使用 DSP 不创建 Style 数据。同一代模型的 Style 派生库格式 1 和 2 在首次打开时通过事务升级为格式 3。已有向量原样保留，新增的 `quiet` 列记录每个文件中确认近静音的代表位置。旧版程序直接打开新版 Style 库会拒绝该派生格式，回退本地程序前应保留匹配版本的派生库副本。远程客户端不直接打开服务端的 Style 数据库。DSP 分段特征版本升级时，失效的是相应的 Style 派生内容。新于当前程序的格式、错误的应用标记、模型或库身份会被拒绝并保留原文件。DSP 可继续使用。旧程序更新过 DSP 后，新程序按文件 ID、版本戳、实际修改时间和代表数重新核对。删除或变更的记录不再参与命中，过期记录仍可能占据磁盘空间。
 
 | 每百万个代表片段 | 额外资源 |
 |---|---|

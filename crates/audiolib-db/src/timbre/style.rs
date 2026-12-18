@@ -1,7 +1,7 @@
 // crates/audiolib-db/src/timbre/style.rs
 //! Optional companion store. DSP schema 3 stays readable by clients with no style support.
 use super::*;
-use audiolib_core::style::{self as api, BATCH, MODEL, Vector, WIDTH};
+use audiolib_core::style::{self as api, BATCH, Vector, WIDTH};
 use audiolib_core::timbre::{Hit, Match, Reference};
 use rusqlite::{OpenFlags, TransactionBehavior};
 use std::time::SystemTime;
@@ -89,14 +89,18 @@ fn check_schema(c: &Connection, owner: &str, v: i64) -> Result<(String, u32)> {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .map_err(db_error)?;
-    if n != 1 || id != owner || dsp > timbre::VERSION || model != MODEL {
+    if n != 1 || id != owner || dsp > timbre::VERSION || model != api::active_model() {
         return Err(invalid());
     }
     Ok((model, dsp))
 }
 impl Index {
     pub(super) fn style_path(&self) -> PathBuf {
-        self.path.with_extension("style128.db")
+        self.path.with_extension(if api::legacy() {
+            "style128.db"
+        } else {
+            "style128-cc0-v1.db"
+        })
     }
     pub(super) fn upgrade_style(&self) -> Result<()> {
         if self.style_path().try_exists()? {
@@ -135,7 +139,7 @@ impl Index {
                     .map_err(db_error)?;
                 tx.execute(
                     "INSERT INTO info VALUES(?1,?2,?3,0)",
-                    params![self.owner, MODEL, timbre::VERSION],
+                    params![self.owner, api::active_model(), timbre::VERSION],
                 )
                 .map_err(db_error)?;
                 v = 1;
@@ -227,7 +231,7 @@ impl Index {
                 conn.query_row("SELECT head_bytes/?1 FROM timbre_meta",[codec::FULL as i64],|r|r.get(0))
             }.map_err(db_error)?;
             return Ok(api::Coverage {
-                model: MODEL.into(),
+                model: api::active_model().into(),
                 total: total.try_into().map_err(|_| invalid())?,
                 ..Default::default()
             });
@@ -252,7 +256,7 @@ impl Index {
             return Err(invalid());
         }
         Ok(api::Coverage {
-            model: MODEL.into(),
+            model: api::active_model().into(),
             indexed: indexed as u64,
             total: total as u64,
             leased: leased as u64,
@@ -1024,7 +1028,7 @@ mod tests {
         old.pragma_update(None, "user_version", 2).unwrap();
         old.execute(
             "INSERT INTO info VALUES(?1,?2,?3,11)",
-            params![idx.owner, MODEL, timbre::VERSION],
+            params![idx.owner, api::active_model(), timbre::VERSION],
         )
         .unwrap();
         old.execute(
@@ -1059,7 +1063,7 @@ mod tests {
         old.pragma_update(None, "user_version", 1).unwrap();
         old.execute(
             "INSERT INTO info VALUES(?1,?2,?3,7)",
-            params![index.owner, MODEL, timbre::VERSION],
+            params![index.owner, api::active_model(), timbre::VERSION],
         )
         .unwrap();
         old.execute(

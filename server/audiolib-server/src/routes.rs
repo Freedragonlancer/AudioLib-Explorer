@@ -1267,7 +1267,7 @@ async fn style_model(headers: HeaderMap) -> Result<Response, ApiError> {
 }
 
 fn read_style_model(path: &std::path::Path) -> audiolib_core::Result<Bytes> {
-    use audiolib_core::style::{MODEL, MODEL_BYTES};
+    use audiolib_core::style::{MODEL_BYTES, active_model};
     use std::io::Read;
     let invalid = || audiolib_core::Error::Validation("Style model unavailable or invalid".into());
     let file = std::fs::File::open(path).map_err(|_| invalid())?;
@@ -1286,7 +1286,7 @@ fn read_style_model(path: &std::path::Path) -> audiolib_core::Result<Bytes> {
             .iter()
             .map(|v| format!("{v:02x}"))
             .collect::<String>()
-            != MODEL
+            != active_model()
     {
         return Err(invalid());
     }
@@ -1410,7 +1410,7 @@ async fn style_status(
         match state.provider().migrate_timbre(Some(state.library_id()))? {
             Some(index) => index.style_status_in(scope.job.as_deref()),
             None if scope.job.is_none() => Ok(style_api::Coverage {
-                model: style_api::MODEL.into(),
+                model: style_api::active_model().into(),
                 ..Default::default()
             }),
             None => Err(audiolib_core::Error::Validation("Unknown audio job".into())),

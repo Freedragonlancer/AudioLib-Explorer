@@ -3,7 +3,7 @@
 use super::{Runtime, fail};
 use audiolib_core::{
     Error, Result,
-    style::{MODEL, MODEL_BYTES},
+    style::{MODEL_BYTES, active_model, legacy},
 };
 use std::{
     fs,
@@ -20,8 +20,8 @@ struct Package {
     library: &'static str,
 }
 
-/// Pinned release corresponding to the model ID carried by existing Style indexes.
-pub const MODEL_RELEASE: &str = "https://github.com/Freedragonlancer/AudioLib-Models/releases/download/style128-v1.0.0/style128.onnx";
+/// Pinned public encoder. Legacy packs must be supplied locally or by their private mirror.
+pub const MODEL_RELEASE: &str = "https://github.com/Freedragonlancer/AudioLib-Models/releases/download/style128-cc0-v1.0.0/style128.onnx";
 type Response = ureq::http::Response<ureq::Body>;
 
 // Only GitHub's fixed release endpoint may redirect. Signed CDN links are transient:
@@ -112,7 +112,11 @@ fn package() -> Result<Package> {
 pub(super) fn directory() -> Result<PathBuf> {
     let base = match std::env::var_os("AUDIOLIB_STYLE_DIR") {
         Some(path) => PathBuf::from(path),
-        None => audiolib_core::config::AppConfig::default_root()?.join("style128"),
+        None => audiolib_core::config::AppConfig::default_root()?.join(if legacy() {
+            "style128"
+        } else {
+            "style128-cc0-v1"
+        }),
     };
     if !base.is_absolute() {
         return Err(fail("Absolute model directory required"));
@@ -131,17 +135,35 @@ pub fn configured() -> bool {
     };
     cfg.library.is_absolute()
         && cfg.library.is_file()
-        && fs::metadata(root.join("style128.onnx")).is_ok_and(|m| m.len() == MODEL_BYTES as u64)
+        && configured_model(&root.join("style128.onnx")).unwrap_or(false)
+}
+
+// The two encoders have exactly the same length. Stream verification on the deployment
+// worker so an explicit directory containing the wrong generation cannot report Ready.
+fn configured_model(path: &Path) -> std::io::Result<bool> {
+    let mut file = fs::File::open(path)?.take(MODEL_BYTES as u64 + 1);
+    let meta = file.get_ref().metadata()?;
+    if !meta.is_file() || meta.len() != MODEL_BYTES as u64 {
+        return Ok(false);
+    }
+    let mut sha = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0; 128 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&buf[..n]);
+    }
+    Ok(hex_digest(sha.finish()) == active_model())
+}
+
+fn hex_digest(sha: ring::digest::Digest) -> String {
+    sha.as_ref().iter().map(|v| format!("{v:02x}")).collect()
 }
 
 pub(super) fn verified(data: &[u8], bytes: usize, sha: &str) -> bool {
-    data.len() == bytes
-        && ring::digest::digest(&ring::digest::SHA256, data)
-            .as_ref()
-            .iter()
-            .map(|v| format!("{v:02x}"))
-            .collect::<String>()
-            == sha
+    data.len() == bytes && hex_digest(ring::digest::digest(&ring::digest::SHA256, data)) == sha
 }
 
 fn download(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
@@ -256,6 +278,14 @@ fn server_model(
     }
 }
 
+fn public_model(cancel: &AtomicBool) -> Result<Option<Response>> {
+    if legacy() {
+        Ok(None)
+    } else {
+        release_request(MODEL_RELEASE, cancel)
+    }
+}
+
 /// Install independently of the user's library. Resolve the authenticated mirror only
 /// when the public release is unavailable. An integrity failure is always terminal.
 pub fn install_auto(
@@ -266,7 +296,7 @@ pub fn install_auto(
     mirror: impl FnOnce() -> Result<Option<crate::RemoteClient>>,
 ) -> Result<Setup> {
     install_with_source(selected, link, cancel, progress, || {
-        if let Some(response) = release_request(MODEL_RELEASE, cancel)? {
+        if let Some(response) = public_model(cancel)? {
             return Ok(Some(response));
         }
         if cancel.load(Ordering::Acquire) {
@@ -303,7 +333,7 @@ pub fn install_from(
 ) -> Result<Setup> {
     install_with_source(selected, link, cancel, progress, || match server {
         Some(_) => server_model(server),
-        None => release_request(MODEL_RELEASE, cancel),
+        None => public_model(cancel),
     })
 }
 
@@ -320,7 +350,7 @@ fn install_with_source(
     }
     if root.try_exists()? {
         return Err(fail(
-            "Existing pack preserved. Check runtime.json / 已保留原目录，请检查 runtime.json",
+            "Existing pack preserved. Check model version and runtime.json / 已保留原目录，请检查模型版本和 runtime.json",
         ));
     }
     let parent = root
@@ -346,7 +376,13 @@ fn install_with_source(
         if !file.is_absolute() || !file.is_file() {
             return Err(fail("Invalid local ONNX model"));
         }
-        read_checked(fs::File::open(file)?, MODEL_BYTES, MODEL, cancel, tick)?
+        read_checked(
+            fs::File::open(file)?,
+            MODEL_BYTES,
+            active_model(),
+            cancel,
+            tick,
+        )?
     } else {
         let mut response = match url.as_deref() {
             Some(MODEL_RELEASE) => release_request(MODEL_RELEASE, cancel)?,
@@ -359,7 +395,7 @@ fn install_with_source(
         read_checked(
             response.body_mut().as_reader(),
             MODEL_BYTES,
-            MODEL,
+            active_model(),
             cancel,
             tick,
         )?

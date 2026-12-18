@@ -36,7 +36,7 @@ impl Drop for Ticket<'_> {
     fn drop(&mut self) {
         if !self.submitted && !self.batch.spectra.is_empty() {
             let _ = self.target.submit(&Submit {
-                model: MODEL.into(),
+                model: active_model().into(),
                 token: std::mem::take(&mut self.batch.token),
                 vectors: Vec::new(),
             });

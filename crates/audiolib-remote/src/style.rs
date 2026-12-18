@@ -48,7 +48,7 @@ impl Encoder {
             return Err(fail("wrong model size"));
         }
         let data = std::fs::read(path)?;
-        if !install::verified(&data, MODEL_BYTES, MODEL) {
+        if !install::verified(&data, MODEL_BYTES, active_model()) {
             return Err(fail("model integrity check failed"));
         }
         if !matches!(device, "auto" | "cuda" | "cpu") {
@@ -228,12 +228,18 @@ impl Target<'_> {
             Self::Local(db, _) => match db.migrate_timbre(None)? {
                 Some(index) => index.style_status_in(scope),
                 None if scope.is_none() => Ok(Coverage {
-                    model: MODEL.into(),
+                    model: active_model().into(),
                     ..Default::default()
                 }),
                 None => Err(fail("Unknown audio job")),
             },
             Self::Server(client) => client.style_status_in(scope).map_err(Error::from),
+        }
+    }
+    fn has_matching_index(self) -> Result<bool> {
+        match self {
+            Self::Local(..) => Ok(self.status()?.indexed != 0),
+            Self::Server(client) => client.style_available_for_auto().map_err(Error::from),
         }
     }
     fn submit(self, job: &Submit) -> Result<usize> {
@@ -402,7 +408,7 @@ impl Target<'_> {
                         queue.request(after)?;
                     }
                     let mut job = Submit {
-                        model: MODEL.into(),
+                        model: active_model().into(),
                         token: batch.token.clone(),
                         vectors: Vec::with_capacity(batch.spectra.len()),
                     };
@@ -495,7 +501,7 @@ impl Target<'_> {
         }
         alive(cancel)?;
         let request = Search {
-            model: MODEL.into(),
+            model: active_model().into(),
             vectors,
             exclude: q.refs.clone(),
             limit: q.options.limit,
@@ -556,7 +562,7 @@ impl Target<'_> {
         }
         let style = if hints.channel == Channel::Dsp384
             || (hints.channel == Channel::Auto
-                && (!query.features.is_empty() || self.status()?.indexed == 0))
+                && (!query.features.is_empty() || !self.has_matching_index()?))
         {
             None
         } else {
@@ -632,7 +638,7 @@ impl Target<'_> {
     pub fn map(self, hits: &[Hit], style: bool, cancel: &AtomicBool) -> Result<Map> {
         alive(cancel)?;
         let request = MapRequest {
-            model: style.then(|| MODEL.into()),
+            model: style.then(|| active_model().into()),
             points: hits
                 .iter()
                 .map(|h| {

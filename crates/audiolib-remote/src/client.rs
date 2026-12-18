@@ -785,6 +785,22 @@ impl RemoteClient {
     }
     /// Coverage restricted to the DSP job's server-side plan.
     pub fn style_status_in(&self, job: Option<&str>) -> Result<style_api::Coverage> {
+        let status = self.style_coverage(job)?;
+        if status.model != style_api::active_model() {
+            return Err(RemoteError::Protocol(
+                "Incompatible Style 128 model / 客户端和服务器的音色模型版本不一致".into(),
+            ));
+        }
+        Ok(status)
+    }
+
+    /// Auto can still search DSP when the server hosts a different generation.
+    pub(crate) fn style_available_for_auto(&self) -> Result<bool> {
+        let status = self.style_coverage(None)?;
+        Ok(status.model == style_api::active_model() && status.indexed != 0)
+    }
+
+    fn style_coverage(&self, job: Option<&str>) -> Result<style_api::Coverage> {
         self.style_library_id()?;
         let mut url = String::from("/timbre/style/status");
         if let Some(job) = job {
@@ -795,8 +811,10 @@ impl RemoteClient {
             url.push_str(job);
         }
         let status: style_api::Coverage = crate::style::retry_busy(|| self.json(&url, true))?;
-        if status.model != style_api::MODEL
-            || status.total.checked_add(status.quiet).is_none()
+        if !matches!(
+            status.model.as_str(),
+            style_api::MODEL | style_api::LEGACY_MODEL
+        ) || status.total.checked_add(status.quiet).is_none()
             || status.indexed > status.total
             || status.leased > status.total - status.indexed
         {
@@ -811,7 +829,7 @@ impl RemoteClient {
     /// Claim only from the specified plan, retaining the legacy request shape for a full pass.
     pub fn style_claim_in(&self, after: i64, job: Option<&str>) -> Result<style_api::Batch> {
         let request = style_api::Claim {
-            model: style_api::MODEL.into(),
+            model: style_api::active_model().into(),
             after,
             job: job.map(str::to_owned),
         };
@@ -852,7 +870,7 @@ impl RemoteClient {
             self.write(
                 "POST",
                 "/timbre/style/seed",
-                Some(&serde_json::json!({"model":style_api::MODEL,"reference":item})),
+                Some(&serde_json::json!({"model":style_api::active_model(),"reference":item})),
             )
         })?;
         let ok = match &seed {

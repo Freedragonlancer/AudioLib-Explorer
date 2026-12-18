@@ -9,7 +9,11 @@ param(
     [string]$CudnnDirectory
 )
 $ErrorActionPreference = 'Stop'
-$expected = '8f19042b7c70d6cb6e3e758108288a1611f859911f2b56cb6b438056a4981c09'
+$expected = if ($env:AUDIOLIB_STYLE_LEGACY -eq '1') {
+    '8f19042b7c70d6cb6e3e758108288a1611f859911f2b56cb6b438056a4981c09'
+} else {
+    '7906cf29227ad18b7a67e834021ae96fb240cba81845fab6d2e4fd36c8961086'
+}
 $source = Get-Item -LiteralPath $Model
 if ($source.PSIsContainer -or $source.Length -ne 58365325 -or (Get-FileHash -LiteralPath $source.FullName -Algorithm SHA256).Hash -ne $expected) {
     throw 'Expected the canonical AudioLib Style 128 model. Check model SHA256.'
