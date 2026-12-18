@@ -11,6 +11,8 @@
 
 无需迁移业务库。旧版 GPU 运行库可以复用，新旧 Style 模型的向量仍需分开。仅用 DSP 无需安装模型。浏览和扫描不会自动下载 GPU 组件。详见[推理设备与服务器共享索引](https://github.com/Freedragonlancer/AudioLib-Explorer/blob/v1.7.3/doc/Rust_Timbre_Search.md#推理设备与服务器共享索引)。
 
+[下载 1.7.3](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.3) · [1.7.3 发布记录](Rust_Release_1.7.3.md)
+
 # 1.7.2 批量编辑参考音与 Style 128 公开模型
 
 程序 1.7.2 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
