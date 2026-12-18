@@ -49,9 +49,12 @@ impl Mode {
     }
 }
 
-pub(super) fn base(root: &Path) -> Result<Runtime> {
-    let config = fs::read(root.join("runtime.json"))
-        .map_err(|_| fail("client model pack not configured / 请配置本机模型包"))?;
+fn missing_pack() -> Error {
+    fail("client model pack not configured / 请配置本机模型包")
+}
+
+fn base(root: &Path) -> Result<Runtime> {
+    let config = fs::read(root.join("runtime.json")).map_err(|_| missing_pack())?;
     let cfg: Runtime = serde_json::from_slice(&config).map_err(fail)?;
     if !cfg.library.is_absolute()
         || !cfg.library.is_file()
@@ -125,6 +128,11 @@ pub fn reusable() -> bool {
 }
 
 pub(super) fn runtime(root: &Path, mode: Mode) -> Result<Runtime> {
+    // A reusable CUDA runtime can predate the active model. Preserve Auto's DSP
+    // fallback until that model is installed, without masking invalid weights.
+    if !root.join("style128.onnx").try_exists()? {
+        return Err(missing_pack());
+    }
     if mode != Mode::Cpu
         && let Some(cfg) = available(root)
     {
@@ -191,6 +199,24 @@ pub fn apply(mode: Mode, cancel: &AtomicBool, progress: impl Fn(u64, u64)) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_alone_does_not_enable_style() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let library = root.join("runtime.dll");
+        fs::write(&library, b"fixture").unwrap();
+        fs::write(
+            root.join("runtime.json"),
+            serde_json::json!({"library":library}).to_string(),
+        )
+        .unwrap();
+        assert!(base(root).is_ok());
+        assert!(matches!(
+            runtime(root, Mode::Auto),
+            Err(Error::Validation(msg)) if msg.contains("client model pack not configured")
+        ));
+    }
+
     #[test]
     fn device_is_atomic_and_per_pack() {
         let a = tempfile::tempdir().unwrap();
