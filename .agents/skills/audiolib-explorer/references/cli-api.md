@@ -26,7 +26,7 @@
 
 选择与应用同一版本和数据目录的可信 CLI。先读 `agent capabilities`，若支持 `audio_tools`，用 `agent audio_tools` 获取实际可用工具的 `name`、`inputSchema`、只读提示。把输入 JSON 作为对应 `agent <name> --input -` 的标准输入。始终检查 `success`、`warnings`、`source_key`。缺少 P3 时可以按能力使用 `agent timbre search` 或 `--style` 单路查询，不能丢掉用户指定的范围。更老的程序可能没有音色检索。不要根据操作名自行切换音库、重建索引或上传音频。
 
-- `audio_style_status` 检查本机模型，`verify=true` 验证加载并返回推理设备。仅在用户授权时，使用 `audio_style_install`，明确传入 `confirm=true`，支持指定绝对路径 `model_file`，默认从配置的镜像或已绑定服务器安装。不会启动建库。
+- `audio_style_status` 检查本机模型，`verify=true` 验证加载并返回推理设备。仅在用户授权时，使用 `audio_style_install`，明确传入 `confirm=true`，支持指定绝对路径 `model_file`，未指定来源且没有离线包时，先尝试固定版本的 GitHub Release，不可用时再尝试已绑定的库服务器。不会启动建库。
 - `audio_index_inventory` 返回有效覆盖、磁盘与向量内存字节数、目录及专辑明细，分别用同一组 `offset`、`limit` 翻页。服务器向量内存只在用户要求时通过 `audio_index_control` 的 `release-memory` 释放，磁盘索引保留。
 - `audio_index_status` 读取已提交覆盖。普通扫描不授权音色分析。只有用户明确同意时才调用 `audio_index_control`，建库 `action` 取 `build` 或 `joint-build`。目录及子目录用 `folder_id` 或库内完整 `folder_path`，指定专辑用 `album_id`，三者互斥。省略范围表示所有可访问目录。独立 `style-build` 适用于已有 DSP 的全库。服务端管理需要权限。
 - `audio_find_similar` 用 `asset_ref`、`refs` 或获准的本地 WAV `paths`，可带 `start_frame`、`end_frame`。默认 `channel=auto`、`limit=3`。可选择 `both`、`dsp384`、`style128`。关键词 `keyword` 只加分，支持空格分词。指定目录或专辑后默认只返回范围内素材，`prefer=true` 允许同库其他素材入选。以每个命中的 `evidence` 和源帧区间为准，排名得分不是概率。

@@ -186,14 +186,26 @@ fn execute(
                 "INVALID_INPUT: confirm installation"
             );
             let file = input["model_file"].as_str().map(std::path::Path::new);
-            let use_server =
-                server && file.is_none() && audiolib_remote::style::install::needs_server();
-            let client = if use_server {
-                Some(Library::open(cfg)?.client()?)
-            } else {
-                None
-            };
-            audiolib_remote::style::install::install(client.as_ref(), file, cancel, |_, _| {})?;
+            use audiolib_remote::style::install;
+            let setup = install::install_auto(
+                file,
+                None,
+                cancel,
+                |_, _| {},
+                || {
+                    if !server {
+                        return Ok(None);
+                    }
+                    Library::open(cfg)
+                        .and_then(|lib| lib.client())
+                        .map(Some)
+                        .map_err(|e| audiolib_core::Error::Validation(e.to_string()))
+                },
+            )?;
+            ensure!(
+                setup == install::Setup::Ready,
+                "Style 128 unavailable on GitHub and no library mirror. Use --model-file or AUDIOLIB_STYLE_MODEL_URL"
+            );
             return similarity::model_status(true);
         }
         "libraries" => return Ok(source::libraries(&cfg)),

@@ -39,8 +39,8 @@ export component StyleInstaller inherits VerticalLayout {
                 ? (root.pack.progress >= 100 ? (root.chinese ? "正在校验并加载模型…" : "Verifying and loading model…")
                     : (root.chinese ? "正在安装 Style 128  " : "Installing Style 128  ") + root.pack.progress + "%")
                 : root.pack.ready ? (root.chinese ? "本机 Style 128 模型已配置" : "Style 128 configured on this device")
-                : root.pack.needs-source ? (root.chinese ? "未找到模型源，请导入 style128.onnx 或填写下载链接。" : "No mirror available. Import style128.onnx or enter a download link.")
-                : (root.chinese ? "本机缺少 Style 128 模型 · 自动安装含 CPU 运行库" : "Style 128 is missing · Setup includes the CPU runtime");
+                : root.pack.needs-source ? (root.chinese ? "暂时无法获取模型，可导入 style128.onnx 或指定直链。" : "Model unavailable. Import style128.onnx or enter a direct link.")
+                : (root.chinese ? "Style 128 · 默认从 GitHub 下载模型（58.4 MB）并安装 CPU 运行库" : "Style 128 · GitHub model (58.4 MB) + CPU runtime");
         }
         if root.pack.busy && root.pack.progress < 100: SettingsAction { text-module: 7; label: root.chinese ? "取消" : "Cancel"; clicked => { root.deploy(3, ""); } }
         if !root.pack.busy && !root.pack.ready && !root.pack.needs-source: SettingsAction {

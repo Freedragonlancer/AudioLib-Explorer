@@ -93,7 +93,7 @@ pub(super) fn tools() -> Result<Value> {
         ),
         (
             "audio_style_install",
-            "Only with explicit user approval. Install the pinned Style 128 encoder and CPU runtime on this client. Existing packs are preserved.",
+            "Only with explicit user approval. Install the pinned Style 128 encoder and CPU runtime locally. Automatic model source: GitHub Releases, then the bound library mirror. Existing packs are preserved.",
         ),
     ] {
         let schema = api::describe(name)?;

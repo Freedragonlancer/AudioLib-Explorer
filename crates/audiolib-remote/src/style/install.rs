@@ -20,6 +20,53 @@ struct Package {
     library: &'static str,
 }
 
+/// Pinned release corresponding to the model ID carried by existing Style indexes.
+pub const MODEL_RELEASE: &str = "https://github.com/Freedragonlancer/AudioLib-Models/releases/download/style128-v1.0.0/style128.onnx";
+type Response = ureq::http::Response<ureq::Body>;
+
+// Only GitHub's fixed release endpoint may redirect. Signed CDN links are transient:
+// never log them, forward server credentials, or follow a second Location.
+fn asset_url(location: &str) -> Result<&str> {
+    let invalid = || fail("Invalid GitHub asset redirect / 模型下载地址不受信任");
+    let uri = location.parse::<ureq::http::Uri>().map_err(|_| invalid())?;
+    if uri.scheme_str() != Some("https")
+        || uri.authority().map(|a| a.as_str()) != Some("release-assets.githubusercontent.com")
+        || !uri.path().starts_with("/github-production-release-asset/")
+        || location.contains(['#', '\\'])
+    {
+        return Err(invalid());
+    }
+    Ok(location)
+}
+
+fn release_request(url: &str, cancel: &AtomicBool) -> Result<Option<Response>> {
+    let agent = crate::client::agent(Duration::from_secs(25), Duration::from_secs(180));
+    let mut next = url.to_owned();
+    for hop in 0..=1 {
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        // A network outage can still be recovered via the user's bound LAN mirror.
+        let Ok(response) = agent.get(&next).call() else {
+            return Ok(None);
+        };
+        match response.status().as_u16() {
+            200 => return Ok(Some(response)),
+            301 | 302 | 303 | 307 | 308 if hop == 0 => {
+                let location = response
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| fail("Missing GitHub asset URL"))?;
+                next = asset_url(location)?.to_owned();
+            }
+            403 | 404 | 408 | 429 | 500..=599 => return Ok(None),
+            status => return Err(fail(format!("GitHub Release HTTP {status}"))),
+        }
+    }
+    Err(fail("Too many GitHub redirects"))
+}
+
 // The PyPI wheels are ZIP containers. Only these pinned native files and notices
 // are extracted. No Python interpreter or package installation is involved.
 fn package() -> Result<Package> {
@@ -196,14 +243,6 @@ fn local_distribution() -> Option<PathBuf> {
         .find(|p| p.is_absolute() && p.is_file())
 }
 
-/// Whether automatic setup actually needs a bound AudioLib server.
-pub fn needs_server() -> bool {
-    !configured()
-        && std::env::var_os("AUDIOLIB_STYLE_MODEL_FILE").is_none()
-        && std::env::var_os("AUDIOLIB_STYLE_MODEL_URL").is_none()
-        && local_distribution().is_none()
-}
-
 fn server_model(
     server: Option<&crate::RemoteClient>,
 ) -> Result<Option<ureq::http::Response<ureq::Body>>> {
@@ -217,7 +256,28 @@ fn server_model(
     }
 }
 
-/// Obtain the canonical encoder plus a CPU runtime. Never replace an existing pack.
+/// Install independently of the user's library. Resolve the authenticated mirror only
+/// when the public release is unavailable. An integrity failure is always terminal.
+pub fn install_auto(
+    selected: Option<&Path>,
+    link: Option<&str>,
+    cancel: &AtomicBool,
+    progress: impl Fn(u64, u64),
+    mirror: impl FnOnce() -> Result<Option<crate::RemoteClient>>,
+) -> Result<Setup> {
+    install_with_source(selected, link, cancel, progress, || {
+        if let Some(response) = release_request(MODEL_RELEASE, cancel)? {
+            return Ok(Some(response));
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        server_model(mirror()?.as_ref())
+    })
+}
+
+/// Obtain the canonical encoder plus a CPU runtime. A supplied server explicitly
+/// selects a private mirror. Never replace an existing pack.
 pub fn install(
     server: Option<&crate::RemoteClient>,
     selected: Option<&Path>,
@@ -227,7 +287,7 @@ pub fn install(
     match install_from(server, selected, None, cancel, progress)? {
         Setup::Ready => Ok(()),
         Setup::ChooseSource => Err(fail(
-            "No model source. Use --model-file or AUDIOLIB_STYLE_MODEL_URL / 无模型源，请指定 --model-file 或配置 HTTPS 镜像",
+            "Model unavailable. Use --model-file or AUDIOLIB_STYLE_MODEL_URL / 模型暂不可用，请指定 --model-file 或配置 HTTPS 镜像",
         )),
     }
 }
@@ -240,6 +300,19 @@ pub fn install_from(
     link: Option<&str>,
     cancel: &AtomicBool,
     progress: impl Fn(u64, u64),
+) -> Result<Setup> {
+    install_with_source(selected, link, cancel, progress, || match server {
+        Some(_) => server_model(server),
+        None => release_request(MODEL_RELEASE, cancel),
+    })
+}
+
+fn install_with_source(
+    selected: Option<&Path>,
+    link: Option<&str>,
+    cancel: &AtomicBool,
+    progress: impl Fn(u64, u64),
+    automatic: impl FnOnce() -> Result<Option<Response>>,
 ) -> Result<Setup> {
     let root = directory()?;
     if configured() {
@@ -275,11 +348,12 @@ pub fn install_from(
         }
         read_checked(fs::File::open(file)?, MODEL_BYTES, MODEL, cancel, tick)?
     } else {
-        let mut response = if let Some(url) = url {
-            download(&url)?
-        } else if let Some(response) = server_model(server)? {
-            response
-        } else {
+        let mut response = match url.as_deref() {
+            Some(MODEL_RELEASE) => release_request(MODEL_RELEASE, cancel)?,
+            Some(url) => Some(download(url)?),
+            None => automatic()?,
+        };
+        let Some(ref mut response) = response else {
             return Ok(Setup::ChooseSource);
         };
         read_checked(
@@ -347,6 +421,57 @@ pub fn install_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn style_deployment_only_accepts_the_github_release_cdn() {
+        let url = "https://release-assets.githubusercontent.com/github-production-release-asset/123/uuid?sig=redacted";
+        assert_eq!(asset_url(url).unwrap(), url);
+        for invalid in [
+            "http://release-assets.githubusercontent.com/github-production-release-asset/a",
+            "https://release-assets.githubusercontent.com.example.org/github-production-release-asset/a",
+            "https://evil@release-assets.githubusercontent.com/github-production-release-asset/a",
+            "https://release-assets.githubusercontent.com:8443/github-production-release-asset/a",
+            "https://release-assets.githubusercontent.com/other/a",
+            "//release-assets.githubusercontent.com/github-production-release-asset/a",
+        ] {
+            assert!(asset_url(invalid).is_err());
+        }
+        assert!(matches!(
+            release_request(MODEL_RELEASE, &AtomicBool::new(true)),
+            Err(Error::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn style_deployment_github_missing_falls_back_without_sending_auth() {
+        use crate::test_server::{TestResponse, TestServer};
+        let server = TestServer::start(|req| {
+            assert!(
+                req.header("authorization").is_none()
+                    && req.header("x-audiolib-library-id").is_none()
+            );
+            if req.path == "/moved" {
+                return TestResponse::bytes(302, vec![])
+                    .with_header("Location", "https://example.invalid/asset");
+            }
+            TestResponse::json(404, "{}")
+        });
+        let cancel = AtomicBool::new(false);
+        assert!(release_request(&server.url, &cancel).unwrap().is_none());
+        assert!(release_request(&format!("{}/moved", server.url), &cancel).is_err());
+    }
+
+    #[test]
+    #[ignore = "Live anonymous GitHub release download using a tiny public checksum fixture"]
+    fn github_release_real_asset_redirect() {
+        let response=release_request("https://github.com/Freedragonlancer/AudioLib-Explorer/releases/download/v1.7.1/AudioLibExplorer-v1.7.1-win-x64-portable.zip.sha256",&AtomicBool::new(false)).unwrap().unwrap();
+        let bytes = response.into_body().read_to_vec().unwrap();
+        assert!(verified(
+            &bytes,
+            111,
+            "bf6394c6b433402ef7a345cb60ec68780ed94c5f0aa9ac2602713ed7565a185e"
+        ));
+    }
     #[test]
     fn style_deployment_distinguishes_absent_mirror_from_auth_or_server_failure() {
         use crate::test_server::{TestResponse, TestServer};

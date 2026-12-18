@@ -312,18 +312,11 @@ impl Controller {
                         None
                     };
                     let url = (action == 1 && !link.is_empty()).then_some(link.as_str());
-                    let source =
-                        if action == 1 && remote && url.is_none() && install::needs_server() {
-                            Some(app.remote_drag_source()?)
-                        } else {
-                            None
-                        };
                     if !Arc::ptr_eq(&db, &app.provider()) || !app.available() {
                         return Ok(String::new());
                     }
                     let previous = std::cell::Cell::new(0);
-                    let setup = install::install_from(
-                        source.as_ref().map(|ctx| &ctx.client),
+                    let setup = install::install_auto(
                         file.as_deref(),
                         url,
                         &cancel,
@@ -344,6 +337,18 @@ impl Controller {
                                     });
                                 }
                             });
+                        },
+                        || {
+                            if !remote {
+                                return Ok(None);
+                            }
+                            let ctx = app
+                                .remote_drag_source()
+                                .map_err(audiolib_core::Error::Validation)?;
+                            if !Arc::ptr_eq(&db, &app.provider()) || !app.available() {
+                                return Err(audiolib_core::Error::Cancelled);
+                            }
+                            Ok(Some(ctx.client))
                         },
                     )
                     .map_err(|e| e.to_string())?;
