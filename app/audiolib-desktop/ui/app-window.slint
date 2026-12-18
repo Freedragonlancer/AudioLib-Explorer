@@ -25,6 +25,7 @@ import { AiSearchPanel, AiSearchAction, AiQuickSearch, AiSuggestion } from "ai-s
 import { AiSidebarToggle } from "ai-sidebar-toggle.slint";
 export { AiSuggestion }
 import { TimbreRow, TimbrePanel, TimbreStar, TimbreLink, TimbreOverview, TimbreScope } from "timbre-panel.slint";
+import { AddReferences } from "timbre-add.slint";
 import { TimbreReference } from "timbre-references.slint";
 export { TimbreReference }
 import { TimbreManager, IndexedLocation, IndexInventoryView, StylePack } from "timbre-manager.slint";
@@ -1786,6 +1787,13 @@ export component AppWindow inherits Window {
     callback manage-timbre-scope(TimbreScope, bool);
     in-out property <string> timbre-message;
     in property <[TimbreReference]> timbre-references;
+    in property <[int]> timbre-result-roles;
+    in property <bool> reference-dialog;
+    in property <[TimbreReference]> reference-draft;
+    in property <int> reference-role;
+    in property <int> reference-batch;
+    in property <string> reference-note;
+    callback reference-edit(int,int);
     in-out property <string> timbre-variant;
     in-out property <int> timbre-variants;
     in-out property <int> timbre-selected: -1;
@@ -3457,7 +3465,7 @@ export component AppWindow inherits Window {
     property <bool> menu-ready: !root.server-release-visible && root.sidebar-index-prompt == "" && root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
     // An AI batch may wait for its own task restore, but never bypass another blocker.
     out property <bool> ai-batch-blocked: root.server-release-visible || root.theme-stage>0 || root.lu-state != 0 || root.vi-state != 0 || root.migration-visible || root.startup-busy || root.closing || root.library-busy || root.library-visible || root.confirmation-visible || root.batch-visible || root.import-visible || root.settings-visible || root.peaks-visible || root.about-visible || root.help-visible || root.debug-visible || root.update-visible || root.search-task-rename-visible;
-    out property <bool> background-blocked: root.sidebar-index-prompt != "" || root.ai-batch-blocked || root.search-workspace-loading;
+    out property <bool> background-blocked: root.reference-dialog || root.sidebar-index-prompt != "" || root.ai-batch-blocked || root.search-workspace-loading;
     in property <string> selected-id: "";
     property <AudioRow> context-file;
     private property <Point> context-anchor;
@@ -4142,6 +4150,10 @@ export component AppWindow inherits Window {
             root.wave-selection-shift-held = event.modifiers.shift || event.text == Key.Shift;
             if root.server-release-visible && event.text == Key.Escape {
                 root.dismiss-modal();
+                return accept;
+            }
+            if root.reference-dialog {
+                if event.text == Key.Escape {root.reference-edit(0,0);}
                 return accept;
             }
             if root.sidebar-index-prompt != "" && event.text == Key.Escape {root.sidebar-index-answer(0);return accept;}
@@ -6112,7 +6124,7 @@ main-scroll := ScrollView {
         only <=> root.timbre-only;
         hybrid:root.timbre-hybrid;
         keyword <=> root.timbre-keyword;
-        feedback:root.timbre-feedback;
+        feedback:root.timbre-feedback; result-roles: root.timbre-result-roles;
         folder: self.fixed-scope ? (root.timbre-scoped ? root.sidebar-index-target : "") : root.selected-folder-id != "" ? root.selected-folder-path : "";
         job-scope: root.timbre-job-scope;
         speed: root.index-speed;
@@ -9149,6 +9161,12 @@ main-scroll := ScrollView {
                 }
             }
         }
+    }
+    if root.reference-dialog && !root.closing: AddReferences {
+        chinese: root.chinese; entries: root.reference-draft;
+        role: root.reference-role; batch: root.reference-batch; note: root.reference-note;
+        selection: root.selected-name != ""; waveform: root.wave-selection-active; result: root.timbre-selected >= 0;
+        edit(action,row) => { root.reference-edit(action,row); }
     }
     if root.sidebar-index-prompt != "" && !root.closing: Rectangle {
         background: #0008;

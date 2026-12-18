@@ -141,6 +141,7 @@ fn execute(
         "dsp" => return dsp::run(input, database, cancel),
         "reapeaks" => return reapeaks::read(input, cancel),
         "audio_tools" => return similarity::tools(),
+        "audio_style_status" => return similarity::model_status(input["verify"] == true),
         "describe" => return api::describe(input["operation"].as_str().unwrap()),
         "skill" => return skill::export(string(input, "destination")?, input["bind_cli"] == true),
         "suggest" => {
@@ -179,6 +180,25 @@ fn execute(
     let cfg = source::select(input, database)?;
     let server = cfg.data_source.mode == DataSourceMode::Server;
     match op {
+        "audio_style_install" => {
+            ensure!(
+                input["confirm"] == true,
+                "INVALID_INPUT: confirm installation"
+            );
+            let file = input["model_file"].as_str().map(std::path::Path::new);
+            let use_server = server
+                && file.is_none()
+                && std::env::var_os("AUDIOLIB_STYLE_MODEL_FILE").is_none()
+                && std::env::var_os("AUDIOLIB_STYLE_MODEL_URL").is_none()
+                && !audiolib_remote::style::install::configured();
+            let client = if use_server {
+                Some(Library::open(cfg)?.client()?)
+            } else {
+                None
+            };
+            audiolib_remote::style::install::install(client.as_ref(), file, cancel, |_, _| {})?;
+            return similarity::model_status(true);
+        }
         "libraries" => return Ok(source::libraries(&cfg)),
         "sync" => {
             ensure!(server, "INVALID_INPUT: sync requires a server source");

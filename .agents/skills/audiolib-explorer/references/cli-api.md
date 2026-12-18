@@ -24,9 +24,12 @@
 
 ## 相似音频工具
 
-选择与应用同一版本和数据目录的可信 CLI。先读 `agent capabilities`，若支持 `audio_tools`，用 `agent audio_tools` 获取七个工具的 `name`、`inputSchema`、只读提示。把输入 JSON 作为对应 `agent <name> --input -` 的标准输入。始终检查 `success`、`warnings`、`source_key`。缺少 P3 时可以按能力使用 `agent timbre search` 或 `--style` 单路查询，不能丢掉用户指定的范围。更老的程序可能没有音色检索。不要根据操作名自行切换音库、重建索引或上传音频。
+选择与应用同一版本和数据目录的可信 CLI。先读 `agent capabilities`，若支持 `audio_tools`，用 `agent audio_tools` 获取实际可用工具的 `name`、`inputSchema`、只读提示。把输入 JSON 作为对应 `agent <name> --input -` 的标准输入。始终检查 `success`、`warnings`、`source_key`。缺少 P3 时可以按能力使用 `agent timbre search` 或 `--style` 单路查询，不能丢掉用户指定的范围。更老的程序可能没有音色检索。不要根据操作名自行切换音库、重建索引或上传音频。
 
+- `audio_style_status` 检查本机模型，`verify=true` 验证加载并返回推理设备。仅在用户授权时，使用 `audio_style_install`，明确传入 `confirm=true`，支持指定绝对路径 `model_file`，默认从配置的镜像或已绑定服务器安装。不会启动建库。
+- `audio_index_inventory` 返回有效覆盖、磁盘与向量内存字节数、目录及专辑明细，分别用同一组 `offset`、`limit` 翻页。服务器向量内存只在用户要求时通过 `audio_index_control` 的 `release-memory` 释放，磁盘索引保留。
 - `audio_index_status` 读取已提交覆盖。普通扫描不授权音色分析。只有用户明确同意时才调用 `audio_index_control`，建库 `action` 取 `build` 或 `joint-build`。目录及子目录用 `folder_id` 或库内完整 `folder_path`，指定专辑用 `album_id`，三者互斥。省略范围表示所有可访问目录。独立 `style-build` 适用于已有 DSP 的全库。服务端管理需要权限。
 - `audio_find_similar` 用 `asset_ref`、`refs` 或获准的本地 WAV `paths`，可带 `start_frame`、`end_frame`。默认 `channel=auto`、`limit=3`。可选择 `both`、`dsp384`、`style128`。关键词 `keyword` 只加分，支持空格分词。指定目录或专辑后默认只返回范围内素材，`prefer=true` 允许同库其他素材入选。以每个命中的 `evidence` 和源帧区间为准，排名得分不是概率。
-- `audio_refine` 附加 `positive`、`negative`，每个元素含 `asset_ref` 和可选的成对起止帧。也可用 `positive_refs`、`negative_refs` 选择完整素材。保持原参考和用户指定范围。正负例各最多 8 条。
-- `audio_analyze`、`audio_compare` 返回最长有效事件的结构化特征和相对首条的变化。用 `audio_preview_batch` 的 `items` 请求至多 12 个库内片段，每个元素含 `asset_ref` 和可选帧范围。默认每段最多 2 秒，`preview_ms` 范围 100–5000。解析 `wav_base64` 在本机试听。区分实际听感和摘要推断。向第三方发音频前需用户授权。P3.3 没有启用外部评审。
+- 若发现清单中有 `references`，可用该数组替代所有旧式输入，最多 16 项。每条只用 `asset_ref` 或获准的本机 `path`，可带成对的 `start_frame`、`end_frame`。角色 `role` 为 `reference`、`positive` 或 `negative`。保留至少一条普通或正参考。直接将 `results[i].reference` 加入数组并指定角色，可重复修改、移除后重发，保持同一来源与检索范围。指定范围或角色不受支持时请报告，不自行放宽。
+- `audio_refine` 需要至少一条正或负参考。旧式输入可以用 `positive_paths`、`negative_paths` 传完整本机文件，或附加 `positive`、`negative`，每个元素含 `asset_ref` 和可选的成对起止帧。也可用 `positive_refs`、`negative_refs` 选择完整素材。保持原参考和用户指定范围。正负例各最多 8 条。
+- `audio_analyze`、`audio_compare` 返回最长有效事件的结构化特征和相对首条的变化。用 `audio_preview_batch` 的 `items` 请求库内片段，或用 `paths` 试听授权本地文件，合计至多 12 条。`items` 每个元素含 `asset_ref` 和可选帧范围。默认每段最多 2 秒，`preview_ms` 范围 100–5000。解析 `wav_base64` 在本机试听。区分实际听感和摘要推断。向第三方发音频前需用户授权。P3.3 没有启用外部评审。

@@ -48,6 +48,12 @@ pub struct Hints {
     pub prefer: bool,
     pub positive: Vec<Reference>,
     pub negative: Vec<Reference>,
+    /// Positions in Query::features carrying additional positive weight. No client paths.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub positive_indices: Vec<usize>,
+    /// Client-supplied negative examples are only used to rerank, never to seed recall.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub negative_features: Vec<Feature>,
 }
 fn valid(r: &Reference) -> bool {
     r.id > 0
@@ -62,8 +68,11 @@ impl Hints {
         if (self.prefer && !self.scope.selected())
             || self.keyword.chars().count() > 500
             || self.keyword.contains('\0')
-            || self.positive.len() > 8
-            || self.negative.len() > 8
+            || self.positive.len() + self.positive_indices.len() > 8
+            || self.negative.len() + self.negative_features.len() > 8
+            || self.positive_indices.iter().enumerate().any(|(i, n)| {
+                *n >= crate::timbre::MAX_REFERENCES || self.positive_indices[..i].contains(n)
+            })
             || self
                 .positive
                 .iter()
@@ -75,7 +84,9 @@ impl Hints {
                 "Invalid audio scope, keyword or feedback".into(),
             ));
         }
-        Ok(())
+        self.negative_features
+            .iter()
+            .try_for_each(Feature::validate)
     }
 }
 /// All embeddings are produced on the client. The server resolves library references.
@@ -99,6 +110,11 @@ impl Request {
             .refs
             .iter()
             .any(|r| !valid(r) || self.hints.negative.contains(r))
+            || self
+                .hints
+                .positive_indices
+                .iter()
+                .any(|&i| i >= self.query.features.len())
             || self
                 .hints
                 .positive

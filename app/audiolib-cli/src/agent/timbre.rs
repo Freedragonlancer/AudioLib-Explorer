@@ -164,6 +164,9 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
         "negative",
         "positive_refs",
         "negative_refs",
+        "positive_paths",
+        "negative_paths",
+        "references",
     ]
     .iter()
     .any(|k| input.get(k).is_some());
@@ -186,18 +189,10 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
     }
     if enhanced {
         use audiolib_core::similarity::Channel;
-        let hints = similarity::hints(lib, input)?;
-        ensure!(
-            !query.refs.is_empty() || !paths.is_empty(),
-            "INVALID_INPUT: original reference required"
-        );
-        ensure!(
-            query.refs.len() + paths.len() + hints.positive.len() <= 16
-                && !query.refs.iter().any(|r| hints.negative.contains(r)),
-            "INVALID_INPUT: conflicting or excessive references"
-        );
+        let mut hints = similarity::hints(lib, input)?;
+        let files = similarity::inputs(lib, input, &mut query, &paths, range, &mut hints)?;
         let channel = hints.channel;
-        let response = target.assist(&query, &paths, range, hints, cancel)?;
+        let response = target.assist_files(&query, &files, hints, cancel)?;
         let mut rows = vec![];
         let mut hits = vec![];
         for row in response.results {
@@ -206,6 +201,7 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
             let m = &h.matches[0];
             let ev = row.evidence;
             rows.push(json!({"asset_ref":audiolib_ipc::asset_ref(&lib.key,&f),"filename":f.filename,
+                "reference":{"asset_ref":audiolib_ipc::asset_ref(&lib.key,&f),"start_frame":m.range.start,"end_frame":m.range.end},
                 "id":f.id,"sample_rate":h.rate,"events":h.events,"representatives":h.representatives,
                 "matches":h.matches,"start_frame":m.range.start,"end_frame":m.range.end,"ordinal":m.ordinal,
                 "representative":m.representative,"tone":m.tone,"rank_score":ev.rank_score,"summary":ev.summary,

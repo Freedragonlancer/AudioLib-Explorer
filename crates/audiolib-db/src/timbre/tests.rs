@@ -848,6 +848,21 @@ fn assist_album_scope_keyword_feedback_and_bounded_previews() {
     assert_eq!(r.results.len(), 1);
     let best = &r.results[0];
     assert_eq!(best.hit.id, water.id);
+    let mut bad = req.clone();
+    bad.hints.positive_indices.push(req.query.features.len());
+    assert!(bad.validate().is_err());
+    assert!(
+        serde_json::to_value(&req.hints)
+            .unwrap()
+            .get("positive_indices")
+            .is_none()
+    );
+    assert!(
+        serde_json::to_value(&req.hints)
+            .unwrap()
+            .get("negative_features")
+            .is_none()
+    );
     assert_eq!(best.evidence.keyword_fraction, 1.);
     assert!(best.evidence.summary.peak_hz.is_some());
     let seed = Reference {

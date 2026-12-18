@@ -162,6 +162,38 @@ use audiolib_core::timbre::{Hit, MAX_REFERENCES, Query, Range, Reference};
 use audiolib_db::{SqliteProvider, timbre::local_file};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Reference roles shared by desktop and Agent. Positive examples also seed retrieval.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    #[default]
+    Reference,
+    Positive,
+    Negative,
+}
+
+/// Local-only input. Paths are never serialized into the server request.
+#[derive(Clone, Debug)]
+pub struct FileReference {
+    pub path: PathBuf,
+    pub range: Range,
+    pub role: Role,
+}
+
+impl FileReference {
+    /// Convert the original shared-range API into independent reference items.
+    pub fn ordinary(paths: &[PathBuf], range: Range) -> Vec<Self> {
+        paths
+            .iter()
+            .map(|p| Self {
+                path: p.clone(),
+                range,
+                role: Role::Reference,
+            })
+            .collect()
+    }
+}
+
 /// Index location. Only the desktop/CLI worker needs an encoder.
 #[derive(Clone, Copy)]
 pub enum Target<'a> {
@@ -401,7 +433,7 @@ impl Target<'_> {
         range: Range,
         cancel: &AtomicBool,
     ) -> Result<Vec<Hit>> {
-        let request = self.prepare_search(q, paths, range, cancel)?;
+        let request = self.prepare_search(q, &FileReference::ordinary(paths, range), cancel)?;
         match self {
             Self::Local(db, roots) => db.existing_timbre(None)?.style_search(
                 db,
@@ -415,8 +447,7 @@ impl Target<'_> {
     fn prepare_search(
         self,
         q: &Query,
-        paths: &[PathBuf],
-        range: Range,
+        paths: &[FileReference],
         cancel: &AtomicBool,
     ) -> Result<Search> {
         let n = paths.len() + q.refs.len();
@@ -431,10 +462,11 @@ impl Target<'_> {
         for i in 0..n {
             alive(cancel)?;
             let budget = (MAX_REFERENCES - vectors.len()) / (n - i);
-            let seed = if let Some(path) = paths.get(i) {
-                let file = std::fs::File::open(audiolib_core::validate_audio_path(path, &[])?)?;
+            let seed = if let Some(item) = paths.get(i) {
+                let file =
+                    std::fs::File::open(audiolib_core::validate_audio_path(&item.path, &[])?)?;
                 Seed::Spectra(audiolib_audio::timbre::style::inputs(
-                    file, range, budget, cancel,
+                    file, item.range, budget, cancel,
                 )?)
             } else {
                 let reference = &q.refs[i - paths.len()];
@@ -481,16 +513,46 @@ impl Target<'_> {
         hints: audiolib_core::similarity::Hints,
         cancel: &AtomicBool,
     ) -> Result<audiolib_core::similarity::Response> {
+        self.assist_files(q, &FileReference::ordinary(paths, range), hints, cancel)
+    }
+
+    /// Analyze external audio locally. Only reference and positive examples feed the two
+    /// retrieval channels. One representative per feedback file weights the final ranking.
+    pub fn assist_files(
+        self,
+        q: &Query,
+        files: &[FileReference],
+        mut hints: audiolib_core::similarity::Hints,
+        cancel: &AtomicBool,
+    ) -> Result<audiolib_core::similarity::Response> {
         use audiolib_core::similarity::{Channel, Request};
         hints.validate()?;
+        let npos = files.iter().filter(|x| x.role == Role::Positive).count();
+        let nneg = files.iter().filter(|x| x.role == Role::Negative).count();
+        if hints.positive.len() + hints.positive_indices.len() + npos > 8
+            || hints.negative.len() + hints.negative_features.len() + nneg > 8
+            || hints
+                .positive_indices
+                .iter()
+                .any(|&i| i >= q.features.len())
+            || q.refs.iter().any(|r| hints.negative.contains(r))
+        {
+            return Err(fail("Conflicting or excessive audio feedback"));
+        }
+        let paths: Vec<_> = files
+            .iter()
+            .filter(|x| x.role != Role::Negative)
+            .cloned()
+            .collect();
         let mut query = q.clone();
         for r in &hints.positive {
             if !query.refs.contains(r) {
                 query.refs.push(r.clone());
             }
         }
-        if query.refs.len() + query.features.len() + paths.len() > MAX_REFERENCES {
-            return Err(fail("Too many reference sounds"));
+        if !(1..=MAX_REFERENCES).contains(&(query.refs.len() + query.features.len() + paths.len()))
+        {
+            return Err(fail("Expected 1–16 reference or positive sounds"));
         }
         let style = if hints.channel == Channel::Dsp384
             || (hints.channel == Channel::Auto
@@ -498,7 +560,7 @@ impl Target<'_> {
         {
             None
         } else {
-            match self.prepare_search(&query, paths, range, cancel) {
+            match self.prepare_search(&query, &paths, cancel) {
                 Ok(s) => Some(s),
                 Err(Error::Validation(msg))
                     if hints.channel == Channel::Auto
@@ -510,7 +572,35 @@ impl Target<'_> {
             }
         };
         alive(cancel)?;
-        audiolib_audio::timbre::add_references(&mut query, paths, range, cancel)?;
+        let mut remaining = paths.len() + query.refs.len();
+        for item in files {
+            alive(cancel)?;
+            let path = audiolib_core::validate_audio_path(&item.path, &[])?;
+            let analysis = audiolib_audio::timbre::analyze(
+                std::fs::File::open(path)?,
+                item.range,
+                500,
+                cancel,
+            )?;
+            let budget = if item.role == Role::Negative {
+                1
+            } else {
+                (MAX_REFERENCES - query.features.len()) / remaining
+            };
+            let examples = audiolib_audio::timbre::examples(&analysis, budget);
+            let first = examples
+                .first()
+                .ok_or_else(|| fail("No active reference audio / 参考片段没有有效声音"))?;
+            if item.role == Role::Negative {
+                hints.negative_features.push(first.clone());
+                continue;
+            }
+            if item.role == Role::Positive {
+                hints.positive_indices.push(query.features.len());
+            }
+            query.features.extend(examples);
+            remaining -= 1;
+        }
         let req = Request {
             query,
             style,
