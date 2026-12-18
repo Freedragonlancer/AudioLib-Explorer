@@ -1770,6 +1770,7 @@ export component AppWindow inherits Window {
     in-out property <string> timbre-coverage;
     in property <TimbreOverview> timbre-overview;
     in property <StylePack> style-pack;
+    in property <string> style-metrics;
     in property <IndexInventoryView> index-inventory;
     in property <bool> inventory-loading;
     callback index-management(int);
@@ -6115,6 +6116,7 @@ main-scroll := ScrollView {
         pack: root.style-pack; deploy(action, link) => { root.style-deploy(action, link); }
         dsp-running: root.timbre-indexing;
         style-running: root.style-indexing;
+        style-metrics: root.style-metrics; remote: root.remote-mode;
         paused: root.timbre-paused || root.style-paused;
         command-pending: root.index-command-pending;
         scoped <=> root.timbre-scoped;
@@ -7934,6 +7936,7 @@ main-scroll := ScrollView {
                                                     can-change: root.index-manageable;
                                                     running: root.timbre-indexing || root.style-indexing;
                                                     paused: root.timbre-paused || root.style-paused;
+                                                    metrics: root.style-indexing ? root.style-metrics : "";
                                                     job: root.timbre-indexing ? root.timbre-coverage : root.style-coverage;
                                                 }
                                                 if root.remote-mode: SettingsCard { card-padding: 10px * Theme.ui-scale; card-spacing: 4px * Theme.ui-scale;
@@ -8346,6 +8349,7 @@ main-scroll := ScrollView {
                                             can-change: root.index-manageable;
                                             running: root.timbre-indexing || root.style-indexing;
                                             paused: root.timbre-paused || root.style-paused;
+                                            metrics: root.style-indexing ? root.style-metrics : "";
                                             job: root.timbre-indexing ? root.timbre-coverage : root.style-coverage;
                                         }
                                         SettingsCard { min-height: self.preferred-height; card-padding: 10px * Theme.ui-scale; card-spacing: 7px * Theme.ui-scale;

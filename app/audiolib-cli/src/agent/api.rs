@@ -138,6 +138,7 @@ pub(super) fn describe(op: &str) -> Result<Value> {
         "audio_style_install" => {
             f["confirm"] = json!({"type":"boolean","enum":[true],"description":"Explicit user consent to download and install on this client."});
             f["model_file"] = json!({"type":"string","minLength":1,"description":"Optional absolute local path to the canonical style128.onnx."});
+            f["device"] = json!({"type":"string","enum":["auto","cuda","cpu"],"description":"Apply a device preference. Auto and CUDA may install 1.68 GB of verified Windows GPU components if absent."});
             required.push("confirm");
             example = json!({"confirm":true});
         }

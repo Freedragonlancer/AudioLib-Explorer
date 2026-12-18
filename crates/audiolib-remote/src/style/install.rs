@@ -158,7 +158,7 @@ fn configured_model(path: &Path) -> std::io::Result<bool> {
     Ok(hex_digest(sha.finish()) == active_model())
 }
 
-fn hex_digest(sha: ring::digest::Digest) -> String {
+pub(super) fn hex_digest(sha: ring::digest::Digest) -> String {
     sha.as_ref().iter().map(|v| format!("{v:02x}")).collect()
 }
 
