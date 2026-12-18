@@ -1310,6 +1310,33 @@ fn child_assisted_timbre() {
     f.ui.set_timbre_keyword("water".into());
     f.ui.invoke_timbre_action(30, 2);
     f.ui.invoke_timbre_drop(dir.join("tone.wav").display().to_string().into());
+    f.ui.invoke_timbre_action(2, 0);
+    assert!(f.ui.get_reference_dialog());
+    for name in ["a.wav", "b.wav", "a.wav"] {
+        f.ui.invoke_timbre_drop(dir.join(name).display().to_string().into());
+    }
+    f.ui.invoke_reference_edit(7, 1);
+    assert_eq!(f.ui.get_reference_draft().row_count(), 3);
+    assert_eq!(f.ui.get_reference_draft().row_data(0).unwrap().role, 0);
+    assert_eq!(f.ui.get_reference_draft().row_data(2).unwrap().role, 1);
+    f.ui.invoke_reference_edit(4, 1);
+    assert_eq!(f.ui.get_reference_draft().row_data(1).unwrap().role, -1);
+    f.ui.invoke_timbre_drop(dir.join("c.wav").display().to_string().into());
+    f.ui.invoke_reference_edit(7, -1);
+    assert_eq!(f.ui.get_reference_draft().row_data(2).unwrap().role, 1);
+    assert_eq!(f.ui.get_reference_draft().row_data(3).unwrap().role, -1);
+    f.ui.invoke_reference_edit(0, 0);
+    assert_eq!(f.ui.get_timbre_references().row_count(), 1);
+    f.ui.invoke_timbre_action(2, 0);
+    f.ui.invoke_reference_edit(4, 0);
+    f.ui.invoke_reference_edit(2, 0);
+    assert!(f.ui.get_reference_dialog());
+    f.ui.invoke_reference_edit(6, 0);
+    f.ui.invoke_reference_edit(2, 0);
+    assert!(!f.ui.get_reference_dialog());
+    assert_eq!(f.ui.get_timbre_references().row_data(0).unwrap().role, 1);
+    f.ui.invoke_timbre_action(43, 0);
+    assert_eq!(f.ui.get_timbre_references().row_data(0).unwrap().role, 0);
     f.ui.invoke_timbre_action(6, 0);
     let weak = f.ui.as_weak();
     wait_for(&f.ui, move || !weak.unwrap().get_timbre_busy());
@@ -1324,6 +1351,15 @@ fn child_assisted_timbre() {
         "water.wav"
     );
     f.ui.set_timbre_selected(0);
+    f.ui.invoke_timbre_action(2, 0);
+    f.ui.invoke_reference_edit(2, 0);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 3);
+    f.ui.invoke_timbre_action(35, 1);
+    assert_eq!(f.ui.get_timbre_result_roles().row_data(1), Some(1));
+    f.ui.invoke_timbre_action(36, 1);
+    assert_eq!(f.ui.get_timbre_result_roles().row_data(1), Some(-1));
+    f.ui.invoke_timbre_action(36, 1);
+    assert_eq!(f.ui.get_timbre_references().row_count(), 1);
     f.ui.invoke_timbre_action(36, 0);
     assert!(!f.ui.get_timbre_feedback().is_empty());
     f.ui.invoke_timbre_action(6, 0);

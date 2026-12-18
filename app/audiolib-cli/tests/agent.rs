@@ -2226,7 +2226,7 @@ fn timbre_p3_opt_in_tools_scope_feedback_and_preview() {
     let p = root.path();
     let sounds = fixture(p);
     let tools = call(p, &["agent", "audio_tools"], None, 0);
-    assert_eq!(tools["data"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(tools["data"]["tools"].as_array().unwrap().len(), 10);
     assert_eq!(tools["data"]["review"]["enabled"], false);
     for t in tools["data"]["tools"].as_array().unwrap() {
         let schema = call(
@@ -2279,6 +2279,76 @@ fn timbre_p3_opt_in_tools_scope_feedback_and_preview() {
     let item = &search["data"]["results"][0];
     assert_eq!(item["filename"], "bubble.wav");
     assert_eq!(item["evidence"]["keyword_fraction"], 1.);
+    let inventory = call(
+        p,
+        &["agent", "audio_index_inventory", "--limit", "1"],
+        None,
+        0,
+    );
+    assert_eq!(inventory["data"]["coverage"]["files"], 1);
+    assert_eq!(inventory["data"]["folders"].as_array().unwrap().len(), 1);
+    assert!(inventory["data"]["storage"]["dsp_disk"].as_u64().unwrap() > 0);
+    let model = call(p, &["agent", "audio_style_status"], None, 0);
+    assert_eq!(model["data"]["dimensions"], 128);
+    call(p, &["agent", "audio_style_install"], None, 2);
+    call(
+        p,
+        &["agent", "audio_index_control", "release-memory"],
+        None,
+        2,
+    );
+    let preview = call(
+        p,
+        &[
+            "agent",
+            "audio_preview_batch",
+            "--paths",
+            seed.to_str().unwrap(),
+        ],
+        None,
+        0,
+    );
+    assert!(
+        preview["data"]["items"][0]["wav_base64"]
+            .as_str()
+            .unwrap()
+            .starts_with("UklG")
+    );
+    let negative = path.join("bubble.wav");
+    let mixed = call(
+        p,
+        &["agent", "audio_refine"],
+        Some(json!({"channel":"dsp384","references":[
+            {"path":seed,"role":"positive"},{"path":negative,"role":"negative"}
+        ]})),
+        0,
+    );
+    let ev = &mixed["data"]["results"][0]["evidence"];
+    assert!(ev["positive"].as_f64().unwrap() > 0. && ev["negative"].as_f64().unwrap() > 0.);
+    let flags = call(
+        p,
+        &[
+            "agent",
+            "audio_refine",
+            "--positive-paths",
+            seed.to_str().unwrap(),
+            "--negative-paths",
+            negative.to_str().unwrap(),
+        ],
+        None,
+        0,
+    );
+    assert_eq!(flags["data"]["results"][0]["reference"], item["reference"]);
+    for invalid in [
+        json!({"references":[{"path":seed,"role":"negative"}]}),
+        json!({"references":[{"path":seed,"role":"positive"},{"path":seed,"role":"negative"}]}),
+        json!({"references":[{"path":seed,"asset_ref":item["asset_ref"]}]}),
+        json!({"references":[{"path":seed,"start_frame":1}]}),
+        json!({"references":[{"path":seed}],"paths":[seed]}),
+        json!({"references":[{"path":seed,"role":"other"}]}),
+    ] {
+        call(p, &["agent", "audio_find_similar"], Some(invalid), 2);
+    }
     let id = &item["asset_ref"];
     let file = call(
         p,
@@ -2365,6 +2435,22 @@ fn timbre_p3_opt_in_tools_scope_feedback_and_preview() {
     );
     let hits = refine["data"]["results"].as_array().unwrap();
     assert!(!hits.is_empty() && hits.iter().all(|r| r["asset_ref"] != *id));
+    let mut avoid = item["reference"].clone();
+    avoid["role"] = json!("negative");
+    let again = call(
+        p,
+        &["agent", "audio_refine"],
+        Some(json!({"references":[{"path":seed},avoid]})),
+        0,
+    );
+    assert_eq!(again["data"]["returned_count"], hits.len());
+    assert!(
+        again["data"]["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["asset_ref"] != *id)
+    );
     call(
         p,
         &["agent", "audio_refine"],

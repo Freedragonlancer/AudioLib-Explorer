@@ -6,8 +6,22 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Canonical encoder, including frozen PCA basis and centering.
-pub const MODEL: &str = "8f19042b7c70d6cb6e3e758108288a1611f859911f2b56cb6b438056a4981c09";
+/// Public CC0-fitted encoder, including the PCA basis and centering.
+pub const MODEL: &str = "7906cf29227ad18b7a67e834021ae96fb240cba81845fab6d2e4fd36c8961086";
+/// Prior, locally supplied encoder. Never download this generation from public releases.
+pub const LEGACY_MODEL: &str = "8f19042b7c70d6cb6e3e758108288a1611f859911f2b56cb6b438056a4981c09";
+
+/// Select one coordinate space for the process lifetime, including database and HTTP workers.
+/// Legacy mode is an explicit rollback for installations that already have the original pack.
+pub fn legacy() -> bool {
+    static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LEGACY.get_or_init(|| std::env::var_os("AUDIOLIB_STYLE_LEGACY").is_some_and(|v| v == "1"))
+}
+
+/// Digest required on both ends of every Style request.
+pub fn active_model() -> &'static str {
+    if legacy() { LEGACY_MODEL } else { MODEL }
+}
 /// Byte length of the digest-pinned Style 128 encoder.
 pub const MODEL_BYTES: usize = 58_365_325;
 /// Fixed INT8 dimension; -128 is reserved.
@@ -17,8 +31,10 @@ pub const BATCH: usize = 8;
 
 /// Reject foreign feature spaces before accepting or comparing any coordinates.
 pub fn check_model(key: &str) -> Result<()> {
-    if key != MODEL {
-        return Err(Error::Validation("Incompatible Style 128 model".into()));
+    if key != active_model() {
+        return Err(Error::Validation(
+            "Incompatible Style 128 model / 请选择与服务器及索引一致的模型版本".into(),
+        ));
     }
     Ok(())
 }

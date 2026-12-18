@@ -41,6 +41,7 @@ struct Session {
     projection: Option<audiolib_core::style::Map>,
     angles: [f32; 2],
     seeds: Seeds,
+    draft: Option<references::Draft>,
     previous: Vec<Seeds>,
     results: Vec<Hit>,
     browser: tab::Matches,
@@ -48,37 +49,13 @@ struct Session {
     pending: Option<(u64, i64, String, Range, i8)>,
     job: Option<Weak<audiolib_db::timbre::Index>>,
 }
-#[derive(Default, Clone)]
-struct Seeds {
-    paths: Vec<PathBuf>,
-    refs: Vec<(Reference, String)>,
-    imported: Vec<Feature>,
-    positive: Vec<Reference>,
-    negative: Vec<Reference>,
-    explore: bool,
-}
+use references::{Entry, Input, Seeds};
 impl Session {
     fn remember(&mut self) {
         if self.previous.len() >= 8 {
             self.previous.remove(0);
         }
         self.previous.push(self.seeds.clone());
-    }
-    fn summary(&self, ui: &AppWindow) {
-        ui.set_timbre_back(!self.previous.is_empty());
-        self.seeds.publish(ui);
-        ui.set_timbre_feedback(
-            if self.seeds.positive.is_empty() && self.seeds.negative.is_empty() {
-                "".into()
-            } else {
-                format!(
-                    "+{} / −{}",
-                    self.seeds.positive.len(),
-                    self.seeds.negative.len()
-                )
-                .into()
-            },
-        );
     }
     fn clear_results(&mut self, ui: &AppWindow) {
         self.browser = tab::Matches::default();
@@ -96,6 +73,7 @@ impl Session {
         self.current = 0;
         self.pending = None;
         ui.set_timbre_rows(ModelRc::default());
+        ui.set_timbre_result_roles(ModelRc::default());
         ui.set_timbre_selected(-1);
         ui.set_timbre_variants(0);
         ui.set_timbre_variant("".into());
@@ -137,6 +115,8 @@ impl Controller {
         }
         *state = Session::default();
         if let Some(ui) = self.ui.upgrade() {
+            ui.set_reference_dialog(false);
+            ui.set_reference_draft(Default::default());
             ui.set_timbre_visible(false);
             ui.set_timbre_tab_open(false);
             ui.set_sidebar_index_target("".into());
@@ -198,7 +178,7 @@ impl Controller {
         {
             ui.set_timbre_album_scope(false);
         }
-        self.deploy_style(ui, 0);
+        self.deploy_style(ui, 0, String::new());
         self.style_control(ui, 10);
         self.timbre_control(Action::Status);
     }
@@ -211,38 +191,18 @@ impl Controller {
             ui.set_timbre_message(self.localized("最多 16 条参考", "At most 16 references"));
             return;
         }
-        if let Some(path) = path {
-            if !audiolib_core::is_supported_audio_extension(&path)
-                || state.seeds.paths.contains(&path)
-            {
-                return;
-            }
-            state.seeds.paths.push(path);
-        } else if let Some((file, range)) = file {
-            if file.missing || file.id <= 0 {
-                return;
-            }
-            let item = Reference {
-                id: file.id,
-                stamp: stamp(&Source::from(&file)),
-                range,
-            };
-            if !state.seeds.refs.iter().any(|v| v.0 == item) {
-                let mut text = file.filename.clone();
-                if range.end != 0 {
-                    text.push_str(&format!(
-                        " [{:.3}–{:.3}s]",
-                        range.start as f64 / file.sample_rate as f64,
-                        range.end as f64 / file.sample_rate as f64
-                    ));
-                }
-                state.seeds.refs.push((item, text));
-            }
-        } else {
+        let entry = path
+            .filter(|p| audiolib_core::is_supported_audio_extension(p))
+            .map(Entry::file)
+            .or_else(|| file.and_then(|(f, r)| Entry::library(f, r)));
+        let Some(entry) = entry else {
             ui.set_timbre_message(self.localized(
-                "请先选中库内素材或波形范围",
-                "Select a library file or Waveform range first",
+                "请先选中可用素材或波形范围",
+                "Select an available file or Waveform range first",
             ));
+            return;
+        };
+        if !state.seeds.add(entry) {
             return;
         }
         self.timbre.sequence.fetch_add(1, Ordering::AcqRel);
@@ -250,12 +210,17 @@ impl Controller {
         state.summary(ui);
     }
     pub(super) fn bind_timbre(self: &Arc<Self>, ui: &AppWindow) {
+        self.bind_references(ui);
         self.bind_timbre_manager(ui);
         self.bind_index_sidebar(ui);
         self.bind_match_tab(ui);
         let c = self.clone();
         ui.on_timbre_drop(move |path| {
             let Some(ui) = c.ui.upgrade() else { return };
+            if c.available() && ui.get_reference_dialog() {
+                c.stage_files(&ui, vec![PathBuf::from(path.as_str())]);
+                return;
+            }
             if !c.available() || ui.get_ai_visible() || ui.get_background_blocked() {
                 return;
             }
@@ -277,6 +242,9 @@ impl Controller {
         let c = self.clone();
         ui.on_timbre_action(move |action, row| {
             let Some(ui) = c.ui.upgrade() else { return };
+            if ui.get_reference_dialog() {
+                return;
+            }
             if action == 39 {
                 c.leave_match_tab(&ui);
                 return;
@@ -321,32 +289,7 @@ impl Controller {
                 return;
             }
             match action {
-                2 => {
-                    let dialog = c.begin_native_dialog();
-                    let cn = ui.get_chinese();
-                    let owner = crate::dialogs::owner_handle(ui.window());
-                    let app = c.clone();
-                    std::thread::spawn(move || {
-                        let result = crate::dialogs::choose(
-                            false,
-                            crate::dialogs::FileKind::Audio,
-                            cn,
-                            owner,
-                        );
-                        drop(dialog);
-                        let control = app.clone();
-                        post(app.ui.clone(), move |ui| {
-                            if !ui.get_timbre_visible() || !Arc::ptr_eq(&db, &control.provider()) {
-                                return;
-                            }
-                            match result {
-                                Ok(Some(path)) => control.timbre_add(&ui, Some(path), None),
-                                Ok(None) => {}
-                                Err(e) => ui.set_timbre_message(e.into()),
-                            }
-                        });
-                    });
-                }
+                2 => c.open_references(&ui),
                 3 => {
                     let selected = c.selected.lock().unwrap().clone();
                     c.timbre_add(&ui, None, selected.map(|f| (f, Range::default())));
@@ -381,7 +324,7 @@ impl Controller {
                             let label = format!("{} · #{}", row.name, m.ordinal);
                             s.remember();
                             s.seeds = Seeds {
-                                refs: vec![(item, label)],
+                                entries: vec![Entry::new(Input::Library(item), label)],
                                 ..Default::default()
                             };
                         }
@@ -485,45 +428,7 @@ impl Controller {
                 12..=14 if !ui.get_index_command_pending() => {
                     c.control_index_job(&ui, action);
                 }
-                35..=37 if !ui.get_timbre_busy() => {
-                    let mut state = c.timbre.state.lock().unwrap();
-                    if action == 37 {
-                        state.seeds.positive.clear();
-                        state.seeds.negative.clear();
-                    } else {
-                        let Some(hit) = state.results.get(ui.get_timbre_selected() as usize) else {
-                            return;
-                        };
-                        let Some(m) = hit.matches.get(state.current) else {
-                            return;
-                        };
-                        let r = Reference {
-                            id: hit.id,
-                            stamp: hit.stamp.clone(),
-                            range: m.range,
-                        };
-                        state.seeds.positive.retain(|x| x != &r);
-                        state.seeds.negative.retain(|x| x != &r);
-                        let list = if action == 35 {
-                            &mut state.seeds.positive
-                        } else {
-                            &mut state.seeds.negative
-                        };
-                        if list.len() >= 8 {
-                            ui.set_timbre_message(c.localized(
-                                "每组最多 8 条反馈",
-                                "Up to 8 clips per feedback group",
-                            ));
-                            return;
-                        }
-                        list.push(r);
-                    }
-                    state.summary(&ui);
-                    ui.set_timbre_message(c.localized(
-                        "已更新反馈，点查找相似重新排序",
-                        "Feedback updated. Search to refine.",
-                    ));
-                }
+                35..=37 | 43 | 44 if !ui.get_timbre_busy() => c.feedback(&ui, action, row),
                 38 if !ui.get_timbre_busy() => {
                     let serial = c.timbre.sequence.fetch_add(1, Ordering::AcqRel) + 1;
                     c.preview_timbre(&ui, 0, 0, serial, 38);
@@ -866,11 +771,15 @@ impl Controller {
         ui.set_timbre_hybrid(false);
         self.timbre_open(ui);
         let mut s = self.timbre.state.lock().unwrap();
-        if !s.seeds.paths.is_empty() || !s.seeds.refs.is_empty() || !s.seeds.imported.is_empty() {
+        if s.seeds.len() > 0 {
             s.remember();
         }
         s.seeds = Seeds {
-            imported: features,
+            entries: features
+                .into_iter()
+                .enumerate()
+                .map(|(i, f)| Entry::new(Input::Descriptor(f), format!("REAPER · #{}", i + 1)))
+                .collect(),
             ..Default::default()
         };
         s.summary(ui);
@@ -941,17 +850,20 @@ impl Controller {
             },
             ..Default::default()
         };
-        let paths = {
+        let files = {
             let mut state = self.timbre.state.lock().unwrap();
-            hints.positive = state.seeds.positive.clone();
-            hints.negative = state.seeds.negative.clone();
+            if !state.seeds.active() {
+                ui.set_timbre_message(self.localized(
+                    "至少添加一条普通或正参考",
+                    "Add a reference or positive example",
+                ));
+                return;
+            }
             state.cancel.store(true, Ordering::Release);
             state.cancel = cancel.clone();
             state.clear_results(ui);
             state.seeds.explore = explore;
-            query.features = state.seeds.imported.clone();
-            query.refs = state.seeds.refs.iter().map(|v| v.0.clone()).collect();
-            state.seeds.paths.clone()
+            state.seeds.prepare(&mut query, &mut hints)
         };
         self.timbre.sequence.fetch_add(1, Ordering::AcqRel);
         ui.set_timbre_busy(true);
@@ -965,13 +877,19 @@ impl Controller {
                 || scope.selected()
                 || !hints.keyword.is_empty()
                 || !hints.positive.is_empty()
-                || !hints.negative.is_empty();
+                || !hints.negative.is_empty()
+                || !hints.positive_indices.is_empty()
+                || !hints.negative_features.is_empty()
+                || files
+                    .iter()
+                    .any(|f| f.role != audiolib_remote::style::Role::Reference);
+            let paths: Vec<_> = files.iter().map(|f| f.path.clone()).collect();
             let mut labels = vec![];
             let mut warnings = vec![];
             let mut run = || -> Result<Vec<(Hit, AudioFile)>, String> {
                 let hits = if enhanced {
                     let result = app.with_target(&db, remote, |t| {
-                        t.assist(&query, &paths, Range::default(), hints.clone(), &cancel)
+                        t.assist_files(&query, &files, hints.clone(), &cancel)
                     })?;
                     warnings = result.warnings;
                     result
@@ -1142,6 +1060,7 @@ impl Controller {
             };
             let value = (hit.id, hit.stamp.clone(), m.range, j + 1 < n, shift);
             s.current = j;
+            s.result_roles(ui);
             value
         };
         let previous = self.selection_generation.load(Ordering::Acquire);

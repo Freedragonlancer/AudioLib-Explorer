@@ -309,10 +309,7 @@ impl Controller {
             if state.pinned.take().is_some() {
                 ui.set_sidebar_index_target("".into());
             }
-            if !state.seeds.refs.is_empty()
-                || !state.seeds.paths.is_empty()
-                || !state.seeds.imported.is_empty()
-            {
+            if state.seeds.len() > 0 {
                 state.remember();
             }
             state.seeds = Seeds::default();

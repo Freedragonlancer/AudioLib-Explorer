@@ -15,6 +15,9 @@ pub(super) const OPS: &[&str] = &[
     "audio_preview_batch",
     "audio_index_status",
     "audio_index_control",
+    "audio_index_inventory",
+    "audio_style_status",
+    "audio_style_install",
     "describe",
     "libraries",
     "stats",
@@ -71,6 +74,7 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             | "suggest"
             | "reapeaks"
             | "audio_tools"
+            | "audio_style_status"
     ) {
         f["source"] = s.clone();
     }
@@ -119,9 +123,23 @@ pub(super) fn describe(op: &str) -> Result<Value> {
         }
         "audio_index_control" => {
             super::similarity::scope_schema(&mut f);
-            f["action"] = json!({"type":"string","enum":["build","joint-build","style-build","pause","resume","cancel"]});
+            f["action"] = json!({"type":"string","enum":["build","joint-build","style-build","pause","resume","cancel","release-memory"]});
             required.push("action");
             example = json!({"action":"build","album_id":1});
+        }
+        "audio_index_inventory" => {
+            f["offset"] = json!({"type":"integer","minimum":0});
+            f["limit"] = json!({"type":"integer","minimum":1,"maximum":500,"default":100});
+            example = json!({"limit":20});
+        }
+        "audio_style_status" => {
+            f["verify"] = json!({"type":"boolean","description":"Open the configured local encoder and report its backend."});
+        }
+        "audio_style_install" => {
+            f["confirm"] = json!({"type":"boolean","enum":[true],"description":"Explicit user consent to download and install on this client."});
+            f["model_file"] = json!({"type":"string","minLength":1,"description":"Optional absolute local path to the canonical style128.onnx."});
+            required.push("confirm");
+            example = json!({"confirm":true});
         }
         "audio_analyze" | "audio_compare" | "audio_preview_batch" => {
             super::similarity::clip_schema(&mut f, op);

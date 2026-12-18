@@ -261,8 +261,15 @@ impl Index {
             .map(str::to_lowercase)
             .collect::<Vec<_>>();
         let conn = self.connection()?;
-        let positive = feedback(&conn, db, &hints.positive, 4, &open, cancel)?;
-        let negative = feedback(&conn, db, &hints.negative, 4, &open, cancel)?;
+        let mut positive = feedback(&conn, db, &hints.positive, 4, &open, cancel)?;
+        let mut negative = feedback(&conn, db, &hints.negative, 4, &open, cancel)?;
+        positive.extend(
+            hints
+                .positive_indices
+                .iter()
+                .map(|&i| query.features[i].clone()),
+        );
+        negative.extend_from_slice(&hints.negative_features);
         let mut ranked = vec![];
         let mut last = None;
         let mut events = vec![];

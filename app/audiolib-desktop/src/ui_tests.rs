@@ -1113,6 +1113,13 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
         let inputs = Rc::new(VecModel::from(
             (0..16)
                 .map(|i| crate::TimbreReference {
+                    role: if i == 1 {
+                        1
+                    } else if i == 2 {
+                        -1
+                    } else {
+                        0
+                    },
                     name: match i {
                         0 => "Border Collie (Cameron) Bark 1.wav".into(),
                         1 => "Growl.wav [0.400–1.450s]".into(),
@@ -1150,10 +1157,25 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
         let opened = Rc::new(RefCell::new(Vec::new()));
         let capture = opened.clone();
         ui.on_theme_load(move |id| capture.borrow_mut().push(id.to_string()));
+        let edits = Rc::new(RefCell::new(Vec::new()));
+        let output = edits.clone();
+        let window = ui.as_weak();
+        ui.on_reference_edit(move |action, row| {
+            output.borrow_mut().push((action, row));
+            if action == 0 {
+                window.unwrap().set_reference_dialog(false);
+            }
+        });
+        let results = edits.clone();
         let weak = ui.as_weak();
         ui.on_timbre_action(move |action, row| {
             let w = weak.unwrap();
             match action {
+                2 => {
+                    w.set_reference_draft(w.get_timbre_references());
+                    w.set_reference_dialog(true);
+                }
+                35 | 36 | 43 | 44 => results.borrow_mut().push((action, row)),
                 0 => {
                     w.set_timbre_tab_open(true);
                     w.set_timbre_visible(true);
@@ -1195,6 +1217,38 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
         paint();
         assert!(ui.get_timbre_visible() && !ui.get_background_blocked());
         crate::ui_scale_tests::save_snapshot(&ui, &format!("sound-tab-{theme}-{width}.png"));
+        click_label(
+            &ui,
+            if chinese {
+                "设为负参考 · Bark.wav"
+            } else {
+                "Set negative · Bark.wav"
+            },
+        );
+        assert_eq!(edits.borrow().last(), Some(&(36, 0)));
+        click_label(
+            &ui,
+            if chinese {
+                "添加音频…"
+            } else {
+                "Add audio…"
+            },
+        );
+        paint();
+        assert!(ui.get_reference_dialog() && ui.get_background_blocked());
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("reference-dialog-{theme}-{width}.png"));
+        click_label(
+            &ui,
+            if chinese {
+                "＋ 正参考"
+            } else {
+                "+ Positive"
+            },
+        );
+        assert_eq!(edits.borrow().last(), Some(&(7, 1)));
+        click_label(&ui, if chinese { "取消" } else { "Cancel" });
+        assert!(!ui.get_reference_dialog());
+        paint();
         let action = |name: &str| {
             ElementHandle::find_by_accessible_label(&ui, name)
                 .next()
@@ -5713,7 +5767,7 @@ fn index_manager_routes_only_active_source_actions_and_keeps_the_waveform_footer
     ui.on_index_management(move |action| events.borrow_mut().push(action));
     let installs = Rc::new(RefCell::new(Vec::new()));
     let events = installs.clone();
-    ui.on_style_deploy(move |action| events.borrow_mut().push(action));
+    ui.on_style_deploy(move |action, link| events.borrow_mut().push((action, link.to_string())));
     let rate = Rc::new(RefCell::new(String::new()));
     let input = rate.clone();
     ui.on_sm_wc_rate_requested(move |value| *input.borrow_mut() = value.to_string());
@@ -5753,7 +5807,25 @@ fn index_manager_routes_only_active_source_actions_and_keeps_the_waveform_footer
     click_label(&ui, "释放内存");
     assert_eq!(commands.borrow().len(), count);
     click_label(&ui, "下载并安装");
-    assert_eq!(*installs.borrow(), vec![1]);
+    assert_eq!(*installs.borrow(), vec![(1, String::new())]);
+    ui.set_style_pack(crate::StylePack {
+        needs_source: true,
+        ..Default::default()
+    });
+    frame();
+    save_snapshot(&ui, "index-model-source.png");
+    assert!(has_label(&ui, "导入模型…"));
+    click_label(&ui, "重试下载");
+    assert_eq!(installs.borrow().last(), Some(&(1, String::new())));
+    let url = "https://example.invalid/models/style128.onnx";
+    click_label(&ui, "Style 128 模型下载链接");
+    send_keys(&ui, &[url.into()]);
+    frame();
+    click_label(&ui, "从链接安装");
+    assert_eq!(installs.borrow().last(), Some(&(1, url.to_owned())));
+    frame();
+    assert!(has_label(&ui, "重试下载"));
+    let count = installs.borrow().len();
     ui.set_style_pack(crate::StylePack {
         busy: true,
         progress: 54,
@@ -5761,7 +5833,8 @@ fn index_manager_routes_only_active_source_actions_and_keeps_the_waveform_footer
     });
     frame();
     click_label(&ui, "取消");
-    assert_eq!(*installs.borrow(), vec![1, 3]);
+    assert_eq!(installs.borrow().last(), Some(&(3, String::new())));
+    assert_eq!(installs.borrow().len(), count + 1);
     for _ in 0..2 {
         ui.window().dispatch_event(WindowEvent::PointerScrolled {
             position: slint::LogicalPosition::new(660., 425.),

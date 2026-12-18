@@ -149,9 +149,26 @@ AudioLibCli agent rate --album-id 7 --clear
 | `audio_refine` | 保留原查询和范围，附加 `positive_refs` 或 `negative_refs` 完整引用，也可用 `positive`、`negative` 对象数组选择精确片段。正负反馈各最多 8 条，正例和原参考合计不超过 16。 |
 | `audio_analyze` | `asset_ref`、`refs`、`items` 或 `paths`，共 1–12 项。按库内 items、refs 和本地路径的顺序处理，单个 asset_ref 放在最前面。每个输入给出最长有效事件的 `summary` 和原始帧范围。 |
 | `audio_compare` | 至少两个输入，相对于首条返回 `versus_first`。时长、调性及噪声为差值，音高按谱峰比值换算半音，四类轮廓使用平均绝对字节差除以 255。 |
-| `audio_preview_batch` | 库内引用或 `items`，1–12 条。每项 `wav_base64` 解码为 16 kHz 单声道 PCM16 WAV。默认 2000 ms，`preview_ms` 允许 100–5000。以源帧参数限定试听，不足时按原区间结束。 |
+| `audio_preview_batch` | 库内引用、`items` 或授权的本地 `paths`，1–12 条。每项 `wav_base64` 解码为 16 kHz 单声道 PCM16 WAV。默认 2000 ms，`preview_ms` 允许 100–5000。以源帧参数限定试听，不足时按原区间结束。 |
 | `audio_index_status` | 同时返回 DSP 和 Style 覆盖。没有建库时为零，不启动任务。 |
-| `audio_index_control` | 写操作，需要用户主动选择。支持 `build`、`joint-build`、`style-build`、`pause`、`resume`、`cancel`。本地 CLI 在当前进程执行，跨进程控制仅适用于服务端 DSP。联合模式本地先 DSP 后 Style，远程由本机跟随服务端任务，客户端退出后不再领取，已提交数据可复用。 |
+| `audio_index_inventory` | 查询有效覆盖、各索引磁盘和向量内存字节数，返回目录与专辑的 ID、名称、路径和已索引文件数。两张列表分别使用同一 `offset` 和 `limit`（默认 100，最大 500）。 |
+| `audio_style_status` | 查询客户端模型。可传 `verify=true` 打开本机编码器并返回实际后端。不下载。 |
+| `audio_style_install` | 需要用户授权并显式传 `confirm=true`，优先使用明确指定的来源或本地模型，否则先尝试固定版本的 GitHub Release，再尝试绑定的服务器。可选本机模型绝对路径 `model_file`。自动安装 CPU 运行库，保留已配置的 GPU 包。详见[模型安装](Rust_Timbre_Search.md#安装与验证模型)。 |
+| `audio_index_control` | 写操作，需要用户主动选择。增加仅对服务器生效的 `release-memory`，卸载向量缓存并保留磁盘索引。支持 `build`、`joint-build`、`style-build`、`pause`、`resume`、`cancel`。本地 CLI 在当前进程执行，跨进程控制仅适用于服务端 DSP。联合模式本地先 DSP 后 Style，远程由本机跟随服务端任务，客户端退出后不再领取，已提交数据可复用。 |
+
+**可编辑参考集**　`audio_find_similar`、`audio_refine` 与 `timbre search` 都可用 `references` 一次指定 1–16 项，替代旧式引用和全局帧范围。每项只指定一个 `asset_ref` 或授权本机 `path`。各自可带成对的半开帧范围，`role` 可取 `reference`（默认）、`positive` 或 `negative`。正负各最多 8 条。至少一条普通或正参考，精排还需要至少一个正例或负例。增强查询返回的 `results[].reference` 可直接复制到数组中指定角色。保持来源和范围不变，修改角色或删去一项后重新查询即可。旧式输入也可追加 `positive_paths` 或 `negative_paths`。外部文件只在本机读取，启用外部反馈需支持这一扩展的服务器。
+
+```json
+{
+  "channel": "auto",
+  "references": [
+    {"path": "D:/Ref/A0.wav"},
+    {"asset_ref": "<A1>", "role": "positive", "start_frame": 8000, "end_frame": 42000},
+    {"path": "D:/Ref/avoid.wav", "role": "negative"}
+  ],
+  "limit": 12
+}
+```
 
 `folder_id`、`folder_path`、`album_id` 三选一。路径按已有库或当前只读快照中的目录解析，跨机器仅发送 ID。建库只处理指定范围，子目录也包含在内。省略表示所有可访问目录。限定 Style 工作范围时用 `joint-build`，已有 DSP 可复用。限定查询时默认严格过滤，`prefer=true` 时额外允许同一来源的其他候选。关键词只对声学候选加权。旧端不认识范围或融合时不自动发送扩大范围的请求。
 
