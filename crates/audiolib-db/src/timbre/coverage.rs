@@ -2,14 +2,14 @@
 //! On-demand coverage joins compact DSP identities to catalog records. Never opens a WAV.
 use super::*;
 use crate::{normalize_source_path_identity as identity, timbre_plan::within};
-use std::collections::HashSet;
-use timbre::IndexCoverage;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use timbre::{IndexCoverage, IndexInventory, IndexStorage};
 
 pub(super) struct Cached {
     epoch: i64,
     revision: u64,
     roots: Vec<PathBuf>,
-    value: IndexCoverage,
+    value: Arc<IndexInventory>,
 }
 
 impl SqliteProvider {
@@ -20,8 +20,29 @@ impl SqliteProvider {
         server_id: Option<&str>,
         roots: &[PathBuf],
     ) -> Result<IndexCoverage> {
+        Ok(self.covered_members(server_id, roots)?.coverage)
+    }
+
+    /// Look up covered folders (including ancestors) and albums without exposing filesystem paths.
+    pub fn timbre_inventory(
+        &self,
+        server_id: Option<&str>,
+        roots: &[PathBuf],
+    ) -> Result<IndexInventory> {
+        let mut inventory = (*self.covered_members(server_id, roots)?).clone();
+        if let Some(index) = self.migrate_timbre(server_id)? {
+            inventory.storage = index.storage()?;
+        }
+        Ok(inventory)
+    }
+
+    fn covered_members(
+        &self,
+        server_id: Option<&str>,
+        roots: &[PathBuf],
+    ) -> Result<Arc<IndexInventory>> {
         let Some(index) = self.migrate_timbre(server_id)? else {
-            return Ok(IndexCoverage::default());
+            return Ok(Arc::default());
         };
         // Serialize only other overview readers, never DSP queries, builds or progress polls.
         let mut cache = index.coverage.lock().unwrap_or_else(|err| err.into_inner());
@@ -36,30 +57,30 @@ impl SqliteProvider {
             && saved.epoch == epoch
             && saved.roots == roots
         {
-            return Ok(saved.value);
+            return Ok(saved.value.clone());
         }
         let catalog = self.reader()?;
         let read = catalog.unchecked_transaction().map_err(db_error)?;
-        let value = count(&tx, &read, roots)?;
+        let value = Arc::new(count(&tx, &read, roots)?);
         if let Some(revision) = revision {
             *cache = Some(Cached {
                 epoch,
                 revision,
                 roots: roots.to_vec(),
-                value,
+                value: value.clone(),
             });
         }
         Ok(value)
     }
 }
 
-fn count(dsp: &Connection, catalog: &Connection, roots: &[PathBuf]) -> Result<IndexCoverage> {
+fn count(dsp: &Connection, catalog: &Connection, roots: &[PathBuf]) -> Result<IndexInventory> {
     let allowed = roots
         .iter()
         .map(|r| identity(&r.to_string_lossy()))
         .collect::<Vec<_>>();
-    let mut folders = HashSet::new();
-    let mut albums = HashSet::new();
+    let mut folders = BTreeMap::new();
+    let mut albums = BTreeMap::new();
     let mut files = 0;
     let mut query = dsp
         .prepare("SELECT id,stamp FROM sounds WHERE length(heads)>0 ORDER BY id")
@@ -96,10 +117,10 @@ fn count(dsp: &Connection, catalog: &Connection, roots: &[PathBuf]) -> Result<In
         }
         files += 1;
         if let Some(folder) = f.get::<_, Option<i64>>(5).map_err(db_error)? {
-            folders.insert(folder);
+            *folders.entry(folder).or_insert(0u64) += 1;
         }
         if let Some(album) = f.get::<_, Option<i64>>(6).map_err(db_error)? {
-            albums.insert(album);
+            *albums.entry(album).or_insert(0u64) += 1;
         }
     }
 
@@ -107,27 +128,98 @@ fn count(dsp: &Connection, catalog: &Connection, roots: &[PathBuf]) -> Result<In
     let mut parents = catalog
         .prepare("SELECT parent_id FROM folders WHERE id=?1")
         .map_err(db_error)?;
-    let mut visited = HashSet::new();
-    let mut root_folders = 0;
-    for mut id in folders {
+    let mut ancestry = HashMap::new();
+    let mut totals = BTreeMap::new();
+    let mut roots_seen = HashSet::new();
+    for (mut id, n) in folders {
+        let mut visited = HashSet::new();
         while visited.insert(id) {
-            let parent = parents
-                .query_row([id], |row| row.get::<_, Option<i64>>(0))
-                .optional()
-                .map_err(db_error)?;
+            let parent = match ancestry.entry(id) {
+                std::collections::hash_map::Entry::Occupied(v) => *v.get(),
+                std::collections::hash_map::Entry::Vacant(v) => *v.insert(
+                    parents
+                        .query_row([id], |row| row.get::<_, Option<i64>>(0))
+                        .optional()
+                        .map_err(db_error)?,
+                ),
+            };
+            if parent.is_some() {
+                *totals.entry(id).or_insert(0u64) += n;
+            }
             match parent {
                 Some(Some(next)) => id = next,
                 Some(None) => {
-                    root_folders += 1;
+                    roots_seen.insert(id);
                     break;
                 }
                 None => break,
             }
         }
     }
-    Ok(IndexCoverage {
-        files,
-        root_folders,
-        albums: albums.len() as u64,
+    Ok(IndexInventory {
+        coverage: IndexCoverage {
+            files,
+            root_folders: roots_seen.len() as u64,
+            albums: albums.len() as u64,
+        },
+        folders: totals.into_iter().collect(),
+        albums: albums.into_iter().collect(),
+        storage: Default::default(),
     })
+}
+
+impl Index {
+    /// Evict the process-local vectors only. Readers already using an Arc finish normally.
+    pub fn release_memory(&self) -> Result<IndexStorage> {
+        if self
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .running
+        {
+            return Err(Error::Busy("Index build is still active".into()));
+        }
+        self.bank.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.style_bank
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.storage()
+    }
+
+    fn storage(&self) -> Result<IndexStorage> {
+        fn disk(path: &Path) -> Result<u64> {
+            let mut wal = path.as_os_str().to_owned();
+            wal.push("-wal");
+            let mut bytes = 0;
+            for p in [path, Path::new(&wal)] {
+                match std::fs::metadata(p) {
+                    Ok(m) => bytes += m.len(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(bytes)
+        }
+        let dsp_memory = self
+            .bank
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, |(_, rows)| {
+                (rows.capacity() * std::mem::size_of::<search::Row>()) as u64
+            });
+        let style_memory = self
+            .style_bank
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, style::Bank::allocated_bytes);
+        Ok(IndexStorage {
+            dsp_disk: disk(&self.path)?,
+            style_disk: disk(&self.style_path())?,
+            dsp_memory,
+            style_memory,
+        })
+    }
 }

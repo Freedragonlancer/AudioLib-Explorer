@@ -154,6 +154,12 @@ pub fn router_with_request_timeout(service: impl Into<Service>, timeout: Duratio
             .route("/timbre/clips", post(timbre_clips))
             .route("/timbre/status", get(timbre_status))
             .route("/timbre/coverage", get(timbre_coverage))
+            .route("/timbre/inventory", get(timbre_inventory))
+            .route(
+                "/timbre/memory/release",
+                post(timbre_release).route_layer(manage()),
+            )
+            .route("/timbre/style/model", get(style_model))
             .route("/timbre/search", post(timbre_search))
             .route("/timbre/jobs", post(timbre_job).route_layer(manage()))
             .route("/audio/{id}/metadata", patch(update_metadata))
@@ -534,6 +540,7 @@ fn managed_route(method: &Method, path: &str) -> bool {
             "/roots",
             "/audio/remove",
             "/timbre/jobs",
+            "/timbre/memory/release",
             "/timbre/style/claim",
             "/timbre/style/submit",
             "/scans",
@@ -591,6 +598,7 @@ fn library_mutation(request: &Request) -> bool {
             "/audio/{id}/plays",
             "/audio/remove",
             "/timbre/jobs",
+            "/timbre/memory/release",
             "/timbre/style/claim",
             "/timbre/style/submit",
             "/scans",
@@ -1188,6 +1196,103 @@ async fn timbre_coverage(
     .await
     .map(Json)
 }
+async fn timbre_inventory(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<audiolib_core::timbre::IndexInventory>, ApiError> {
+    require_timbre_binding(&headers)?;
+    blocking(move || {
+        let roots = state.timbre_roots();
+        if roots.is_empty() {
+            return Ok(Default::default());
+        }
+        state
+            .provider()
+            .timbre_inventory(Some(state.library_id()), &roots)
+    })
+    .await
+    .map(Json)
+}
+
+async fn timbre_release(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<audiolib_core::timbre::IndexStorage>, ApiError> {
+    require_timbre_binding(&headers)?;
+    blocking(
+        move || match state.provider().migrate_timbre(Some(state.library_id()))? {
+            Some(index) => index.release_memory(),
+            None => Ok(Default::default()),
+        },
+    )
+    .await
+    .map(Json)
+}
+
+/// Only an explicitly provisioned, byte-identical model can be mirrored. No user path,
+/// native runtime or URL is accepted from clients. The server never loads the model.
+async fn style_model(headers: HeaderMap) -> Result<Response, ApiError> {
+    require_timbre_binding(&headers)?;
+    let path = std::env::var_os("AUDIOLIB_STYLE_SERVER_MODEL_FILE")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "NOT_FOUND",
+                "No Style model mirror configured",
+            )
+        })?;
+    // Keep the permit until the final socket buffer releases the 56 MiB allocation.
+    // A dropped request must not leave unbounded readers in the blocking pool either.
+    struct Transfer {
+        _turn: tokio::sync::SemaphorePermit<'static>,
+        data: Bytes,
+    }
+    impl AsRef<[u8]> for Transfer {
+        fn as_ref(&self) -> &[u8] {
+            &self.data
+        }
+    }
+    static SLOT: AudioLane = AudioLane::new(1);
+    let turn = SLOT.enter().await?;
+    let bytes = blocking(move || {
+        Ok(Bytes::from_owner(Transfer {
+            _turn: turn,
+            data: read_style_model(&path)?,
+        }))
+    })
+    .await?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
+}
+
+fn read_style_model(path: &std::path::Path) -> audiolib_core::Result<Bytes> {
+    use audiolib_core::style::{MODEL, MODEL_BYTES};
+    use std::io::Read;
+    let invalid = || audiolib_core::Error::Validation("Style model unavailable or invalid".into());
+    let file = std::fs::File::open(path).map_err(|_| invalid())?;
+    let meta = file.metadata().map_err(|_| invalid())?;
+    if !meta.is_file() || meta.len() != MODEL_BYTES as u64 {
+        return Err(invalid());
+    }
+    let mut data = Vec::with_capacity(MODEL_BYTES);
+    file.take(MODEL_BYTES as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| invalid())?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, &data);
+    if data.len() != MODEL_BYTES
+        || digest
+            .as_ref()
+            .iter()
+            .map(|v| format!("{v:02x}"))
+            .collect::<String>()
+            != MODEL
+    {
+        return Err(invalid());
+    }
+    Ok(Bytes::from(data))
+}
+
 async fn timbre_status(
     Extension(state): Extension<AppState>,
     headers: HeaderMap,
@@ -3674,6 +3779,7 @@ mod tests {
             (Method::POST, "/timbre/style/claim"),
             (Method::POST, "/timbre/style/submit"),
             (Method::POST, "/timbre/jobs"),
+            (Method::POST, "/timbre/memory/release"),
             (Method::DELETE, "/folders/{id}"),
             (Method::POST, "/scans"),
             (Method::POST, "/scans/{session_id}/pause"),
@@ -3715,6 +3821,8 @@ mod tests {
             (Method::POST, "/timbre/clips"),
             (Method::GET, "/timbre/status"),
             (Method::GET, "/timbre/coverage"),
+            (Method::GET, "/timbre/inventory"),
+            (Method::GET, "/timbre/style/model"),
             (Method::POST, "/timbre/search"),
             (Method::GET, "/timbre/jobs"),
             (Method::GET, "/scans/current"),

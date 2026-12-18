@@ -542,6 +542,35 @@ impl RemoteClient {
         Ok(value)
     }
 
+    /// Fetch compact ID/count pairs from the bound server, never filesystem paths.
+    pub fn timbre_inventory(&self) -> Result<audiolib_core::timbre::IndexInventory> {
+        self.style_library_id()?;
+        let inventory: audiolib_core::timbre::IndexInventory =
+            self.json_on(&self.library, "/timbre/inventory", true)?;
+        if inventory
+            .folders
+            .iter()
+            .chain(&inventory.albums)
+            .any(|(id, n)| *id <= 0 || *n == 0 || *n > inventory.coverage.files)
+        {
+            return Err(RemoteError::Validation("Invalid timbre inventory".into()));
+        }
+        Ok(inventory)
+    }
+    /// Evict only the server's in-memory vectors under the existing management policy.
+    pub fn release_timbre_memory(&self) -> Result<audiolib_core::timbre::IndexStorage> {
+        self.style_library_id()?;
+        self.write(
+            "POST",
+            "/timbre/memory/release",
+            Some(&serde_json::json!({})),
+        )
+    }
+    pub(crate) fn style_model_response(&self) -> Result<ureq::http::Response<ureq::Body>> {
+        self.style_library_id()?;
+        self.request(&self.bulk, "/timbre/style/model", true)
+    }
+
     /// Read index status or submit an identity-bound managed job on the audio host.
     pub fn timbre_control(
         &self,

@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 /// Canonical encoder, including frozen PCA basis and centering.
 pub const MODEL: &str = "8f19042b7c70d6cb6e3e758108288a1611f859911f2b56cb6b438056a4981c09";
+/// Byte length of the digest-pinned Style 128 encoder.
+pub const MODEL_BYTES: usize = 58_365_325;
 /// Fixed INT8 dimension; -128 is reserved.
 pub const WIDTH: usize = 128;
 /// At most this many spectrograms are leased to a worker per request.

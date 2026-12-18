@@ -8,6 +8,8 @@ use audiolib_core::timbre::{
 };
 use audiolib_db::timbre::{local_file, resolve, stamp};
 use audiolib_remote::style::Target;
+#[path = "timbre/manager.rs"]
+mod manager;
 #[path = "timbre/references.rs"]
 mod references;
 #[path = "timbre/sidebar.rs"]
@@ -25,6 +27,9 @@ pub(super) struct Runtime {
     control: Mutex<()>,
     sequence: AtomicU64,
     overview_generation: AtomicU64,
+    inventory_generation: AtomicU64,
+    deployment: Mutex<Option<Arc<AtomicBool>>>,
+    pack_revision: AtomicU64,
 }
 #[derive(Default)]
 struct Session {
@@ -118,6 +123,9 @@ impl Controller {
     }
     pub(super) fn reset_timbre(&self) {
         self.timbre
+            .inventory_generation
+            .fetch_add(1, Ordering::AcqRel);
+        self.timbre
             .overview_generation
             .fetch_add(1, Ordering::AcqRel);
         let mut state = self.timbre.state.lock().unwrap();
@@ -137,6 +145,8 @@ impl Controller {
             ui.set_timbre_paused(false);
             ui.set_timbre_coverage("".into());
             ui.set_timbre_overview(Default::default());
+            ui.set_index_inventory(Default::default());
+            ui.set_inventory_loading(false);
             ui.set_timbre_style(false);
             ui.set_timbre_map(false);
             ui.set_style_indexing(false);
@@ -188,6 +198,7 @@ impl Controller {
         {
             ui.set_timbre_album_scope(false);
         }
+        self.deploy_style(ui, 0);
         self.style_control(ui, 10);
         self.timbre_control(Action::Status);
     }
@@ -239,6 +250,7 @@ impl Controller {
         state.summary(ui);
     }
     pub(super) fn bind_timbre(self: &Arc<Self>, ui: &AppWindow) {
+        self.bind_timbre_manager(ui);
         self.bind_index_sidebar(ui);
         self.bind_match_tab(ui);
         let c = self.clone();
@@ -471,15 +483,7 @@ impl Controller {
                     c.style_control(&ui, 10);
                 }
                 12..=14 if !ui.get_index_command_pending() => {
-                    if ui.get_style_indexing() {
-                        c.style_control(&ui, action);
-                    }
-                    if ui.get_timbre_indexing() {
-                        ui.set_index_command_pending(true);
-                        c.timbre_control(
-                            [Action::Pause, Action::Resume, Action::Cancel][(action - 12) as usize],
-                        );
-                    }
+                    c.control_index_job(&ui, action);
                 }
                 35..=37 if !ui.get_timbre_busy() => {
                     let mut state = c.timbre.state.lock().unwrap();
@@ -734,6 +738,9 @@ impl Controller {
                         let finished =
                             !p.running && (ui.get_timbre_indexing() || action == Action::Build);
                         ui.set_timbre_indexing(p.running);
+                        if finished {
+                            c.inventory(&ui, false);
+                        }
                         if finished && !joint && !ui.get_style_indexing() && ui.get_timbre_visible()
                         {
                             c.style_control(&ui, 10);

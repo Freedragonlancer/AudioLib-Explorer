@@ -78,6 +78,17 @@ fn incremental_reuse_rerank_identity_and_removal() {
     let hits = index.search(&*db, &q, open, &cancel).unwrap();
     assert_eq!(hits.len(), 2);
     assert_eq!((hits[0].matches.len(), hits[0].representatives), (4, 2));
+    let before = db.timbre_inventory(None, &[]).unwrap();
+    assert!(before.storage.dsp_memory > 0 && before.storage.dsp_disk > 0);
+    assert_eq!(index.release_memory().unwrap().dsp_memory, 0);
+    assert_eq!(
+        db.timbre_inventory(None, &[]).unwrap().coverage,
+        before.coverage
+    );
+    assert_eq!(
+        index.search(&*db, &q, open, &cancel).unwrap()[0].id,
+        hits[0].id
+    );
     assert!(hits[0].matches[0].score > 0.98);
     let file = resolve(&*db, &hits[0]).unwrap();
     assert_eq!(file.filename, "02.wav");
@@ -753,6 +764,9 @@ fn selected_folder_limits_both_channels_without_purging_sibling() {
         (2, 2, 2, 5)
     );
     let covered = db.timbre_coverage(None, &[]).unwrap();
+    let detail = db.timbre_inventory(None, &[]).unwrap();
+    assert!(detail.folders.contains(&(id, 2)));
+    assert_eq!(detail.albums.iter().map(|(_, n)| n).sum::<u64>(), 5);
     assert_eq!((covered.root_folders, covered.files), (1, 5));
     let scoped = db
         .timbre_coverage(None, &[dir.path().join("clips/set")])
