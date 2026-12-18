@@ -12,6 +12,8 @@
 
 管理员可通过 `AUDIOLIB_STYLE_SERVER_MODEL_FILE` 指向获准分发的模型，默认关闭。客户端也可设置 `AUDIOLIB_STYLE_MODEL_URL` 指向可信 HTTPS 直链，或导入本地模型。自动安装使用固定版本的 CPU 运行库，Mac 需要 macOS 14 或更新版本及 Apple Silicon。详见[安装与验证模型](https://github.com/Freedragonlancer/AudioLib-Explorer/blob/v1.7.1/doc/Rust_Timbre_Search.md#安装与验证模型)。
 
+[下载 1.7.1](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.1) · [1.7.1 发布记录](Rust_Release_1.7.1.md)
+
 # 1.7.0 多模式近似声音查找
 
 程序 1.7.0 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
