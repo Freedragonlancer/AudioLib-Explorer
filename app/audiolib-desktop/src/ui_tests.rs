@@ -5808,6 +5808,28 @@ fn index_manager_routes_only_active_source_actions_and_keeps_the_waveform_footer
     assert_eq!(commands.borrow().len(), count);
     click_label(&ui, "下载并安装");
     assert_eq!(*installs.borrow(), vec![(1, String::new())]);
+    click_label(&ui, "CUDA");
+    frame();
+    click_label(&ui, "下载并安装");
+    assert_eq!(installs.borrow().last(), Some(&(11, String::new())));
+    ui.set_style_pack(crate::StylePack {
+        ready: true,
+        reusable: true,
+        device: 1,
+        ..Default::default()
+    });
+    frame();
+    click_label(&ui, "CPU");
+    frame();
+    save_snapshot(&ui, "index-device.png");
+    click_label(&ui, "应用设备");
+    assert_eq!(installs.borrow().last(), Some(&(25, String::new())));
+    ui.set_style_indexing(true);
+    ui.set_style_metrics("CUDA · 本机已处理 88 段 · 12.3 段/秒 · 整卡显存 6542 / 32607 MiB · NVIDIA GeForce RTX 5090 D".into());
+    frame();
+    save_snapshot(&ui, "index-telemetry.png");
+    ui.set_style_indexing(false);
+    ui.set_style_metrics(Default::default());
     ui.set_style_pack(crate::StylePack {
         needs_source: true,
         ..Default::default()

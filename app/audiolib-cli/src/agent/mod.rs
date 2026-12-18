@@ -186,7 +186,12 @@ fn execute(
                 "INVALID_INPUT: confirm installation"
             );
             let file = input["model_file"].as_str().map(std::path::Path::new);
+            use audiolib_remote::style::device;
             use audiolib_remote::style::install;
+            let mode = input["device"]
+                .as_str()
+                .map(device::Mode::parse)
+                .transpose()?;
             let setup = install::install_auto(
                 file,
                 None,
@@ -206,6 +211,15 @@ fn execute(
                 setup == install::Setup::Ready,
                 "Style 128 unavailable on GitHub and no library mirror. Use --model-file or AUDIOLIB_STYLE_MODEL_URL"
             );
+            if let Some(mode) = mode {
+                let applied = device::apply(mode, cancel, |_, _| {})?;
+                let mut reply = similarity::model_status(false)?;
+                reply["backend"] = json!(applied.backend);
+                reply["verified"] = json!(applied.backend.is_some());
+                reply["restart_required"] = json!(applied.restart);
+                reply["fallback"] = json!(applied.warning);
+                return Ok(reply);
+            }
             return similarity::model_status(true);
         }
         "libraries" => return Ok(source::libraries(&cfg)),

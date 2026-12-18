@@ -2290,7 +2290,27 @@ fn timbre_p3_opt_in_tools_scope_feedback_and_preview() {
     assert!(inventory["data"]["storage"]["dsp_disk"].as_u64().unwrap() > 0);
     let model = call(p, &["agent", "audio_style_status"], None, 0);
     assert_eq!(model["data"]["dimensions"], 128);
+    assert!(model["data"]["device"].is_string());
+    assert!(model["data"]["gpu_runtime"].is_boolean());
     call(p, &["agent", "audio_style_install"], None, 2);
+    call(
+        p,
+        &["agent", "audio_style_install", "--device", "cuda"],
+        None,
+        2,
+    );
+    call(
+        p,
+        &[
+            "agent",
+            "audio_style_install",
+            "--device",
+            "arbitrary",
+            "--confirm",
+        ],
+        None,
+        2,
+    );
     call(
         p,
         &["agent", "audio_index_control", "release-memory"],

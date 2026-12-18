@@ -3,7 +3,35 @@
 use super::*;
 use crate::{IndexInventoryView, IndexedLocation, StylePack};
 use audiolib_core::timbre::IndexInventory;
-use audiolib_remote::style::{Encoder, install};
+use audiolib_remote::style::{
+    Encoder,
+    device::{self, Mode},
+    install,
+};
+
+fn device_note(backend: &str, warning: Option<&str>, cn: bool) -> String {
+    let mut result = if cn {
+        format!("校验通过 · 实际推理 {backend}")
+    } else {
+        format!("Verified · Inference on {backend}")
+    };
+    if let Some(reason) = warning {
+        let short = reason
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect::<String>();
+        result.push_str(if cn {
+            " · CUDA 不可用，已回退 CPU · "
+        } else {
+            " · CUDA unavailable, using CPU · "
+        });
+        result.push_str(&short);
+    }
+    result
+}
 
 fn size(bytes: u64) -> String {
     if bytes == 0 {
@@ -269,7 +297,15 @@ impl Controller {
             }
             return;
         }
-        if !matches!(action, 0..=2 | 4) {
+        // The units digit selects an operation. The tens digit carries the requested mode.
+        let mode = match action / 10 {
+            0 => Mode::Auto,
+            1 => Mode::Cuda,
+            2 => Mode::Cpu,
+            _ => return,
+        };
+        let action = action % 10;
+        if !matches!(action, 0..=2 | 4 | 5) || (action != 0 && ui.get_style_indexing()) {
             return;
         }
         let mut needs_source = ui.get_style_pack().needs_source;
@@ -295,7 +331,29 @@ impl Controller {
                 if action == 0 {
                     return Ok(String::new());
                 }
-                if action != 4 {
+                if action == 4 {
+                    let encoder = Encoder::verify().map_err(|e| e.to_string())?;
+                    return Ok(device_note(encoder.backend(), encoder.fallback(), cn));
+                }
+                let previous = std::cell::Cell::new(-1);
+                let update = |percent: i32| {
+                    if previous.replace(percent) == percent {
+                        return;
+                    }
+                    let c = app.clone();
+                    post(app.ui.clone(), move |ui| {
+                        if revision == c.timbre.pack_revision.load(Ordering::Acquire)
+                            && ui.get_style_pack().busy
+                        {
+                            ui.set_style_pack(StylePack {
+                                busy: true,
+                                progress: percent,
+                                ..Default::default()
+                            });
+                        }
+                    });
+                };
+                if action != 5 {
                     let file = if let Some(guard) = dialog {
                         let chosen = crate::dialogs::choose(
                             false,
@@ -315,29 +373,11 @@ impl Controller {
                     if !Arc::ptr_eq(&db, &app.provider()) || !app.available() {
                         return Ok(String::new());
                     }
-                    let previous = std::cell::Cell::new(0);
                     let setup = install::install_auto(
                         file.as_deref(),
                         url,
                         &cancel,
-                        |n, total| {
-                            let percent = (100 * n / total) as i32;
-                            if previous.replace(percent) == percent {
-                                return;
-                            }
-                            let c = app.clone();
-                            post(app.ui.clone(), move |ui| {
-                                if revision == c.timbre.pack_revision.load(Ordering::Acquire)
-                                    && ui.get_style_pack().busy
-                                {
-                                    ui.set_style_pack(StylePack {
-                                        busy: true,
-                                        progress: percent,
-                                        ..Default::default()
-                                    });
-                                }
-                            });
-                        },
+                        |n, total| update((n * 20 / total) as i32),
                         || {
                             if !remote {
                                 return Ok(None);
@@ -357,15 +397,34 @@ impl Controller {
                         return Ok(String::new());
                     }
                 }
-                let encoder = Encoder::open().map_err(|e| e.to_string())?;
-                let backend = encoder.backend();
-                Ok(if cn {
-                    format!("校验通过 · 推理设备 {backend}")
-                } else {
-                    format!("Model verified · Inference on {backend}")
+                update(20);
+                let choice = device::apply(mode, &cancel, |n, total| {
+                    update(20 + (79 * n / total) as i32)
                 })
+                .map_err(|e| e.to_string())?;
+                update(100);
+                if choice.restart {
+                    return Ok(if cn {
+                        "设备已保存，请重启客户端加载新运行库"
+                    } else {
+                        "Device saved. Restart the client to load the new runtime."
+                    }
+                    .into());
+                }
+                Ok(device_note(
+                    choice.backend.unwrap_or("CPU"),
+                    choice.warning.as_deref(),
+                    cn,
+                ))
             })();
             let ready = install::configured();
+            let reusable = device::reusable();
+            let locked = std::env::var_os("AUDIOLIB_STYLE_DEVICE").is_some();
+            let selected = match device::Mode::current() {
+                Ok(Mode::Cuda) => 1,
+                Ok(Mode::Cpu) => 2,
+                _ => 0,
+            };
             let c = app.clone();
             post(app.ui.clone(), move |ui| {
                 if revision != c.timbre.pack_revision.load(Ordering::Acquire) {
@@ -374,7 +433,7 @@ impl Controller {
                 c.timbre.deployment.lock().unwrap().take();
                 let note = if action == 0 && ready == ui.get_style_pack().ready {
                     ui.get_style_pack().note
-                } else if cancel.load(Ordering::Acquire) && !ready {
+                } else if cancel.load(Ordering::Acquire) {
                     c.localized("已取消安装", "Installation cancelled")
                 } else {
                     result.unwrap_or_else(|e| e).into()
@@ -383,6 +442,10 @@ impl Controller {
                     ready,
                     note,
                     needs_source: needs_source && !ready,
+                    device: selected,
+                    reusable,
+                    locked,
+                    no_cuda_download: !cfg!(all(target_os = "windows", target_arch = "x86_64")),
                     ..Default::default()
                 });
                 if action != 0 && ready && ui.get_timbre_visible() && !ui.get_style_indexing() {

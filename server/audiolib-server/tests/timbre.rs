@@ -366,13 +366,11 @@ async fn roundtrip(real: bool) {
             let work = worker.follow(&job, &cancel, &false.into(), |_| {}).unwrap();
             println!("Remote inference {work:?}");
             assert_eq!(work.processed, 3);
-            assert_eq!(
-                worker
-                    .build(&cancel, &false.into(), |_| {})
-                    .unwrap()
-                    .processed,
-                0
-            );
+            assert!(work.clips_per_second.is_finite() && work.clips_per_second > 0.);
+            assert!(matches!(work.backend, "CPU" | "CUDA"));
+            if work.backend == "CPU" {
+                assert!(work.gpu.is_none());
+            }
             let custom = worker.search(&q, &[], Range::default(), &cancel).unwrap();
             assert_eq!(custom.len(), 2);
             let external = worker
@@ -400,7 +398,26 @@ async fn roundtrip(real: bool) {
             assert!(client.style_submit(&job).is_err());
         }
         q.refs[0].range = Range::default();
-        let style = worker.search(&q, &[], Range::default(), &cancel).unwrap();
+        // A separate client uses the server's published vectors without an encoder, even
+        // for the unconfigured HTTP fixture. It must not lease or transfer another spectrum.
+        let other = RemoteClient::new(&url, TEST_TOKEN)
+            .unwrap()
+            .with_library_id(&snapshot.library_id)
+            .unwrap();
+        let reader = audiolib_remote::style::Target::Server(&other);
+        let reused = reader
+            .build(&cancel, &false.into(), |_| panic!("unexpected inference"))
+            .unwrap();
+        assert_eq!(
+            (
+                reused.coverage.indexed,
+                reused.processed,
+                reused.spectrum_bytes
+            ),
+            (3, 0, 0)
+        );
+        assert_eq!(reused.backend, "idle");
+        let style = reader.search(&q, &[], Range::default(), &cancel).unwrap();
         assert_eq!(style.len(), 2);
         assert!(style.iter().all(|h| h.id != source.id));
         assert_eq!(worker.map(&style, true, &cancel).unwrap().nodes.len(), 2);

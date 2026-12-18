@@ -93,7 +93,7 @@ pub(super) fn tools() -> Result<Value> {
         ),
         (
             "audio_style_install",
-            "Only with explicit user approval. Install the pinned Style 128 encoder and CPU runtime locally. Automatic model source: GitHub Releases, then the bound library mirror. Existing packs are preserved.",
+            "Only with explicit user approval. Install Style 128 locally. An explicit auto or cuda device can download 1.68 GB of GPU libraries after checking for reuse. Automatic model source: GitHub Releases, then the bound library mirror. Existing packs are preserved.",
         ),
     ] {
         let schema = api::describe(name)?;
@@ -291,13 +291,13 @@ pub(super) fn inputs(
 pub(super) fn model_status(verify: bool) -> Result<Value> {
     use audiolib_remote::style::{Encoder, install};
     let configured = install::configured();
-    let backend = if verify && configured {
-        Some(Encoder::open()?.backend())
+    let encoder = if verify && configured {
+        Some(Encoder::verify()?)
     } else {
         None
     };
     Ok(
-        json!({"configured":configured,"verified":backend.is_some(),"backend":backend,"model":audiolib_core::style::active_model(),"dimensions":128,"location":"client"}),
+        json!({"configured":configured,"verified":encoder.is_some(),"backend":encoder.as_ref().map(Encoder::backend),"fallback":encoder.as_ref().and_then(Encoder::fallback),"device":audiolib_remote::style::device::Mode::current()?,"gpu_runtime":audiolib_remote::style::device::reusable(),"model":audiolib_core::style::active_model(),"dimensions":128,"location":"client"}),
     )
 }
 

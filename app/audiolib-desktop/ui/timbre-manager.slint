@@ -8,7 +8,7 @@ export struct IndexInventoryView {
     summary: string, dsp: string, style: string, cached: bool,
     folders: [IndexedLocation], albums: [IndexedLocation], error: string,
 }
-export struct StylePack { ready: bool, busy: bool, progress: int, note: string, needs-source: bool }
+export struct StylePack { ready: bool, busy: bool, progress: int, note: string, needs-source: bool, device: int, reusable: bool, locked: bool, no-cuda-download: bool }
 
 component Detail inherits Text {
     color: Theme.text(7, 1, Theme.dim);
@@ -21,16 +21,41 @@ export component StyleInstaller inherits VerticalLayout {
     in property <StylePack> pack;
     in property <bool> chinese;
     callback deploy(int, string);
+    in property <bool> running;
+    private property <int> choice: -1;
+    private property <int> selected: root.choice < 0 ? root.pack.device : root.choice;
+    private property <bool> pending: root.selected != root.pack.device;
+    private property <bool> may-download: root.selected != 2 && !root.pack.reusable && !root.pack.no-cuda-download;
     private property <bool> show-link;
     private property <string> link;
     private property <bool> editing: !root.pack.ready && !root.pack.busy && (root.pack.needs-source || root.show-link);
     function submit() {
         let url = root.editing ? root.link : "";
         root.link = "";
-        root.deploy(root.pack.ready ? 4 : 1, url);
+        root.deploy(10 * root.selected + (root.pack.ready ? 5 : 1), url);
+        root.choice = -1;
     }
     spacing: 4px * Theme.ui-scale;
-    HorizontalLayout {
+    if !root.pack.busy && !root.running: HorizontalLayout {
+        spacing: 4px * Theme.ui-scale;
+        Detail { text: root.chinese ? "本机推理" : "Inference"; }
+        for name[i] in [root.chinese ? "自动" : "Auto", "CUDA", "CPU"]: SettingsAction {
+            text-module: 7; primary: root.selected == i; subtle: root.selected != i;
+            label: name; enabled: !root.pack.locked && (i != 1 || !root.pack.no-cuda-download || root.pack.reusable);
+            clicked => { root.choice = i; }
+        }
+        Detail {
+            horizontal-stretch: 1;
+            text: root.pack.locked ? (root.chinese ? "已由 AUDIOLIB_STYLE_DEVICE 指定" : "Set by AUDIOLIB_STYLE_DEVICE")
+                : root.selected == 2 ? (root.chinese ? "仅用 CPU" : "Use CPU only")
+                : root.pack.reusable ? (root.chinese ? "可复用本机 CUDA 运行库" : "Local CUDA runtime available")
+                : root.may-download ? (root.selected == 1
+                    ? (root.chinese ? "需下载 1.68 GB · 仅用 GPU" : "1.68 GB download · GPU required")
+                    : (root.chinese ? "检测到 NVIDIA 时下载 1.68 GB，否则使用 CPU" : "1.68 GB on NVIDIA systems, otherwise CPU"))
+                : (root.chinese ? "自动安装仅提供 CPU" : "CPU installer on this platform");
+        }
+    }
+    if !root.running || root.pack.busy: HorizontalLayout {
         spacing: 6px * Theme.ui-scale;
         Detail {
             min-width: 0px;
@@ -40,7 +65,7 @@ export component StyleInstaller inherits VerticalLayout {
                     : (root.chinese ? "正在安装 Style 128  " : "Installing Style 128  ") + root.pack.progress + "%")
                 : root.pack.ready ? (root.chinese ? "本机 Style 128 模型已配置" : "Style 128 configured on this device")
                 : root.pack.needs-source ? (root.chinese ? "暂时无法获取模型，可导入 style128.onnx 或指定直链。" : "Model unavailable. Import style128.onnx or enter a direct link.")
-                : (root.chinese ? "Style 128 · 默认从 GitHub 下载模型（58.4 MB）并安装 CPU 运行库" : "Style 128 · GitHub model (58.4 MB) + CPU runtime");
+                : (root.chinese ? "Style 128 · 模型 58.4 MB，含 CPU 运行库" : "Style 128 · 58.4 MB model + CPU runtime");
         }
         if root.pack.busy && root.pack.progress < 100: SettingsAction { text-module: 7; label: root.chinese ? "取消" : "Cancel"; clicked => { root.deploy(3, ""); } }
         if !root.pack.busy && !root.pack.ready && !root.pack.needs-source: SettingsAction {
@@ -49,12 +74,16 @@ export component StyleInstaller inherits VerticalLayout {
         }
         if !root.pack.busy && !root.pack.ready: SettingsAction {
             text-module: 7; primary: root.pack.needs-source && root.link == "";
-            label: root.chinese ? "导入模型…" : "Import model…"; clicked => { root.link = ""; root.deploy(2, ""); }
+            label: root.chinese ? "导入模型…" : "Import model…"; clicked => { root.link = ""; root.deploy(10 * root.selected + 2, ""); root.choice = -1; }
         }
-        if !root.pack.busy: SettingsAction {
+        if !root.pack.busy && root.pack.ready && !root.pending: SettingsAction {
+            text-module: 7; subtle: true; label: root.chinese ? "验证模型" : "Verify model";
+            clicked => { root.deploy(4, ""); }
+        }
+        if !root.pack.busy && (!root.pack.ready || root.pending || root.may-download): SettingsAction {
             text-module: 7;
-            primary: !root.pack.ready && (!root.pack.needs-source || root.link != "");
-            label: root.pack.ready ? (root.chinese ? "验证模型" : "Verify model")
+            primary: root.pending || (!root.pack.ready && (!root.pack.needs-source || root.link != ""));
+            label: root.pack.ready ? (root.pending ? (root.chinese ? "应用设备" : "Apply device") : (root.chinese ? "检测并安装 GPU" : "Set up GPU"))
                 : root.editing && root.link != "" ? (root.chinese ? "从链接安装" : "Install from URL")
                 : root.pack.needs-source ? (root.chinese ? "重试下载" : "Retry download")
                 : (root.chinese ? "下载并安装" : "Download & install");
@@ -72,7 +101,7 @@ export component StyleInstaller inherits VerticalLayout {
         height: 3px * Theme.ui-scale; background: Theme.border;
         Rectangle { x: 0px; y: 0px; width: parent.width * root.pack.progress / 100; background: Theme.accent; }
     }
-    if !root.pack.busy && root.pack.note != "": Detail { text: root.pack.note; }
+    if !root.running && !root.pack.busy && root.pack.note != "": Detail { text: root.pack.note; }
 }
 
 export component TimbreManager inherits SettingsCard {
@@ -83,6 +112,7 @@ export component TimbreManager inherits SettingsCard {
     in property <bool> loading;
     in property <bool> running;
     in property <bool> paused;
+    in property <string> metrics;
     in property <string> job;
     in property <IndexInventoryView> data;
     in property <StylePack> pack;
@@ -152,6 +182,7 @@ export component TimbreManager inherits SettingsCard {
             if !root.running: SettingsAction { text-module: 7; enabled: root.can-change && !root.loading && root.data.cached; label: root.chinese ? "释放内存" : "Release memory"; clicked => { root.requested(1); } }
         }
         Rectangle { height: 1px; background: Theme.border; }
-        StyleInstaller { chinese: root.chinese; pack: root.pack; deploy(action, link) => { root.deploy(action, link); } }
+        if root.running && root.metrics != "": Detail { text: root.metrics; }
+        StyleInstaller { running: root.running && root.metrics != ""; chinese: root.chinese; pack: root.pack; deploy(action, link) => { root.deploy(action, link); } }
     }
 }
