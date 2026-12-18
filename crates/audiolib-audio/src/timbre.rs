@@ -59,14 +59,23 @@ impl BufferedWav {
     }
     /// Extract ordered intervals from the source used by DSP. Quiet slots are None.
     pub fn spectra(&self, ranges: &[Range], cancel: &AtomicBool) -> Result<Vec<Option<String>>> {
-        if ranges.is_empty() || ranges.len() > audiolib_core::style::BATCH {
+        self.spectra_with_codec(ranges, cancel, false)
+    }
+    /// Apply the same negotiated codec to DSP handoff hits as to reopened files.
+    pub fn spectra_with_codec(
+        &self,
+        ranges: &[Range],
+        cancel: &AtomicBool,
+        binary: bool,
+    ) -> Result<Vec<Option<String>>> {
+        if ranges.is_empty() || ranges.len() > audiolib_core::style::MAX_WIRE_BATCH {
             return Err(Error::Validation("Invalid Style batch".into()));
         }
         ranges
             .iter()
             .map(|&range| {
                 let decoder = Decoder::open_analysis_bytes(&self.bytes, self.info.clone())?;
-                style::spectrum_from_decoder(decoder, range, cancel)
+                style::spectrum_from_decoder(decoder, range, cancel, binary)
             })
             .collect()
     }

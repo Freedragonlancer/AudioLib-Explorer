@@ -136,6 +136,17 @@ async fn timbre_management_identity_and_rejection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn timbre_remote_pause_holds_progress_and_resume_finishes_same_job() {
     let (_root, _cfg, state) = setup("all");
+    for bad in [
+        r#"{"action":"build","scopes":null}"#,
+        r#"{"action":"build","scopes":[]}"#,
+        r#"{"action":"build","scopes":[{}]}"#,
+        r#"{"action":"build","folder_id":1,"scopes":[{"album_id":1}]}"#,
+    ] {
+        assert_eq!(
+            request(&state, "jobs", Some(state.library_id()), bad).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
     let id = Some(state.library_id());
     let db = state.provider().clone();
     let index = db.timbre(id).unwrap();
@@ -520,6 +531,32 @@ async fn roundtrip(real: bool) {
             .unwrap();
         assert_eq!(refined.results.len(), 1);
         assert_ne!(refined.results[0].hit.id, hit.id);
+        let combined = [
+            Scope {
+                folder_id: Some(folder.id),
+                album_id: None,
+            },
+            scope,
+        ];
+        assert!(client.timbre_build_scopes(&[]).is_err());
+        assert!(
+            client
+                .timbre_build_scopes(&[scope, Scope::default()])
+                .is_err()
+        );
+        let mut union = client.timbre_build_scopes(&combined).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(15);
+        while union.running {
+            assert!(std::time::Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(20));
+            union = client.timbre_control(Action::Status).unwrap();
+        }
+        assert_eq!(
+            (union.scope_count, union.total, union.checked, union.updated),
+            (2, 3, 3, 0)
+        );
+        let union_style = client.style_status_in(union.job.as_deref()).unwrap();
+        assert_eq!((union_style.indexed, union_style.total), (3, 3));
         let sid = db.scan_history(1, 0).unwrap()[0].id;
         for (selection, session) in [(scope, None), (Scope::default(), Some(sid))] {
             let mut status = client.timbre_build_selected(selection, session).unwrap();
@@ -633,7 +670,8 @@ async fn roundtrip(real: bool) {
 async fn prefetched_tickets_release_on_cancel_and_pause_over_http() {
     use audiolib_remote::style::Target;
     use std::sync::atomic::Ordering;
-    let (_root, _cfg, state) = setup_count("all", 20);
+    // Leave more than one maximum batch after the first commit even on fast links.
+    let (_root, _cfg, state) = setup_count("all", 64);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -668,7 +706,13 @@ async fn prefetched_tickets_release_on_cancel_and_pause_over_http() {
             if work.processed == 8 {
                 // The encoder cannot advance here. A second ticket proves the producer overlaps.
                 let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                while target.status().unwrap().leased != 8 {
+                loop {
+                    let pending = target.status().unwrap().leased;
+                    if pending != 0 {
+                        assert!(matches!(pending, 4 | 8 | 16));
+                        println!("Prefetched {pending} clips while first eight were committed");
+                        break;
+                    }
                     assert!(std::time::Instant::now() < deadline);
                     std::thread::sleep(Duration::from_millis(25));
                 }
@@ -677,13 +721,14 @@ async fn prefetched_tickets_release_on_cancel_and_pause_over_http() {
         });
         assert!(matches!(result, Err(audiolib_core::Error::Cancelled)));
         let c = target.status().unwrap();
-        assert_eq!((c.indexed, c.leased, c.total), (8, 0, 20));
+        assert_eq!((c.indexed, c.leased, c.total), (8, 0, 64));
         cancel.store(false, Ordering::Release);
         let did_pause = AtomicBool::new(false);
         let resumed = AtomicBool::new(false);
         let work = target
             .follow(&job, &cancel, &paused, |work| {
-                if work.processed == 8 && !did_pause.swap(true, Ordering::AcqRel) {
+                if work.processed > 0 && !did_pause.swap(true, Ordering::AcqRel) {
+                    assert!(work.processed <= 32);
                     paused.store(true, Ordering::Release);
                 } else if paused.load(Ordering::Acquire) {
                     assert_eq!(target.status().unwrap().leased, 0);
@@ -695,7 +740,7 @@ async fn prefetched_tickets_release_on_cancel_and_pause_over_http() {
         assert!(resumed.load(Ordering::Acquire));
         assert_eq!(
             (work.processed, work.coverage.indexed, work.coverage.leased),
-            (12, 20, 0)
+            (56, 64, 0)
         );
         println!(
             "Style prefetch backend={} resumed={}",

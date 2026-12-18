@@ -1,5 +1,6 @@
 // crates/audiolib-audio/src/timbre/style.rs
 //! Reproduce the unfused CLAP Slaney frontend on the file host without any model runtime.
+pub mod wire;
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
@@ -54,7 +55,7 @@ pub fn spectrum(mut file: File, range: Range, cancel: &AtomicBool) -> Result<Str
     file.rewind()?;
     let len = file.metadata()?.len();
     let info = crate::wav::read_info_reader(&mut file, len, false, false)?;
-    spectrum_with_info(file, info, range, cancel)?.ok_or_else(empty)
+    spectrum_with_info(file, info, range, cancel, false)?.ok_or_else(empty)
 }
 
 fn empty() -> Error {
@@ -64,12 +65,17 @@ fn empty() -> Error {
 /// Read the WAV header only once per leased file. Cloned handles have a shared cursor,
 /// so intervals from the same file are consumed in order. A quiet interval returns None
 /// in its original slot. I/O errors and cancellation never become silence.
-pub fn spectra(
+pub fn spectra(file: File, ranges: &[Range], cancel: &AtomicBool) -> Result<Vec<Option<String>>> {
+    spectra_with_codec(file, ranges, cancel, false)
+}
+/// The negotiated wire codec changes only lossless compression of the quantized bins.
+pub fn spectra_with_codec(
     mut file: File,
     ranges: &[Range],
     cancel: &AtomicBool,
+    binary: bool,
 ) -> Result<Vec<Option<String>>> {
-    if ranges.is_empty() || ranges.len() > audiolib_core::style::BATCH {
+    if ranges.is_empty() || ranges.len() > audiolib_core::style::MAX_WIRE_BATCH {
         return Err(Error::Validation("Invalid Style batch".into()));
     }
     file.rewind()?;
@@ -77,7 +83,7 @@ pub fn spectra(
     let info = crate::wav::read_info_reader(&mut file, len, false, false)?;
     ranges
         .iter()
-        .map(|&range| spectrum_with_info(file.try_clone()?, info.clone(), range, cancel))
+        .map(|&range| spectrum_with_info(file.try_clone()?, info.clone(), range, cancel, binary))
         .collect()
 }
 fn spectrum_with_info(
@@ -85,14 +91,16 @@ fn spectrum_with_info(
     info: crate::wav::WavInfo,
     range: Range,
     cancel: &AtomicBool,
+    binary: bool,
 ) -> Result<Option<String>> {
-    spectrum_from_decoder(Decoder::open_analysis(file, info)?, range, cancel)
+    spectrum_from_decoder(Decoder::open_analysis(file, info)?, range, cancel, binary)
 }
 
 pub(super) fn spectrum_from_decoder(
     decoder: Decoder,
     range: Range,
     cancel: &AtomicBool,
+    binary: bool,
 ) -> Result<Option<String>> {
     let info = &decoder.info;
     let rate = info.metadata.sample_rate;
@@ -142,7 +150,7 @@ pub(super) fn spectrum_from_decoder(
     let hann: [f32; 1024] =
         std::array::from_fn(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / 1024.).cos());
     let mut buffer = [Complex32::default(); 1024];
-    let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let mut bins = Vec::with_capacity(FEATURES);
     let fft = FftPlanner::new().plan_fft_forward(1024);
     let mut scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
     let bank = filters();
@@ -170,9 +178,16 @@ pub(super) fn spectrum_from_decoder(
         }
         // Half-dB payload. Byte zero means -100 dB, with silence padding highly compressible.
         let bytes = energies.map(|e| (e.max(1e-10).log10() * 20. + 200.).round() as u8);
-        compressed.write_all(&bytes)?;
+        bins.extend_from_slice(&bytes);
     }
-    Ok(Some(STANDARD.encode(compressed.finish()?)))
+    let bytes = if binary {
+        zstd::bulk::compress(&bins, 1)?
+    } else {
+        let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
+        compressed.write_all(&bins)?;
+        compressed.finish()?
+    };
+    Ok(Some(STANDARD.encode(bytes)))
 }
 /// Decode bounded data only. Do not allow compressed responses to choose tensor dimensions.
 pub fn unpack(encoded: &str) -> Result<Vec<f32>> {
@@ -181,10 +196,18 @@ pub fn unpack(encoded: &str) -> Result<Vec<f32>> {
         return Err(invalid());
     }
     let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
-    let mut output = Vec::with_capacity(FEATURES);
-    ZlibDecoder::new(&bytes[..])
-        .take(FEATURES as u64 + 1)
-        .read_to_end(&mut output)?;
+    let output = if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+        if zstd::zstd_safe::find_frame_compressed_size(&bytes).ok() != Some(bytes.len()) {
+            return Err(invalid());
+        }
+        zstd::bulk::decompress(&bytes, FEATURES).map_err(|_| invalid())?
+    } else {
+        let mut bins = Vec::with_capacity(FEATURES);
+        ZlibDecoder::new(&bytes[..])
+            .take(FEATURES as u64 + 1)
+            .read_to_end(&mut bins)?;
+        bins
+    };
     if output.len() != FEATURES {
         return Err(invalid());
     }
@@ -209,7 +232,7 @@ pub fn inputs(file: File, range: Range, budget: usize, cancel: &AtomicBool) -> R
             .find(|e| e.feature == feature)
             .ok_or_else(|| Error::Validation("Missing event".into()))?;
         if let Some(item) =
-            spectrum_with_info(file.try_clone()?, info.clone(), event.range, cancel)?
+            spectrum_with_info(file.try_clone()?, info.clone(), event.range, cancel, false)?
         {
             out.push(item);
         }
@@ -233,9 +256,19 @@ mod tests {
             })
             .collect();
         crate::tests::write_wav(&path, 16000, 2, 16, 1, &data, false, false);
+        let fast = spectra_with_codec(
+            File::open(&path).unwrap(),
+            &[Range::default()],
+            &false.into(),
+            true,
+        )
+        .unwrap();
         let enc = spectrum(File::open(path).unwrap(), Range::default(), &false.into()).unwrap();
         let x = unpack(&enc).unwrap();
         assert_eq!(x.len(), FEATURES);
+        assert_eq!(unpack(fast[0].as_ref().unwrap()).unwrap(), x);
+        let bomb = zstd::bulk::compress(&vec![0; FEATURES + 1], 1).unwrap();
+        assert!(unpack(&STANDARD.encode(bomb)).is_err());
         assert!(x.iter().any(|&e| e > 0.));
         assert!(unpack("bad").is_err());
         assert!(unpack(&"0".repeat(100001)).is_err());

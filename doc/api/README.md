@@ -947,6 +947,8 @@ X-AudioLib-Library-Id: <当前库身份>
 
 `POST /timbre/jobs` 的 `build` 动作可设置 `folder_id`、`album_id` 或 `scan_session_id`，三者互斥。仅接受现有文件夹、专辑或最近 32 条扫描记录中已完成且可解析到目录的会话。目录含子目录，专辑按成员 ID 选择，均与服务端配置根目录取交集，不接受客户端提供的绝对路径。省略范围时按服务端配置根目录规划。禁止附加范围到非构建动作。已有索引不会恢复旧的自动扫描选择。
 
+支持多范围的服务器在 `GET /timbre/status` 中返回 `scope_count`。新客户端确认该字段后才发送 `{"action":"build","scopes":[{"folder_id":5},{"album_id":42}]}`。数组限 1–256 项，每项只允许一个有效目录或专辑，不与顶层单范围字段混用。按库内文件 ID 合并去重，DSP 和 Style 都绑定到同一任务。旧服务器仍可使用单个目录或专辑。
+
 `POST /timbre/assist` 接受 [Request](../../crates/audiolib-core/src/similarity.rs)，包括现有 DSP `query`、可选 Style `style` 以及 `hints`。Style 排除项必须与 DSP 引用一致。提示含 `channel`、`keyword`、`scope`、`prefer` 和 `positive`、`negative` 引用。正例也须包含在原始查询引用内。最多 500 个关键词字符，正负反馈各最多 8 条。响应含 `results[].hit`、`results[].evidence`、`dsp_count`、`style_count` 和 `warnings`。匹配原理见[融合检索](../Rust_Timbre_Search.md)。
 
 `POST /timbre/clips` 接受 1–12 个 `refs`。省略 `preview_ms` 时按每个输入的最长有效事件返回摘要，指定 100–5000 时仅返回对应区间的短 WAV，字段为 `wav_base64`。音频为单声道 16 kHz PCM16，帧范围和 `sample_rate` 使用原件坐标。按输入顺序返回，任一项失效则整批失败。两个新接口都需要现有读取授权、快照绑定头和兼容客户端，单请求最多 64 KiB，与已有音色接口共享并发限制和取消机制。
@@ -970,13 +972,22 @@ X-AudioLib-Library-Id: <当前库身份>
 | 路由 | 输入 | 返回 |
 |---|---|---|
 | GET `/timbre/style/status` | 无正文 | `model` 为固定模型 SHA256。返回已编码数 `indexed`、有效片段数 `total`、已分配数 `leased` 和近静音数 `quiet` |
-| POST `/timbre/style/claim` | `model` 及从 0 开始的 `after` | `token`、`next`、`spectra`、`skipped`、`done` 和可选的 `prefetch`、`quiet`。按顺序返回最多 8 段，下一次原样传回 `next`。单文件未处理完时游标可不变 |
+| POST `/timbre/style/claim` | `model` 及从 0 开始的 `after` | `token`、`next`、`spectra`、`skipped`、`done` 和可选的 `prefetch`、`quiet`。JSON 按顺序返回最多 8 段，下一次原样传回 `next`。单文件未处理完时游标可不变 |
 | POST `/timbre/style/submit` | `model`、`token` 和等长有序 `vectors` | 本批提交的向量数。空数组释放租约。模型、数量、有效期、源版本、访问权限和 DSP 代表数均须匹配 |
 | POST `/timbre/style/seed` | `model` 和一个 `reference`，字段同 DSP 的单个 `refs` 项 | 已建区间返回 `{"Indexed":[...]}`，需要推理的区间返回 `{"Spectra":[...]}`，最多 16 项 |
 | POST `/timbre/style/search` | `model`、1–16 个 `vectors`、0–16 个 `exclude` 引用、`limit`（1–100）、`explore`、`group_files` | 与 DSP 相同的命中数组，`semitones` 为 0 |
 | POST `/timbre/map` | DSP 省略 `model`，Style 提交同一模型哈希。`points` 为 1–100 个命中引用，保留精确帧范围 | `nodes` 按请求顺序返回归一化 `xyz` 和最多四个从 0 开始的近邻行号 |
 
-每个向量为 128 个 JSON 有符号整数，范围 −127 到 127，至少一个值的绝对值为 127。频谱为 1001 × 64 个字节，按时间行优先排列，解码后每格为 `byte * 0.5 - 100` dB。传输顺序为 zlib 再标准 Base64。频谱可能携带可识别的音频内容，应按原有素材访问策略保护。
+#### Style 128 二进制建库
+
+`claim` 请求仍为 JSON。发送 `Accept: application/vnd.audiolib.style-v1` 与 `X-AudioLib-Style-Batch`（1–32，默认 8）请求二进制响应。只有返回同一媒体类型后才用该类型提交向量，提交响应仍为 JSON 数量。新客户端收到旧版 JSON 后沿用 JSON，旧客户端未协商时服务器保留原格式。不要在租约或提交结果未知时自动重放请求。权限、库绑定、模型校验与一次性租约规则不变。
+
+- 两种二进制帧均以四字节标识、两字节小端 JSON 头长、JSON 头和一字节条目数起始。JSON 头最多 1000 字节，保留原有字段，对应的 `spectra` 或 `vectors` 数组置空。
+- `ASB1` 领取帧的每个片段使用四字节小端长度和一个 Zstd 压缩频谱，单段上限 75,000 字节，解码后恰好 64,064 字节。无 Base64 开销。
+- `ASV1` 提交帧的条目数后跟一字节编码类型，0 为原始 INT8，1 为 zlib 压缩 INT8。解码后必须恰好为条目数乘以 128 字节。压缩无收益时发送原始字节。空向量提交用于归还未使用租约。
+- 客户端从 8 段开始。响应耗时包含服务端频谱准备和传输。满批、低于 900 ms 且不超过 512 KiB 时翻倍至最多 32。耗时达到 3 秒或超过 1 MiB 时减半至最少 4。仅限建库，参考、检索和快照协议保持不变。
+
+旧协议每个向量为 128 个 JSON 有符号整数，范围 −127 到 127，至少一个值的绝对值为 127。频谱为 1001 × 64 个字节，按时间行优先排列，解码后每格为 `byte * 0.5 - 100` dB。传输顺序为 zlib 再标准 Base64。频谱可能携带可识别的音频内容，应按原有素材访问策略保护。
 
 状态响应的 `total` 不含已确认近静音的代表，`total + quiet` 对应原始代表数。领取响应中 `quiet` 是当批 `skipped` 中因近静音跳过的数量。旧服务端没有 `quiet` 时按零处理。只为收到的有效频谱提交向量。整批安静且游标不变时，服务端持久记录这些位置并继续查找，避免客户端停在同一个空批次。
 

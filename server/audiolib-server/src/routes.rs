@@ -1320,18 +1320,37 @@ async fn timbre_job(
         folder_id: Option<i64>,
         album_id: Option<i64>,
         scan_session_id: Option<i64>,
+        #[serde(default, deserialize_with = "explicit_scopes")]
+        scopes: Option<Vec<audiolib_core::similarity::Scope>>,
+    }
+    // Only an omitted field selects the legacy API. Never widen an explicit null to all files.
+    fn explicit_scopes<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Vec<audiolib_core::similarity::Scope>>, D::Error> {
+        Vec::deserialize(deserializer).map(Some)
     }
     let Control {
         action,
         folder_id,
         album_id,
         scan_session_id,
+        scopes,
     } = json_body(&headers, body)?;
     let mut scope = audiolib_core::similarity::Scope {
         folder_id,
         album_id,
     };
     scope.validate()?;
+    if let Some(items) = &scopes
+        && (action != Action::Build
+            || scope.selected()
+            || scan_session_id.is_some()
+            || items.is_empty()
+            || items.len() > 256
+            || items.iter().any(|s| !s.selected() || s.validate().is_err()))
+    {
+        return Err(ApiError::validation("Invalid combined index scopes"));
+    }
     if (scope.selected() && scan_session_id.is_some())
         || ((scope.selected() || scan_session_id.is_some()) && action != Action::Build)
     {
@@ -1351,8 +1370,12 @@ async fn timbre_job(
             if let Some(id) = scan_session_id {
                 scope.folder_id = Some(audiolib_db::timbre::scanned_folder(db.as_ref(), id)?);
             }
-            db.timbre(Some(state.library_id()))?
-                .start_scoped(db, roots, scope, move |s| timbre_open(&state, s))
+            db.timbre(Some(state.library_id()))?.start_scopes(
+                db,
+                roots,
+                scopes.unwrap_or_else(|| vec![scope]),
+                move |s| timbre_open(&state, s),
+            )
         } else {
             db.existing_timbre(Some(state.library_id()))?
                 .control(action)
@@ -1451,36 +1474,92 @@ async fn style_claim(
     Extension(state): Extension<AppState>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
-) -> Result<Json<style_api::Batch>, ApiError> {
-    style_request(
+) -> Result<Response, ApiError> {
+    use audiolib_audio::timbre::style::wire;
+    let binary = headers
+        .get(header::ACCEPT)
+        .is_some_and(|v| v == wire::MEDIA);
+    let limit = if binary {
+        headers
+            .get(wire::LIMIT)
+            .map(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|v| (1..=style_api::MAX_WIRE_BATCH).contains(v))
+                    .ok_or_else(|| ApiError::validation("Invalid Style batch size"))
+            })
+            .transpose()?
+            .unwrap_or(style_api::BATCH)
+    } else {
+        style_api::BATCH
+    };
+    let Json(response) = style_request(
         &STYLE_CLAIM,
         state,
         headers,
         body,
-        |state, index, q: style_api::Claim, cancel| {
+        move |state, index, q: style_api::Claim, cancel| {
             style_api::check_model(&q.model)?;
-            index.style_claim_in(
+            let batch = index.style_claim_bounded(
                 state.provider().as_ref(),
                 q.after,
                 q.job.as_deref(),
+                binary.then_some(limit),
                 |s| timbre_open(state, s),
                 cancel,
-            )
+            )?;
+            if binary {
+                Ok((
+                    [(header::CONTENT_TYPE, wire::MEDIA)],
+                    wire::pack_batch(batch)?,
+                )
+                    .into_response())
+            } else {
+                Ok(Json(batch).into_response())
+            }
         },
     )
-    .await
+    .await?;
+    Ok(response)
 }
 async fn style_submit(
     Extension(state): Extension<AppState>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<usize>, ApiError> {
+    use audiolib_audio::timbre::style::wire;
+    if headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v == wire::MEDIA)
+    {
+        require_timbre_binding(&headers)?;
+        let permit = STYLE_SUBMIT.enter().await?;
+        let bytes = body.map_err(|_| ApiError::validation("Invalid Style submission"))?;
+        if headers.get_all(header::CONTENT_TYPE).iter().count() != 1 || bytes.len() > 65536 {
+            return Err(ApiError::validation("Invalid Style submission"));
+        }
+        return blocking(move || {
+            let _permit = permit;
+            let job = wire::unpack_submit(&bytes)?;
+            let index = state.provider().existing_timbre(Some(state.library_id()))?;
+            index.style_submit(state.provider().as_ref(), &job, |s| timbre_open(&state, s))
+        })
+        .await
+        .map(Json);
+    }
     style_request(
         &STYLE_SUBMIT,
         state,
         headers,
         body,
         |state, index, q: style_api::Submit, _| {
+            if q.vectors.len() > style_api::BATCH {
+                return Err(audiolib_core::Error::Validation(
+                    "Invalid legacy batch".into(),
+                ));
+            }
             index.style_submit(state.provider().as_ref(), &q, |s| timbre_open(state, s))
         },
     )

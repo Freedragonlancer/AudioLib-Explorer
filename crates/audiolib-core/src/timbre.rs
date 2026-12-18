@@ -289,6 +289,8 @@ pub struct Progress {
     pub folder_id: Option<i64>,
     /// Library album when indexing only an album.
     pub album_id: Option<i64>,
+    /// Number of explicit scopes in a combined build. Older servers report zero.
+    pub scope_count: usize,
     /// Eligible source count. Unknown on older servers and during planning.
     pub total: u64,
     /// Bounded analysis concurrency.

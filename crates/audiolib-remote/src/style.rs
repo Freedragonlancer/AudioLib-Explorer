@@ -227,7 +227,7 @@ pub enum Target<'a> {
     /// A remote client bound to a verified snapshot identity.
     Server(&'a crate::RemoteClient),
 }
-/// Per-invocation work and aggregate coverage. Bytes count base64 spectra, excluding JSON and headers.
+/// Per-invocation work and aggregate coverage. Bytes count transmitted spectra, excluding JSON and headers.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Work {
     pub coverage: Coverage,
@@ -379,6 +379,7 @@ impl Target<'_> {
                     meter.reset(&mut work);
                     checked = None;
                 }
+                let mut finish_pending = false;
                 if let Some(job) = scope
                     && checked.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(2))
                 {
@@ -397,8 +398,9 @@ impl Target<'_> {
                     }
                     let just_finished = !p.running && !drained;
                     if just_finished {
-                        // Revisit the prefix once: earlier missing IDs can be committed after later cached IDs.
-                        queue.discard()?;
+                        // The prefetched ticket is still valid for this job. Consume it before
+                        // restarting at zero so we neither drop its spectra nor race its submit.
+                        finish_pending = queue.has_pending();
                         drained = true;
                         after = 0;
                     }
@@ -426,13 +428,19 @@ impl Target<'_> {
                 }
                 let batch = &ticket.batch;
                 if batch.done {
+                    if finish_pending {
+                        // This empty response was based on the old cursor, not the final sweep.
+                        continue;
+                    }
                     if scope.is_some() && !drained {
                         waiting = true;
                         continue;
                     }
                     break;
                 }
-                after = batch.next;
+                if !finish_pending {
+                    after = batch.next;
+                }
                 work.skipped += u64::from(batch.skipped - batch.quiet);
                 if !batch.spectra.is_empty() {
                     if encoder.is_none() {
@@ -441,7 +449,7 @@ impl Target<'_> {
                     }
                     let encoder = encoder.as_mut().unwrap();
                     // A split file must finish before its continuation can be leased.
-                    if batch.prefetch && !paused.load(Ordering::Acquire) {
+                    if batch.prefetch && !finish_pending && !paused.load(Ordering::Acquire) {
                         queue.request(after)?;
                     }
                     let mut job = Submit {
@@ -451,7 +459,14 @@ impl Target<'_> {
                     };
                     for s in &batch.spectra {
                         alive(cancel)?;
-                        work.spectrum_bytes += s.len() as u64;
+                        work.spectrum_bytes += if matches!(self,Self::Server(c) if c.binary_style())
+                        {
+                            (s.len() / 4 * 3)
+                                .saturating_sub(s.len() - s.trim_end_matches('=').len())
+                                as u64
+                        } else {
+                            s.len() as u64
+                        };
                         job.vectors.push(encoder.encode(s)?);
                     }
                     alive(cancel)?;

@@ -9,6 +9,8 @@ pub(super) struct Sidebar {
     prefs: TimbreSidebar,
     library: String,
     prompt: Option<Choice>,
+    plan: Option<Vec<Choice>>,
+    picker_epoch: u64,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -105,8 +107,13 @@ impl Controller {
             let mut state = self.timbre.sidebar.lock().unwrap();
             state.library = library;
             state.prompt = None;
+            state.plan = None;
+            state.picker_epoch = state.picker_epoch.wrapping_add(1);
         }
         ui.set_sidebar_index_prompt("".into());
+        ui.set_index_picker(0);
+        ui.set_index_all_warning(false);
+        ui.set_index_style_warning(false);
         self.refresh_index_marks(ui);
     }
 
@@ -185,6 +192,53 @@ impl Controller {
             c.save_sidebar();
         });
         let c = self.clone();
+        ui.on_index_scope_action(move |kind, query| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            c.scope_action(&ui, kind, query.to_string());
+        });
+        let c = self.clone();
+        ui.on_add_index_scope(move |row| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            if !c.available()
+                || !ui.get_timbre_visible()
+                || !ui.get_sidebar_index_allowed()
+                || !ui.get_sidebar_index_enabled()
+                || ui.get_index_picker() == 0
+            {
+                return;
+            }
+            let Some(item) = usize::try_from(row)
+                .ok()
+                .and_then(|i| ui.get_index_candidates().row_data(i))
+            else {
+                return;
+            };
+            let Some(id) = item.scope_id.parse::<i64>().ok().filter(|id| *id > 0) else {
+                return;
+            };
+            if ui.invoke_sidebar_index_state(
+                !item.folder,
+                item.scope_id.clone(),
+                item.identity.clone(),
+                ui.get_sidebar_index_epoch(),
+            ) != 0
+            {
+                return;
+            }
+            let library = c.timbre.sidebar.lock().unwrap().library.clone();
+            c.set_sidebar_choice(
+                &ui,
+                Choice {
+                    library,
+                    album: !item.folder,
+                    id,
+                    identity: item.identity.to_string(),
+                },
+                true,
+            );
+            // Leave the picker open for multi-add. Visible rows re-evaluate the sidebar epoch.
+        });
+        let c = self.clone();
         ui.on_manage_timbre_scope(move |scope, resume| {
             let Some(ui) = c.ui.upgrade() else { return };
             if !ui.get_timbre_visible() || ui.get_timbre_busy() {
@@ -210,8 +264,41 @@ impl Controller {
         let c = self.clone();
         ui.on_sidebar_index_answer(move |answer| {
             let Some(ui) = c.ui.upgrade() else { return };
-            let prompt = c.timbre.sidebar.lock().unwrap().prompt.take();
+            let (prompt, plan) = {
+                let mut state = c.timbre.sidebar.lock().unwrap();
+                (state.prompt.take(), state.plan.take())
+            };
             ui.set_sidebar_index_prompt("".into());
+            ui.set_index_all_warning(false);
+            let style_only = ui.get_index_style_warning();
+            ui.set_index_style_warning(false);
+            if let Some(choices) = plan {
+                if !matches!(answer, 1 | 2)
+                    || !c.available()
+                    || !ui.get_timbre_visible()
+                    || !ui.get_sidebar_index_allowed()
+                    || ui.get_timbre_busy()
+                {
+                    return;
+                }
+                if !choices.is_empty()
+                    && (!ui.get_sidebar_index_enabled() || choices != c.enabled_choices(&ui))
+                {
+                    return;
+                }
+                if style_only {
+                    if answer == 2 {
+                        c.style_control(&ui, 11);
+                    }
+                    return;
+                }
+                let scope = choices.first().map(Choice::scope).unwrap_or_default();
+                ui.set_index_command_pending(true);
+                ui.set_timbre_coverage(c.localized("正在统计素材…", "Planning files…"));
+                ui.set_timbre_fraction(0.);
+                c.index_choices(Action::Build, scope, None, answer == 2, choices);
+                return;
+            }
             let Some(choice) = prompt else { return };
             if !matches!(answer, 1 | 2)
                 || !c.available()
@@ -229,6 +316,142 @@ impl Controller {
             ui.set_sidebar_index_target(choice.identity.clone().into());
             c.timbre.state.lock().unwrap().pinned = Some(choice);
             ui.invoke_timbre_action(if answer == 2 { 32 } else { 11 }, 0);
+        });
+    }
+
+    fn enabled_choices(&self, ui: &AppWindow) -> Vec<Choice> {
+        let library = self.timbre.sidebar.lock().unwrap().library.clone();
+        ui.get_timbre_scopes()
+            .iter()
+            .filter(|item| !item.inherited)
+            .filter_map(|item| {
+                Some(Choice {
+                    album: !item.folder,
+                    id: item.scope_id.parse().ok()?,
+                    identity: item.identity.to_string(),
+                    library: library.clone(),
+                })
+            })
+            .collect()
+    }
+
+    // 1/2 browse the current library snapshot, 3 confirms the union, 4 confirms all, 5 confirms all missing Style.
+    fn scope_action(self: &Arc<Self>, ui: &AppWindow, kind: i32, query: String) {
+        if kind != 0
+            && (!self.available()
+                || !ui.get_timbre_visible()
+                || ui.get_timbre_busy()
+                || !ui.get_sidebar_index_allowed()
+                || (kind < 4 && !ui.get_sidebar_index_enabled())
+                || ui.get_sidebar_index_prompt() != "")
+        {
+            return;
+        }
+        let epoch = {
+            let mut state = self.timbre.sidebar.lock().unwrap();
+            state.picker_epoch = state.picker_epoch.wrapping_add(1);
+            state.picker_epoch
+        };
+        ui.set_index_picker(0);
+        ui.set_index_candidates(Default::default());
+        if matches!(kind, 3..=5) {
+            let choices = if kind == 3 {
+                self.enabled_choices(ui)
+            } else {
+                vec![]
+            };
+            if kind == 3 && (choices.is_empty() || choices.len() > 256) {
+                ui.set_timbre_message(
+                    self.localized("请选择 1–256 个有效范围", "Select 1–256 valid scopes"),
+                );
+                return;
+            }
+            let n = choices.len();
+            let mut state = self.timbre.sidebar.lock().unwrap();
+            state.prompt = None;
+            state.plan = Some(choices);
+            drop(state);
+            ui.set_index_all_warning(kind >= 4);
+            ui.set_index_style_warning(kind == 5);
+            ui.set_sidebar_index_prompt(if kind == 5 {
+                self.localized(
+                    "全库 · 补建已有 DSP 的全部缺失 Style 片段",
+                    "Entire library · Missing Style clips in the DSP index",
+                )
+            } else if kind == 4 {
+                self.localized(
+                    "全库 · 所有可访问的目录和专辑",
+                    "Entire library · All accessible folders and albums",
+                )
+            } else {
+                self.localized(
+                    &format!("已启用的 {n} 个范围 · 重叠文件只处理一次"),
+                    &format!("{n} enabled scopes · Overlapping files processed once"),
+                )
+            });
+            return;
+        }
+        if !matches!(kind, 1 | 2) {
+            return;
+        }
+        ui.set_index_picker(kind);
+        ui.set_index_picker_note(self.localized("读取音效库…", "Reading library…"));
+        let db = self.provider();
+        let app = self.clone();
+        let q = query.trim().to_lowercase();
+        std::thread::spawn(move || {
+            let request = audiolib_core::SearchRequest::default();
+            let entries = if kind == 1 {
+                db.search_folders(&request)
+                    .map(|rows| rows.into_iter().map(|f| (f.id, f.path)).collect::<Vec<_>>())
+            } else {
+                db.album_facets(&request).map(|rows| {
+                    rows.into_iter()
+                        .map(|f| (f.album.id, f.album.name))
+                        .collect()
+                })
+            };
+            let rows = entries.map(|mut entries| {
+                entries.retain(|(_, name)| q.is_empty() || name.to_lowercase().contains(&q));
+                entries.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+                let n = entries.len();
+                (n, entries)
+            });
+            let c = app.clone();
+            post(app.ui.clone(), move |ui| {
+                if !c.available()
+                    || !Arc::ptr_eq(&db, &c.provider())
+                    || epoch != c.timbre.sidebar.lock().unwrap().picker_epoch
+                    || ui.get_index_picker() != kind
+                {
+                    return;
+                }
+                match rows {
+                    Ok((n, entries)) => {
+                        let choices = entries
+                            .into_iter()
+                            .map(|(id, name)| {
+                                let scope_id = slint::SharedString::from(id.to_string());
+                                let identity = slint::SharedString::from(name);
+                                let inherited = false;
+                                crate::TimbreScope {
+                                    folder: kind == 1,
+                                    scope_id,
+                                    identity,
+                                    inherited,
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        ui.set_index_candidates(ModelRc::new(VecModel::from(choices)));
+                        ui.set_index_picker_note(if n == 0 {
+                            c.localized("未找到匹配项", "No matches")
+                        } else {
+                            Default::default()
+                        });
+                    }
+                    Err(e) => ui.set_index_picker_note(e.to_string().into()),
+                }
+            });
         });
     }
 

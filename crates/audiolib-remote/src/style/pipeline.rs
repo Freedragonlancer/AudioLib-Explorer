@@ -51,6 +51,9 @@ pub(super) struct Queue<'a> {
 }
 
 impl<'a> Queue<'a> {
+    pub fn has_pending(&self) -> bool {
+        self.pending
+    }
     pub fn request(&mut self, after: i64) -> Result<()> {
         debug_assert!(!self.pending);
         self.send
