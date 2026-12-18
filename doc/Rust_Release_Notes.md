@@ -1,3 +1,17 @@
+# 1.7.2 批量编辑参考音与 Style 128 公开模型
+
+程序 1.7.2 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
+
+- **一次添加多条参考音。** 在「以声搜声 → 添加音频」中拖入多个文件或多选导入。可按批次设置角色，也可点每条旁的 ＋ 或 − 标记想靠近或避开的声音。再次点击恢复普通参考，按 Esc 放弃本次编辑。
+- **扩展 Agent 和 CLI。** 相似搜索支持为每条参考音指定片段和角色。Agent 可批量试听、查看目录与专辑的索引覆盖、验证模型，并在用户明确授权后安装模型。
+- **直接安装公开模型。** 客户端默认优先从 [AudioLib Models](https://github.com/Freedragonlancer/AudioLib-Models/releases/tag/style128-cc0-v1.0.0) 下载固定版本并校验。模型与推理运行库独立分发，保留已有 GPU 配置。
+
+## 升级须知
+
+**1.7.1 不接受新版模型，新旧 Style 128 向量不能混用。** 升级会保留原索引，DSP 384 可继续使用。要使用公开版，请在升级后安装模型并主动补建 Style 索引。升级不会自动重建用户库。只用 DSP 的用户无需安装模型。
+
+如需继续使用旧模型和旧索引，在客户端与服务端启动前都设置 `AUDIOLIB_STYLE_LEGACY=1`。远程使用建议两端同步升级，Docker 请替换镜像。详见[模型安装与验证](https://github.com/Freedragonlancer/AudioLib-Explorer/blob/v1.7.2/doc/Rust_Timbre_Search.md#安装与验证模型)。
+
 # 1.7.1 Style 128 安装与音色索引管理
 
 程序 1.7.1 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
