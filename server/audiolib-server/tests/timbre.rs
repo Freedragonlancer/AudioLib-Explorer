@@ -406,6 +406,37 @@ async fn roundtrip(real: bool) {
         assert_eq!(worker.map(&style, true, &cancel).unwrap().nodes.len(), 2);
         assert_eq!(worker.status().unwrap().indexed, 3);
         use audiolib_core::similarity::{Channel, Clips, Hints, Scope};
+        use audiolib_remote::style::{FileReference, Role};
+        let ranked = worker
+            .assist_files(
+                &Query::new(Options::default()),
+                &[
+                    FileReference {
+                        path: source.path.clone().into(),
+                        range: Range {
+                            start: 1600,
+                            end: 13200,
+                        },
+                        role: Role::Positive,
+                    },
+                    FileReference {
+                        path: f.file_path.clone().into(),
+                        range: Range::default(),
+                        role: Role::Negative,
+                    },
+                ],
+                Hints {
+                    channel: if real { Channel::Both } else { Channel::Dsp384 },
+                    ..Default::default()
+                },
+                &cancel,
+            )
+            .unwrap();
+        assert!(ranked.results.iter().any(|r| r.evidence.positive > 0.));
+        assert!(ranked.results.iter().any(|r| r.evidence.negative > 0.));
+        if real {
+            assert!(ranked.style_count > 0);
+        }
         let album_id = db.get_audio(source.id).unwrap().album_id.unwrap();
         let scope = Scope {
             folder_id: None,

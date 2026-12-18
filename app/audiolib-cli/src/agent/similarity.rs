@@ -6,7 +6,7 @@ use audiolib_core::{
     timbre::{Range, Reference, Source},
 };
 use audiolib_db::timbre::stamp;
-use audiolib_remote::style::Target;
+use audiolib_remote::style::{FileReference, Role, Target};
 
 pub(super) fn scope_schema(f: &mut Value) {
     f["folder_id"] = json!({"type":"integer","minimum":1,"description":"Exact library folder including descendants"});
@@ -21,6 +21,15 @@ fn intervals(n: usize) -> Value {
 pub(super) fn search_schema(f: &mut Value) {
     scope_schema(f);
     f["asset_ref"] = json!({"type":"string","minLength":1});
+    f["references"] = json!({"type":"array","minItems":1,"maxItems":16,
+        "description":"Editable set of independent half-open source frame ranges. Each item needs exactly one asset_ref or authorized client path. Positive examples seed recall and boost matches. Negative examples downrank matches. Do not mix with legacy reference fields.",
+        "items":{"type":"object","additionalProperties":false,"oneOf":[{"required":["asset_ref"]},{"required":["path"]}],
+        "properties":{"asset_ref":{"type":"string","minLength":1},"path":{"type":"string","minLength":1},
+        "role":{"type":"string","enum":["reference","positive","negative"],"default":"reference"},
+        "start_frame":{"type":"integer","minimum":0},"end_frame":{"type":"integer","minimum":1}}}});
+    for key in ["positive_paths", "negative_paths"] {
+        f[key] = json!({"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1}});
+    }
     f["channel"] = json!({"type":"string","enum":["auto","dsp384","style128","both"]});
     f["keyword"] = json!({"type":"string","maxLength":500,"description":"Optional case-insensitive Metadata boosts, separated by whitespace"});
     f["prefer"] = json!({"type":"boolean","description":"Prefer scoped results and include other libraries in the same source. Default false restricts to the scope."});
@@ -40,20 +49,19 @@ pub(super) fn clip_schema(f: &mut Value, op: &str) {
     f["end_frame"] = json!({"type":"integer","minimum":1});
     if op == "audio_preview_batch" {
         f["preview_ms"] = json!({"type":"integer","minimum":100,"maximum":5000,"default":2000});
-    } else {
-        f["paths"] = f["refs"].clone();
     }
+    f["paths"] = f["refs"].clone();
 }
 pub(super) fn tools() -> Result<Value> {
     let mut tools = vec![];
     for (name, description) in [
         (
             "audio_find_similar",
-            "Rank audio references. Optional Metadata keywords, album or folder scope, independent DSP and Style evidence. Supply asset_ref, refs or trusted local paths.",
+            "Rank up to 16 references with per-item roles and ranges, or use asset_ref, refs or local paths. Optional keyword, scope, Style and 3D map. Result reference objects can be reused directly.",
         ),
         (
             "audio_refine",
-            "Search again from the reference and positive or negative clips. Supply feedback as positive/negative intervals or positive_refs/negative_refs.",
+            "Edit and resubmit references with role positive or negative. Keep at least one reference or positive example. Also accepts positive/negative, *_refs or *_paths.",
         ),
         (
             "audio_analyze",
@@ -73,13 +81,25 @@ pub(super) fn tools() -> Result<Value> {
         ),
         (
             "audio_index_control",
-            "Explicit opt-in only. Indexing may take hours. Scope builds to a folder or album. Remote pause/resume/cancel control the active DSP job.",
+            "Explicit opt-in only. Indexing may take hours. Scope builds to a folder or album. Remote pause/resume/cancel control the active DSP job. release-memory only unloads remote vectors.",
+        ),
+        (
+            "audio_index_inventory",
+            "Read indexed folders and albums, valid file counts and vector cache bytes. Offset and limit apply to each list independently.",
+        ),
+        (
+            "audio_style_status",
+            "Check local Style 128 configuration. Optional verify loads the encoder. Never downloads.",
+        ),
+        (
+            "audio_style_install",
+            "Only with explicit user approval. Install the pinned Style 128 encoder and CPU runtime locally. Automatic model source: GitHub Releases, then the bound library mirror. Existing packs are preserved.",
         ),
     ] {
         let schema = api::describe(name)?;
         tools.push(
             json!({"name":name,"description":description,"inputSchema":schema["input_schema"],
-            "annotations":{"readOnlyHint":name!="audio_index_control"}}),
+            "annotations":{"readOnlyHint":!matches!(name,"audio_index_control"|"audio_style_install")}}),
         );
     }
     Ok(json!({"tools":tools,"version":1,"review":{"enabled":false,"provider":null}}))
@@ -155,11 +175,163 @@ pub(super) fn hints(lib: &Library, input: &Value) -> Result<Hints> {
         keyword: input["keyword"].as_str().unwrap_or_default().into(),
         positive: selections(lib, input, "positive", "positive_refs", Range::default())?,
         negative: selections(lib, input, "negative", "negative_refs", Range::default())?,
+        ..Default::default()
     };
     h.validate()
         .context("INVALID_INPUT: invalid feedback or preference")?;
     Ok(h)
 }
+/// Normalize the editable set before opening any audio or starting inference.
+pub(super) fn inputs(
+    lib: &Library,
+    input: &Value,
+    query: &mut audiolib_core::timbre::Query,
+    paths: &[PathBuf],
+    shared: Range,
+    hints: &mut Hints,
+) -> Result<Vec<FileReference>> {
+    let mut files = FileReference::ordinary(paths, shared);
+    if let Some(entries) = input["references"].as_array() {
+        ensure!(
+            [
+                "asset_ref",
+                "paths",
+                "refs",
+                "positive",
+                "negative",
+                "positive_refs",
+                "negative_refs",
+                "positive_paths",
+                "negative_paths",
+                "start_frame",
+                "end_frame"
+            ]
+            .iter()
+            .all(|k| input.get(k).is_none()),
+            "INVALID_INPUT: references replaces all legacy seed and feedback fields"
+        );
+        for entry in entries {
+            let role = match entry.get("role") {
+                Some(r) => serde_json::from_value(r.clone())?,
+                None => Role::Reference,
+            };
+            let range = range(entry)?;
+            match (entry["asset_ref"].as_str(), entry["path"].as_str()) {
+                (Some(asset), None) => {
+                    let r = reference(lib, asset, range)?;
+                    ensure!(
+                        !query.refs.contains(&r)
+                            && !hints.positive.contains(&r)
+                            && !hints.negative.contains(&r),
+                        "INVALID_INPUT: duplicate reference interval"
+                    );
+                    match role {
+                        Role::Reference => query.refs.push(r),
+                        Role::Positive => hints.positive.push(r),
+                        Role::Negative => hints.negative.push(r),
+                    }
+                }
+                (None, Some(path)) => files.push(FileReference {
+                    path: path.into(),
+                    range,
+                    role,
+                }),
+                _ => bail!(
+                    "INVALID_INPUT: specify exactly one asset_ref or client path per reference"
+                ),
+            }
+        }
+    } else {
+        for (key, role) in [
+            ("positive_paths", Role::Positive),
+            ("negative_paths", Role::Negative),
+        ] {
+            for p in input[key].as_array().into_iter().flatten() {
+                files.push(FileReference {
+                    path: p
+                        .as_str()
+                        .context("INVALID_INPUT: expected audio path")?
+                        .into(),
+                    range: Range::default(),
+                    role,
+                });
+            }
+        }
+    }
+    hints
+        .validate()
+        .context("INVALID_INPUT: invalid feedback")?;
+    for (i, file) in files.iter().enumerate() {
+        ensure!(
+            !files[..i].iter().any(|other| other.path == file.path
+                && other.range == file.range
+                && (input.get("references").is_some() || other.role != file.role)),
+            "INVALID_INPUT: conflicting or duplicate external reference interval"
+        );
+    }
+    let positive = files.iter().filter(|f| f.role == Role::Positive).count() + hints.positive.len();
+    let negative = files.iter().filter(|f| f.role == Role::Negative).count() + hints.negative.len();
+    let active = query.refs.len()
+        + files.iter().filter(|f| f.role != Role::Negative).count()
+        + hints
+            .positive
+            .iter()
+            .filter(|r| !query.refs.contains(r))
+            .count();
+    ensure!(
+        (1..=16).contains(&active)
+            && positive <= 8
+            && negative <= 8
+            && !query.refs.iter().any(|r| hints.negative.contains(r)),
+        "INVALID_INPUT: need 1–16 active references, up to 8 per feedback role, with no conflicts"
+    );
+    Ok(files)
+}
+
+pub(super) fn model_status(verify: bool) -> Result<Value> {
+    use audiolib_remote::style::{Encoder, install};
+    let configured = install::configured();
+    let backend = if verify && configured {
+        Some(Encoder::open()?.backend())
+    } else {
+        None
+    };
+    Ok(
+        json!({"configured":configured,"verified":backend.is_some(),"backend":backend,"model":audiolib_core::style::active_model(),"dimensions":128,"location":"client"}),
+    )
+}
+
+fn inventory(lib: &Library, input: &Value) -> Result<Value> {
+    let remote = lib.state.is_some();
+    let inv = if remote {
+        lib.client()?.timbre_inventory()?
+    } else {
+        lib.db.timbre_inventory(None, &lib.cfg.allowed_scan_roots)?
+    };
+    let offset = input["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = input["limit"].as_u64().unwrap_or(100) as usize;
+    let rows = |items: &[(i64, u64)], folders: bool| {
+        items
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|&(id, count)| {
+                let location = if folders {
+                    lib.db.get_folder(id).ok().map(|x| (x.name, Some(x.path)))
+                } else {
+                    lib.db.get_album(id).ok().map(|x| (x.name, x.folder_path))
+                };
+                let (name, path) = location.unzip();
+                json!({"id":id,"files":count,"name":name,"path":path})
+            })
+            .collect::<Vec<_>>()
+    };
+    Ok(
+        json!({"source_key":lib.key,"remote":remote,"coverage":inv.coverage,"storage":inv.storage,"offset":offset,"limit":limit,
+      "folder_count":inv.folders.len(),"album_count":inv.albums.len(),"folders":rows(&inv.folders,true),"albums":rows(&inv.albums,false)}),
+    )
+}
+
 fn delta(a: &Summary, b: &Summary) -> Value {
     let distance = |x: &[u8], y: &[u8]| {
         x.iter()
@@ -175,6 +347,16 @@ fn delta(a: &Summary, b: &Summary) -> Value {
         "roughness_distance":distance(&a.roughness,&b.roughness),"transient_distance":distance(&a.transients,&b.transients)})
 }
 pub(super) fn run(lib: &Library, op: &str, input: &Value, cancel: &AtomicBool) -> Result<Value> {
+    if op == "audio_index_inventory" {
+        return inventory(lib, input);
+    }
+    if op == "audio_index_control" && input["action"] == "release-memory" {
+        ensure!(
+            lib.state.is_some() && !scope(lib, input)?.selected(),
+            "INVALID_INPUT: release-memory requires a remote source without a scope"
+        );
+        return Ok(json!({"source_key":lib.key,"storage":lib.client()?.release_timbre_memory()?}));
+    }
     if matches!(
         op,
         "audio_find_similar" | "audio_refine" | "audio_index_control" | "audio_index_status"
@@ -190,9 +372,19 @@ pub(super) fn run(lib: &Library, op: &str, input: &Value, cancel: &AtomicBool) -
         if op != "audio_index_control" {
             if op == "audio_refine" {
                 ensure!(
-                    ["positive", "positive_refs", "negative", "negative_refs"]
-                        .iter()
-                        .any(|k| input.get(k).is_some()),
+                    [
+                        "positive",
+                        "positive_refs",
+                        "positive_paths",
+                        "negative",
+                        "negative_refs",
+                        "negative_paths"
+                    ]
+                    .iter()
+                    .any(|k| input.get(k).is_some())
+                        || input["references"].as_array().is_some_and(|items| items
+                            .iter()
+                            .any(|x| matches!(x["role"].as_str(), Some("positive" | "negative")))),
                     "INVALID_INPUT: feedback required"
                 )
             }
@@ -260,6 +452,12 @@ pub(super) fn run(lib: &Library, op: &str, input: &Value, cancel: &AtomicBool) -
             std::path::Path::new(p.as_str().unwrap()),
             &[],
         )?)?;
+        if op == "audio_preview_batch" {
+            let ms = input["preview_ms"].as_u64().unwrap_or(2000) as u32;
+            let (range, rate, wav) = audiolib_audio::timbre::preview::render(file, r, ms, cancel)?;
+            items.push(json!({"path_index":i,"sample_rate":rate,"start_frame":range.start,"end_frame":range.end,"preview_rate":16000,"wav_base64":wav}));
+            continue;
+        }
         let a = audiolib_audio::timbre::analyze(file, r, 500, cancel)?;
         let event = a
             .events

@@ -241,6 +241,7 @@ impl Session {
             self.results.push(entry.hit.clone());
         }
         ui.set_timbre_rows(ModelRc::new(VecModel::from(rows)));
+        self.result_roles(ui);
     }
 }
 

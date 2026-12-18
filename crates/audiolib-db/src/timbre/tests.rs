@@ -507,6 +507,37 @@ fn transpose_applies_to_candidate_and_exploration_is_bounded() {
 }
 
 #[test]
+fn style_generations_preserve_the_other_sidecar_and_reject_foreign_vectors() {
+    use audiolib_core::style::{self as api, Submit, Vector};
+    let (_dir, db) = fixture();
+    let index = db.timbre(None).unwrap();
+    let cancel = AtomicBool::new(false);
+    index.build(&*db, open, &cancel).unwrap();
+    let (other, ext) = if api::legacy() {
+        (api::MODEL, "style128-cc0-v1.db")
+    } else {
+        (api::LEGACY_MODEL, "style128.db")
+    };
+    let sibling = index.path.with_extension(ext);
+    fs::write(&sibling, b"untouched").unwrap();
+    assert_eq!(index.style_status().unwrap().indexed, 0);
+    let batch = index.style_claim(&*db, 0, open, &cancel).unwrap();
+    let mut job = Submit {
+        model: other.into(),
+        token: batch.token,
+        vectors: vec![Vector(vec![127; 128]); batch.spectra.len()],
+    };
+    assert!(index.style_submit(&*db, &job, open).is_err());
+    assert_eq!(index.style_status().unwrap().indexed, 0);
+    job.model = api::active_model().into();
+    assert_eq!(
+        index.style_submit(&*db, &job, open).unwrap(),
+        batch.spectra.len()
+    );
+    assert_eq!(fs::read(sibling).unwrap(), b"untouched");
+}
+
+#[test]
 fn style_leases_resume_and_reject_stale_files() {
     use audiolib_core::style::{MODEL, MapRequest, Search, Seed, Submit, Vector};
     let (dir, db) = fixture();
@@ -848,6 +879,21 @@ fn assist_album_scope_keyword_feedback_and_bounded_previews() {
     assert_eq!(r.results.len(), 1);
     let best = &r.results[0];
     assert_eq!(best.hit.id, water.id);
+    let mut bad = req.clone();
+    bad.hints.positive_indices.push(req.query.features.len());
+    assert!(bad.validate().is_err());
+    assert!(
+        serde_json::to_value(&req.hints)
+            .unwrap()
+            .get("positive_indices")
+            .is_none()
+    );
+    assert!(
+        serde_json::to_value(&req.hints)
+            .unwrap()
+            .get("negative_features")
+            .is_none()
+    );
     assert_eq!(best.evidence.keyword_fraction, 1.);
     assert!(best.evidence.summary.peak_hz.is_some());
     let seed = Reference {

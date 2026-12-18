@@ -213,7 +213,24 @@ pub fn choose(
     chinese: bool,
     owner: usize,
 ) -> Result<Option<PathBuf>, String> {
-    use std::{ffi::c_void, mem::size_of, os::windows::ffi::OsStringExt};
+    windows_files(save, kind, chinese, owner, false).map(|paths| paths.into_iter().next())
+}
+
+/// Select one or more external references without changing the single-file repair dialog.
+#[cfg(windows)]
+pub fn choose_references(chinese: bool, owner: usize) -> Result<Vec<PathBuf>, String> {
+    windows_files(false, FileKind::Audio, chinese, owner, true)
+}
+
+#[cfg(windows)]
+fn windows_files(
+    save: bool,
+    kind: FileKind,
+    chinese: bool,
+    owner: usize,
+    multiple: bool,
+) -> Result<Vec<PathBuf>, String> {
+    use std::{ffi::c_void, mem::size_of};
     #[repr(C)]
     struct OpenFileName {
         size: u32,
@@ -304,6 +321,8 @@ pub fn choose(
         (FileKind::Database, false, false) => "Choose sound library database",
         (FileKind::StyleModel, _, true) => "选择 Style 128 模型文件",
         (FileKind::StyleModel, _, false) => "Select the Style 128 model",
+        (FileKind::Audio, _, true) if multiple => "添加参考音频（可多选）",
+        (FileKind::Audio, _, false) if multiple => "Add audio references (multiple files)",
         (FileKind::Audio, _, true) => "选择音频文件，修复文件引用",
         (FileKind::Audio, _, false) => "Choose audio to repair file reference",
         (FileKind::Image, _, true) => "选择专辑封面",
@@ -351,6 +370,9 @@ pub fn choose(
     value.default_extension = ext.as_ptr();
     value.flags =
         0x0008_0000 | 0x0000_0008 | 0x0000_0800 | if save { 0x0000_0002 } else { 0x0000_1000 };
+    if multiple {
+        value.flags |= 0x0000_0200;
+    } // OFN_ALLOWMULTISELECT, with OFN_EXPLORER above.
     // SAFETY: OPENFILENAMEW layout follows the Windows SDK, buffers and length fields
     // above are valid, and this worker owns the entire dialog lifetime.
     let accepted = unsafe {
@@ -364,7 +386,7 @@ pub fn choose(
         // SAFETY: This thread made the immediately preceding common-dialog call.
         let error = unsafe { CommDlgExtendedError() };
         return if error == 0 {
-            Ok(None)
+            Ok(Vec::new())
         } else {
             Err(if chinese {
                 format!("Windows 文件选择窗口失败：{error:#x}")
@@ -373,13 +395,63 @@ pub fn choose(
             })
         };
     }
-    let end = file
-        .iter()
-        .position(|value| *value == 0)
-        .unwrap_or(file.len());
-    Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(
-        &file[..end],
-    ))))
+    windows_selection(&file, multiple)
+}
+
+#[cfg(windows)]
+fn windows_selection(file: &[u16], multiple: bool) -> Result<Vec<PathBuf>, String> {
+    use std::os::windows::ffi::OsStringExt;
+    // A single selection returns a full path. Multiple selections start with the folder.
+    let mut parts = file
+        .split(|v| *v == 0)
+        .take_while(|v| !v.is_empty())
+        .map(std::ffi::OsString::from_wide);
+    let first = PathBuf::from(parts.next().ok_or("Empty file selection")?);
+    if !multiple {
+        return Ok(vec![first]);
+    }
+    let paths: Vec<_> = parts.map(|name| first.join(name)).collect();
+    Ok(if paths.is_empty() { vec![first] } else { paths })
+}
+
+/// A single JSON array keeps whitespace and embedded newlines in native filenames intact.
+#[cfg(target_os = "macos")]
+pub fn choose_references(chinese: bool, _owner: usize) -> Result<Vec<PathBuf>, String> {
+    // Fixed script, arguments are data. An empty selection is a normal cancellation.
+    const SCRIPT: &str = r#"function run(argv) {
+        const app = Application.currentApplication();
+        app.includeStandardAdditions = true;
+        try {
+            const files = app.chooseFile({prompt: argv[0], multipleSelectionsAllowed: true,
+                ofType: ["wav","bwf","flac","ogg","oga","mp3","aif","aiff"]});
+            return JSON.stringify(files.map(function(p) { return p.toString(); }));
+        } catch (e) {
+            if (e.errorNumber === -128) return "[]";
+            throw e;
+        }
+    }"#;
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", SCRIPT])
+        .arg(if chinese {
+            "添加参考音频（可多选）"
+        } else {
+            "Add audio references"
+        })
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    let paths: Vec<PathBuf> = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    if paths.iter().any(|p| !p.is_absolute()) {
+        return Err("Invalid file selection".to_string());
+    }
+    Ok(paths)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn choose_references(chinese: bool, owner: usize) -> Result<Vec<PathBuf>, String> {
+    choose(false, FileKind::Audio, chinese, owner).map(|p| p.into_iter().collect())
 }
 
 /// Select or name a file through the macOS system scripting helper on a worker.
@@ -554,6 +626,25 @@ pub fn owner_handle(window: &slint::Window) -> usize {
 mod tests {
     use super::macos_dialog_path;
     use std::path::PathBuf;
+
+    #[cfg(windows)]
+    #[test]
+    fn reference_file_picker_parses_single_and_multiple_native_results() {
+        let parse = |s: &str| {
+            super::windows_selection(&s.encode_utf16().collect::<Vec<_>>(), true).unwrap()
+        };
+        assert_eq!(
+            parse("D:\\库\\A 1.wav\0\0"),
+            [PathBuf::from(r"D:\库\A 1.wav")]
+        );
+        assert_eq!(
+            parse("D:\\库\0A 1.wav\0响声.flac\0\0"),
+            [
+                PathBuf::from(r"D:\库\A 1.wav"),
+                PathBuf::from(r"D:\库\响声.flac")
+            ]
+        );
+    }
 
     #[test]
     fn macos_dialog_preserves_unicode_and_filename_whitespace() {

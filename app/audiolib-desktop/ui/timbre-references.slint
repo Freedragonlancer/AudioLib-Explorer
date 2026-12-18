@@ -2,8 +2,54 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
+
 // Kinds are a library file, a selected interval, a local file or a descriptor.
-export struct TimbreReference { name: string, kind: int }
+export struct TimbreReference { name: string, kind: int, role: int }
+
+component RoleButton inherits Rectangle {
+    in property <bool> positive;
+    in property <bool> active;
+    in property <bool> enabled;
+    in property <string> label;
+    callback clicked();
+    private property <color> tint: root.positive ? #55cbb6 : #ee9786;
+    width: 21px * Theme.ui-scale; height: self.width;
+    border-radius: 5px * Theme.ui-scale;
+    background: root.active ? root.tint.with-alpha(0.20) : hit.has-hover ? Theme.selected : transparent;
+    border-color: focus.has-focus ? Theme.accent : root.active ? root.tint.with-alpha(0.55) : Theme.border;
+    border-width: 1px;
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    opacity: !root.enabled ? 0.35 : root.active || hit.has-hover || focus.has-focus ? 1 : 0.67;
+    Rectangle { width: 10px * Theme.ui-scale; height: 1.5px * Theme.ui-scale; background: root.active || hit.has-hover ? root.tint : Theme.dim; }
+    if root.positive: Rectangle { height: 10px * Theme.ui-scale; width: 1.5px * Theme.ui-scale; background: root.active || hit.has-hover ? root.tint : Theme.dim; }
+    focus := FocusScope {
+        enabled: root.enabled; focus-on-click: false;
+        key-pressed(e) => { if e.text == " " || e.text == Key.Return { root.clicked(); return accept; } reject }
+    }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.label}"); }
+}
+
+export component RolePair inherits HorizontalLayout {
+    in property <bool> chinese;
+    in property <bool> enabled: true;
+    in property <int> role;
+    in property <string> item;
+    callback edit(int);
+    width: 46px * Theme.ui-scale; height: 21px * Theme.ui-scale;
+    spacing: 4px * Theme.ui-scale;
+    RoleButton {
+        positive: true; active: root.role == 1; enabled:root.enabled;
+        label: (root.chinese ? (self.active ? "取消正参考" : "设为正参考") : (self.active ? "Unset positive" : "Set positive")) + " · " + root.item;
+        clicked => { root.edit(1); }
+    }
+    RoleButton {
+        active: root.role == -1; enabled:root.enabled;
+        label: (root.chinese ? (self.active ? "取消负参考" : "设为负参考") : (self.active ? "Unset negative" : "Set negative")) + " · " + root.item;
+        clicked => { root.edit(-1); }
+    }
+}
 
 component RefButton inherits Rectangle {
     in property <string> label;
@@ -36,6 +82,8 @@ export component ReferencePicker inherits Rectangle {
     callback play(int);
     callback remove(int);
     callback stop();
+    callback edit(int,int);
+    in property <string> feedback;
     private property <int> current: 0;
     private property <int> shown: max(0, min(root.current, root.entries.length - 1));
     private property <string> title: root.chinese ? "管理参考音" : "Manage references";
@@ -56,7 +104,7 @@ export component ReferencePicker inherits Rectangle {
     }
     counter := Text {
         visible: root.entries.length > 0; x: 3px * Theme.ui-scale; height: parent.height;
-        text: (root.chinese ? "参考音 " : "Refs ") + root.entries.length + "/16";
+        text: (root.chinese ? "参考音 " : "Refs ") + root.entries.length + "/16" + (root.feedback == "" ? "" : "  " + root.feedback);
         color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center;
     }
     filename := Text {
@@ -104,7 +152,7 @@ export component ReferencePicker inherits Rectangle {
                         color: Theme.ink; font-size: Theme.font(12); font-weight: 600; vertical-alignment: center;
                     }
                     Text {
-                        text: root.chinese ? "全部参与匹配" : "All included";
+                        text: root.chinese ? "＋ 偏好    − 避开" : "+ Prefer    − Avoid";
                         horizontal-stretch: 1; color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center;
                     }
                     RefButton { label: root.chinese ? "停止试听" : "Stop preview"; icon: @image-url("icons/stop.svg"); clicked => { root.stop(); } }
@@ -132,6 +180,11 @@ export component ReferencePicker inherits Rectangle {
                                     : entry.kind == 2 ? (root.chinese ? "本地文件" : "Local file")
                                     : (root.chinese ? "仅特征" : "Features only");
                                 color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center;
+                            }
+                            RolePair {
+                                y: (parent.height - self.height) / 2;
+                                chinese: root.chinese; enabled: !root.busy; role: entry.role; item: entry.name;
+                                edit(value) => { root.current = i; root.edit(i, value); }
                             }
                             RefButton {
                                 label: entry.kind == 3 ? root.unavailable : root.preview + " " + (i + 1);

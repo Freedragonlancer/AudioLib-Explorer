@@ -141,6 +141,7 @@ fn execute(
         "dsp" => return dsp::run(input, database, cancel),
         "reapeaks" => return reapeaks::read(input, cancel),
         "audio_tools" => return similarity::tools(),
+        "audio_style_status" => return similarity::model_status(input["verify"] == true),
         "describe" => return api::describe(input["operation"].as_str().unwrap()),
         "skill" => return skill::export(string(input, "destination")?, input["bind_cli"] == true),
         "suggest" => {
@@ -179,6 +180,34 @@ fn execute(
     let cfg = source::select(input, database)?;
     let server = cfg.data_source.mode == DataSourceMode::Server;
     match op {
+        "audio_style_install" => {
+            ensure!(
+                input["confirm"] == true,
+                "INVALID_INPUT: confirm installation"
+            );
+            let file = input["model_file"].as_str().map(std::path::Path::new);
+            use audiolib_remote::style::install;
+            let setup = install::install_auto(
+                file,
+                None,
+                cancel,
+                |_, _| {},
+                || {
+                    if !server {
+                        return Ok(None);
+                    }
+                    Library::open(cfg)
+                        .and_then(|lib| lib.client())
+                        .map(Some)
+                        .map_err(|e| audiolib_core::Error::Validation(e.to_string()))
+                },
+            )?;
+            ensure!(
+                setup == install::Setup::Ready,
+                "Style 128 unavailable on GitHub and no library mirror. Use --model-file or AUDIOLIB_STYLE_MODEL_URL"
+            );
+            return similarity::model_status(true);
+        }
         "libraries" => return Ok(source::libraries(&cfg)),
         "sync" => {
             ensure!(server, "INVALID_INPUT: sync requires a server source");

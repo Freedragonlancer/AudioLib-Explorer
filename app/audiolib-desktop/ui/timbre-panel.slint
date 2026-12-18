@@ -4,7 +4,7 @@ import { Theme, ThemedLineEdit as LineEdit, ThemedCheckBox as CheckBox, ThemedSl
 
 import { StylePack, StyleInstaller } from "timbre-manager.slint";
 import { FavoriteStar } from "favorite-star.slint";
-import { ReferencePicker, TimbreReference } from "timbre-references.slint";
+import { ReferencePicker, TimbreReference, RolePair } from "timbre-references.slint";
 
 export struct TimbreStar { row:int, px:float, py:float, depth:float, kind:int }
 export struct TimbreLink { a:int, b:int, x1:float, y1:float, x2:float, y2:float, near:bool }
@@ -202,6 +202,7 @@ export component TimbrePanel inherits Rectangle {
     in property <bool> hybrid;
     in-out property <string> keyword;
     in property <string> feedback;
+    in property <[int]> result-roles;
     in property <string> folder;
     in property <string> job-scope;
     in property <string> speed;
@@ -209,7 +210,7 @@ export component TimbrePanel inherits Rectangle {
     in property <float> style-fraction;
     in property <string> style-coverage;
     in property <StylePack> pack;
-    callback deploy(int);
+    callback deploy(int, string);
     in property <bool> style-mode;
     in property <bool> show-map;
     in property <[TimbreStar]> stars;
@@ -347,7 +348,7 @@ export component TimbrePanel inherits Rectangle {
                         IndexMeter {title:"DSP 384";detail:root.coverage;ratio:root.dsp-fraction; tint: Theme.accent;}
                         IndexMeter {title:"Style 128";detail:root.style-coverage;ratio:root.style-fraction;tint:#38b7ad;}
                         if !root.pack.ready || root.pack.busy || root.pack.note != "": StyleInstaller {
-                            chinese: root.chinese; pack: root.pack; deploy(action) => { root.deploy(action); }
+                            chinese: root.chinese; pack: root.pack; deploy(action, link) => { root.deploy(action, link); }
                         }
                         Rectangle { height: 1px; background: Theme.border; }
                         HorizontalLayout {
@@ -441,6 +442,8 @@ export component TimbrePanel inherits Rectangle {
         HorizontalLayout { spacing: 6px * Theme.ui-scale; height: 26px * Theme.ui-scale;
             ReferencePicker {
                 entries: root.references; chinese: root.chinese; busy: root.busy; panel-width: root.width;
+                feedback:root.feedback;
+                edit(i,value) => {root.act(value == 1 ? 43 : 44,i);}
                 play(i) => { root.act(41, i); }
                 remove(i) => { root.act(42, i); }
                 stop => { root.act(24, 0); }
@@ -449,16 +452,8 @@ export component TimbrePanel inherits Rectangle {
                 placeholder-text:root.chinese ? "辅助关键词（可选，命中加分）" : "Optional keyword boost";
                 accepted=>{if root.has-references && !root.busy {root.act(6,0);}} }
         }
-        if root.drawer == 0 || !root.compact: HorizontalLayout {
-            spacing: 5px * Theme.ui-scale;
-            Tool {label:root.chinese ? "像这条 +" : "More like";width:80px * Theme.ui-scale;enabled:root.selected>=0 && !root.busy;clicked=>{root.act(35,0);}}
-            Tool {label:root.chinese ? "不像这条 −" : "Less like";width:84px * Theme.ui-scale;enabled:root.selected>=0 && !root.busy;clicked=>{root.act(36,0);}}
-            Tool {label:(root.chinese ? "清反馈" : "Reset") + (root.feedback == "" ? "" : " " + root.feedback); width:105px * Theme.ui-scale;enabled:root.feedback!="" && !root.busy;clicked=>{root.act(37,0);}}
-            Rectangle { horizontal-stretch:1; }
-            Tool {label:root.chinese ? "连听前 12 条" : "Play top 12";width:108px * Theme.ui-scale;enabled:root.results.length>0 && !root.busy;clicked=>{root.act(38,0);}}
-        }
         HorizontalLayout {
-            height: 21px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+            height: (root.results.length > 0 ? 27px : 21px) * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
             Text {
                 text: (root.chinese ? "匹配 " : "Matches ") + root.results.length;
                 color: Theme.ink; font-size: Theme.font(12); font-weight: 600; vertical-alignment: center;
@@ -477,6 +472,7 @@ export component TimbrePanel inherits Rectangle {
                 horizontal-stretch:1; min-width:0px; vertical-alignment:center;
                 Tooltip { text: @markdown("\{root.message}"); }
             }
+            if root.results.length > 0: Tool {label: root.chinese ? "连听前 12 条" : "Play top 12";width:98px * Theme.ui-scale; enabled: !root.busy; clicked=>{root.act(38,0);} }
         }
         Rectangle {
             background: Theme.trough; border-radius: 5px * Theme.ui-scale; clip:true; vertical-stretch:1; min-height:42px * Theme.ui-scale;
@@ -497,7 +493,7 @@ export component TimbrePanel inherits Rectangle {
                         background: root.selected == i ? Theme.selected : button.has-hover ? Theme.raised : transparent;
                         if root.selected == i: Rectangle { x: 0px; width: 2px * Theme.ui-scale; background: Theme.accent; }
                         HorizontalLayout {
-                            padding-left: 34px * Theme.ui-scale; padding-right: 18px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
+                            padding-left: 34px * Theme.ui-scale; padding-right: 71px * Theme.ui-scale; spacing: 7px * Theme.ui-scale;
                             Text { text:row.score; width:48px * Theme.ui-scale;vertical-alignment:center;color:Theme.accent;font-size:Theme.font(12);font-weight:600; }
                             VerticalLayout { horizontal-stretch:1; min-width:0px; padding-top:4px * Theme.ui-scale; padding-bottom:4px * Theme.ui-scale;
                                 Text {text:row.name;color:Theme.ink;font-size:Theme.font(13);overflow:elide;vertical-alignment:center;}
@@ -517,6 +513,12 @@ export component TimbrePanel inherits Rectangle {
                                     row-menu.show({x: root.menu-position.x - row-menu.absolute-position.x, y: root.menu-position.y - row-menu.absolute-position.y});
                                 }
                             }
+                        }
+                        RolePair {
+                            x: parent.width - 62px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+                            role: i < root.result-roles.length ? root.result-roles[i] : 0;
+                            item: row.name; chinese: root.chinese; enabled: !root.busy;
+                            edit(value) => {root.act(value == 1 ? 35 : 36,i);}
                         }
                         FavoriteStar {
                             x: 3px * Theme.ui-scale; width: 30px * Theme.ui-scale; height: parent.height;
