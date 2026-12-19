@@ -8,6 +8,8 @@
 
 **AI agents** can use the CLI to search your library, analyze waveforms and retrieve original WAVs or frame-accurate clips. Pair it with an end-to-end audio model such as [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) to build a [sound design pipeline](#ai-agents-and-sound-design) from source selection through editing, layering and quality checks.
 
+**[What's new in v1.7.4](doc/Rust_Release_1.7.4.md)** Index multiple folders and albums in one job without processing overlapping files twice. Updated clients and servers negotiate compressed transfers to reduce network traffic during Style indexing.
+
 **[What's new in v1.7.3](doc/Rust_Release_1.7.3.md)** Choose Auto, CUDA or CPU for Style 128 and track local throughput alongside shared indexing progress. Windows x64 can reuse or install GPU libraries on demand.
 
 **[What's new in v1.7.2](doc/Rust_Release_1.7.2.md)** Drop several reference sounds at once, mark positive and negative examples, and preview batches with the Agent tools. Install the public Style 128 model in the client and build its index on demand. You can keep using your DSP index.

@@ -12,6 +12,8 @@
 
 无需迁移业务库或重建已有索引。新版与旧端连接时自动使用 JSON，必要时可在客户端设置 `AUDIOLIB_STYLE_TRANSPORT=json`。旧服务器可逐个范围续建，统一多范围任务和二进制传输请同步升级两端。Docker 请替换镜像。
 
+[下载 1.7.4](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.4) · [1.7.4 发布记录](Rust_Release_1.7.4.md)
+
 # 1.7.3 Style 128 推理设备与共享索引
 
 程序 1.7.3 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
