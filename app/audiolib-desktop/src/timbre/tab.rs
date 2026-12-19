@@ -249,6 +249,30 @@ impl Session {
 impl Controller {
     pub(super) fn bind_match_tab(self: &Arc<Self>, ui: &AppWindow) {
         let c = self.clone();
+        ui.on_timbre_locate_path(move |id| {
+            let Ok(id) = id.parse::<i64>() else { return };
+            let Some((file, folder)) = ({
+                let state = c.timbre.state.lock().unwrap();
+                let file = state
+                    .browser
+                    .entries
+                    .iter()
+                    .find(|entry| entry.file.id == id)
+                    .map(|entry| entry.file.clone());
+                file.and_then(|file| {
+                    file.folder_id.and_then(|folder_id| {
+                        c.provider()
+                            .get_folder(folder_id)
+                            .ok()
+                            .map(|folder| (file, folder))
+                    })
+                })
+            }) else {
+                return;
+            };
+            c.create_search_task_for_file(folder, file);
+        });
+        let c = self.clone();
         ui.on_match_filter_applied(move |reset| {
             if let Some(ui) = c.ui.upgrade() {
                 c.apply_match_filters(&ui, reset);

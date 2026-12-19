@@ -257,6 +257,7 @@ export component TimbrePanel inherits Rectangle {
     in property <bool> can-manage;
     in property <bool> shortcuts-enabled;
     callback manage(TimbreScope, bool);
+    callback locate-path(string);
     callback scope-action(int);
     in property <bool> allow-build;
     callback settings();
@@ -650,6 +651,8 @@ export component TimbrePanel inherits Rectangle {
         Menu {
             MenuItem { title: root.menu-name; enabled: false; }
             MenuSeparator {}
+            MenuItem { title: root.chinese ? "新页签定位所属目录" : "Open containing folder in new tab"; enabled: root.menu-id != "";
+                activated => { root.locate-path(root.menu-id); } }
             MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.writable;
                 activated => { root.favorite(root.menu-id, root.menu-position.x, root.menu-position.y); } }
         }

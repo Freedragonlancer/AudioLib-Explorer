@@ -1298,7 +1298,19 @@ impl Controller {
         self.create_scoped_task(None)
     }
 
+    pub(super) fn create_search_task_for_file(self: &Arc<Self>, folder: Folder, file: AudioFile) {
+        self.create_scoped_task_with_file(None, Some((folder, file)));
+    }
+
     pub(super) fn create_scoped_task(self: &Arc<Self>, theme: Option<(String, String)>) {
+        self.create_scoped_task_with_file(theme, None);
+    }
+
+    fn create_scoped_task_with_file(
+        self: &Arc<Self>,
+        theme: Option<(String, String)>,
+        folder_file: Option<(Folder, AudioFile)>,
+    ) {
         if !self.available() {
             return;
         }
@@ -1358,6 +1370,11 @@ impl Controller {
             scope,
             self.chinese.load(Ordering::Acquire),
         );
+        if let Some((folder, file)) = folder_file.as_ref() {
+            task.definition.folder = Some(folder_ref(folder));
+            task.view.selected_audio = Some(audio_ref(file));
+            task.view.selection_anchor = Some(audio_ref(file));
+        }
         if let Some((id, name)) = theme {
             task.view.sidebar_page = 1;
             task.definition.filters.favorites_only = id.is_empty();

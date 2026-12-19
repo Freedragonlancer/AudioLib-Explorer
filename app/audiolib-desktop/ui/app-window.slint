@@ -1732,6 +1732,7 @@ export component AppWindow inherits Window {
     in-out property <bool> style-paused;
     in-out property <string> style-coverage;
     callback timbre-rotate(float,float);
+    callback timbre-locate-path(string);
     // The acoustic tab is transient. Switching back never rewrites the saved search task.
     in-out property <bool> timbre-visible;
     in-out property <bool> timbre-tab-open;
@@ -6143,6 +6144,7 @@ main-scroll := ScrollView {
         can-manage: root.sidebar-index-allowed && root.sidebar-index-enabled;
         shortcuts-enabled: root.sidebar-index-enabled;
         manage(scope, retry) => { root.manage-timbre-scope(scope, retry); }
+        locate-path(id) => { root.timbre-locate-path(id); }
         scope-action(kind) => { root.index-scope-action(kind,""); }
         allow-build: root.sidebar-index-allowed;
         settings => { if root.menu-ready { root.open-global-settings(2); } }

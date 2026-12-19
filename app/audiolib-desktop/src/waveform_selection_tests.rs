@@ -881,6 +881,19 @@ fn child_timbre_sidebar() {
         "{}",
         f.ui.get_timbre_message()
     );
+    let located_id = f.ui.get_timbre_rows().row_data(0).unwrap().id;
+    let folder_path = folder.path.clone();
+    let task_count = f.ui.get_search_tasks().row_count();
+    f.ui.invoke_timbre_locate_path(located_id.clone());
+    let weak = f.ui.as_weak();
+    let expected_folder_path = folder_path.clone();
+    wait_for(&f.ui, move || {
+        let ui = weak.unwrap();
+        ui.get_search_tasks().row_count() > task_count
+            && ui.get_selected_id() == located_id
+            && ui.get_selected_folder_path() == expected_folder_path
+    });
+    assert_eq!(f.ui.get_selected_folder_path(), folder_path);
     let count = f.ui.get_timbre_total();
     assert!(count > 0);
     let target = files[1].file_path.clone();
