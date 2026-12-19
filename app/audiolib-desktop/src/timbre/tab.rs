@@ -17,7 +17,7 @@ pub(super) struct Matches {
     folders: HashMap<i64, Folder>,
     albums: HashMap<i64, (String, usize)>,
     collapsed: HashSet<i64>,
-    filter: Scope,
+    pub(super) filter: Scope,
     total: usize,
 }
 
@@ -190,6 +190,7 @@ impl Matches {
 
 impl Session {
     pub(super) fn publish_matches(&mut self, ui: &AppWindow) {
+        ui.set_match_list_y(0.);
         let view = &self.browser;
         let selected = view.filter;
         ui.set_timbre_album_id(
@@ -220,7 +221,7 @@ impl Session {
         let mut rows = Vec::new();
         for entry in &view.entries {
             let file = &entry.file;
-            if !view.includes(file) {
+            if !view.includes(file) || !workspace::matches_file(&self.filters, file) {
                 continue;
             }
             rows.push(crate::TimbreRow {
@@ -247,6 +248,12 @@ impl Session {
 
 impl Controller {
     pub(super) fn bind_match_tab(self: &Arc<Self>, ui: &AppWindow) {
+        let c = self.clone();
+        ui.on_match_filter_applied(move |reset| {
+            if let Some(ui) = c.ui.upgrade() {
+                c.apply_match_filters(&ui, reset);
+            }
+        });
         let c = self.clone();
         ui.on_timbre_browse(move |action, value| {
             let Some(ui) = c.ui.upgrade() else { return };
@@ -293,14 +300,6 @@ impl Controller {
         });
     }
 
-    pub(in crate::controller) fn leave_match_tab(&self, ui: &AppWindow) {
-        if ui.get_timbre_visible() {
-            self.timbre.sequence.fetch_add(1, Ordering::AcqRel);
-            self.timbre.state.lock().unwrap().pending = None;
-            ui.set_timbre_visible(false);
-        }
-    }
-
     // A label operation can target a match outside the normal search page. Refresh
     // from the committed provider while the library write gate is still held.
     pub(in crate::controller) fn match_favorites(&self, db: &SqliteProvider) -> Vec<(i64, bool)> {
@@ -320,19 +319,56 @@ impl Controller {
     }
 
     pub(in crate::controller) fn publish_match_favorite(
-        &self,
+        self: &Arc<Self>,
         ui: &AppWindow,
         id: i64,
         favorite: bool,
     ) {
+        self.update_match_file(ui, id, |file| file.favorite = favorite);
+    }
+
+    pub(in crate::controller) fn update_match_file(
+        self: &Arc<Self>,
+        ui: &AppWindow,
+        id: i64,
+        update: impl Fn(&mut AudioFile),
+    ) {
         let mut state = self.timbre.state.lock().unwrap();
-        if state.browser.entries.is_empty() {
-            return;
-        }
-        for entry in &mut state.browser.entries {
-            if entry.file.id == id && entry.file.favorite != favorite {
-                entry.file.favorite = favorite;
+        let Session {
+            text_view,
+            sound_view,
+            browser,
+            filters,
+            ..
+        } = &mut *state;
+        for view in [text_view, sound_view].into_iter().flatten() {
+            if let Some(file) = &mut view.file
+                && file.id == id
+            {
+                update(file);
             }
+        }
+        let mut changed = false;
+        let mut favorite = None;
+        for entry in browser.entries.iter_mut().filter(|e| e.file.id == id) {
+            let included = workspace::matches_file(filters, &entry.file);
+            update(&mut entry.file);
+            changed |= included != workspace::matches_file(filters, &entry.file);
+            favorite = Some(entry.file.favorite);
+        }
+        let Some(favorite) = favorite else {
+            return;
+        };
+        if changed {
+            self.timbre.sequence.fetch_add(1, Ordering::AcqRel);
+            state.cancel.store(true, Ordering::Release);
+            ui.set_timbre_busy(false);
+            state.publish_matches(ui);
+            drop(state);
+            if ui.get_timbre_map() {
+                self.show_stars(ui);
+            }
+            return;
         }
         let rows = ui.get_timbre_rows();
         for (index, hit) in state.results.iter().enumerate() {

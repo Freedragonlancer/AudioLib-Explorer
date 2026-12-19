@@ -1132,6 +1132,14 @@ fn child_timbre_search() {
         first.range.end_frame - first.range.start_frame
     );
     assert_eq!(f.c.audio.status().playback_range, Some(first.range));
+    let playing = f.c.audio.status();
+    f.ui.invoke_timbre_action(39, 0);
+    f.ui.invoke_timbre_action(0, 0);
+    assert_eq!(f.ui.get_selected_name(), "variations.wav");
+    assert_eq!(f.ui.get_timbre_selected(), 0);
+    assert_eq!(f.c.audio.status().generation, playing.generation);
+    assert_eq!(f.c.audio.status().play_session_id, playing.play_session_id);
+    assert_eq!(f.c.audio.status().playback_range, Some(first.range));
     f.ui.invoke_timbre_action(22, 0);
     let c = f.c.clone();
     let rev = first.revision;
@@ -1437,6 +1445,60 @@ fn child_assisted_timbre() {
         f.ui.get_timbre_rows().row_data(0).unwrap().name,
         "water.wav"
     );
+    let ctx = || {
+        f.c.ipc(serde_json::json!({"command":"agent","action":"context"}))["data"].clone()
+    };
+    let before = ctx();
+    assert_eq!(before["active_view"], "similarity");
+    assert_eq!(before["similarity"]["query"]["scope"]["album_id"], album);
+    assert_eq!(before["similarity"]["query"]["keyword"], "water");
+    assert_eq!(before["similarity"]["visible_count"], 3);
+    assert!(!before["similarity"].to_string().contains("tone.wav"));
+    f.ui.invoke_timbre_browse(3, album.to_string().into());
+    f.ui.set_match_filter_draft(crate::MatchFilterInput {
+        channels: 2,
+        ..Default::default()
+    });
+    f.ui.invoke_match_filter_applied(false);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    assert_eq!(f.ui.get_timbre_total(), 3);
+    let scoped = ctx();
+    assert_eq!(scoped["similarity"]["result_scope"]["album_id"], album);
+    assert_eq!(scoped["similarity"]["filters"]["channels"], 2);
+    assert_eq!(scoped["request"], before["request"]);
+    f.ui.set_match_filter_draft(crate::MatchFilterInput {
+        minimum: "2".into(),
+        maximum: "1".into(),
+        ..Default::default()
+    });
+    f.ui.invoke_match_filter_applied(false);
+    assert!(!f.ui.get_match_filter_error().is_empty());
+    assert_eq!(ctx()["similarity"]["filters"]["channels"], 2);
+    f.ui.invoke_match_filter_applied(true);
+    f.ui.invoke_timbre_browse(0, "".into());
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 3);
+    let first_id =
+        f.ui.get_timbre_rows()
+            .row_data(0)
+            .unwrap()
+            .id
+            .parse()
+            .unwrap();
+    f.ui.set_match_filter_draft(crate::MatchFilterInput {
+        favorites: true,
+        ..Default::default()
+    });
+    f.ui.invoke_match_filter_applied(false);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    f.c.publish_favorite_row(&f.ui, first_id, true);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 1);
+    f.c.publish_favorite_row(&f.ui, first_id, false);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    f.ui.invoke_match_filter_applied(true);
+    assert_eq!(
+        f.ui.get_timbre_rows().row_data(0).unwrap().name,
+        "water.wav"
+    );
     f.ui.set_timbre_selected(0);
     f.ui.invoke_timbre_action(2, 0);
     f.ui.invoke_reference_edit(2, 0);
@@ -1455,9 +1517,17 @@ fn child_assisted_timbre() {
     assert_eq!(f.ui.get_timbre_rows().row_count(), 2);
     f.ui.invoke_timbre_action(37, 0);
     assert!(f.ui.get_timbre_feedback().is_empty());
-    // An unavailable album after visiting a text task must not turn a restricted
-    // retry into a search or build of the entire library.
+    // A valid but different album cannot silently retarget the search or build.
     f.ui.invoke_timbre_action(39, 0);
+    f.ui.set_album_filter_id((album + 1).to_string().into());
+    f.ui.invoke_timbre_action(0, 0);
+    assert!(f.ui.get_match_scope_changed());
+    f.ui.invoke_timbre_action(6, 0);
+    assert!(!f.ui.get_timbre_busy());
+    f.ui.invoke_timbre_action(11, 0);
+    assert!(!f.ui.get_index_command_pending());
+    f.ui.invoke_timbre_action(39, 0);
+    f.ui.set_album_filter_id(album.to_string().into());
     f.ui.set_album_filter_unavailable(true);
     f.ui.invoke_timbre_action(0, 0);
     assert!(f.ui.get_timbre_album_scope() && f.ui.get_timbre_only());

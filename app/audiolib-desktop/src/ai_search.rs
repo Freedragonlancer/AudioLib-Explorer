@@ -255,6 +255,9 @@ impl Controller {
                 return;
             }
             if matches!(kind, 0 | 22) {
+                if !c.leave_match_tab(&ui) {
+                    return;
+                }
                 if ui.get_ai_prompt().trim().is_empty() {
                     ui.set_ai_prompt(ui.get_query());
                 }
@@ -367,7 +370,7 @@ impl Controller {
                     }
                 }
                 6 | 7 | 16 | 20 | 21 | 24 => {
-                    if !c.available() || ui.get_ai_batch_blocked() {
+                    if !c.available() || ui.get_ai_batch_blocked() || !c.leave_match_tab(&ui) {
                         return;
                     }
                     if ui.get_task_restoring() || ui.get_search_workspace_loading() {

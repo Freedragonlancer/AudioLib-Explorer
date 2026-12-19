@@ -1370,6 +1370,20 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
             &ui,
             &format!("sound-tab-{theme}-{width}-selected.png"),
         );
+        ui.set_filters_visible(true);
+        paint();
+        click_label(
+            &ui,
+            if chinese {
+                "仅看收藏"
+            } else {
+                "Favorites only"
+            },
+        );
+        assert!(ui.get_match_filter_draft().favorites && !ui.get_favorites_only());
+        crate::ui_scale_tests::save_snapshot(&ui, &format!("match-filters-{theme}-{width}.png"));
+        ui.set_filters_visible(false);
+        paint();
         for drawer in if chinese {
             ["匹配设置", "管理索引"]
         } else {

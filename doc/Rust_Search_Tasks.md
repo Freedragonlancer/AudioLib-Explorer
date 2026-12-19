@@ -4,6 +4,8 @@ The desktop supports up to 30 independent search tasks for the active library. E
 
 ## Using tasks
 
+The similarity tab keeps its own matches, filters and selected file for the current session. A parked text task retains its own selection and viewport even if a different match is playing. Switching views does not load audio. Opening AI suggestions or applying a query leaves the similarity view. Bulk actions and folder removal are available from the text view only. See [similarity search](Rust_Timbre_Search.md) for the difference between query scope and result filters.
+
 The document-style task strip sits below the search toolbar. Its active task has a connected content edge and emphasis line, making it distinct from toolbar buttons and the smaller panel selectors. As the strip fills, tabs share the available width down to a minimum of 170 logical pixels at 100% UI scale. Only then does the strip scroll horizontally, with left/right controls and a dedicated scrollbar lane below the tab text. Activating or creating a task reveals its tab automatically. The creation `+` follows the last tab while everything fits and remains fixed beside the scrolling strip on overflow. New blank tasks are named `default` in English and `默认搜索` in Chinese; older automatically numbered titles display with the same localized default name, while custom titles remain intact.
 
 Explicit task and favorite renames are stored with their name provenance, so names such as `Search 2` or `default` remain literal across language changes, task switching and restart. Older workspaces without that optional field retain their existing automatic-name behavior.

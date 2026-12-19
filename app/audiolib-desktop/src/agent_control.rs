@@ -186,19 +186,12 @@ impl Controller {
                 && c.library_generation.load(Ordering::Acquire) == library_gen
                 && Arc::ptr_eq(&provider, &c.provider())
         };
-        if action == "context" {
-            let file = self.selected.lock().unwrap().clone();
-            let selection = self.agent_selection(&key);
-            let request = self.request.lock().unwrap().clone();
-            if !current() || selected_gen != self.selection_generation.load(Ordering::Acquire) {
-                return Err("SOURCE_CHANGED".into());
-            }
-            return Ok(
-                json!({"source_key":key,"request":request,"selection":selection,
-                "selected":file.map(|f|json!({"asset_ref":audiolib_ipc::asset_ref(&key,&f),"filename":f.filename,"id":f.id}))}),
-            );
+        if action == "context"
+            && let Some(ui) = self.ui.upgrade()
+        {
+            return self.desktop_context(&ui, &key, selected_gen, current());
         }
-        if value["source_key"] != key {
+        if action != "context" && value["source_key"] != key {
             return Err("SOURCE_CHANGED: desktop is using a different library".into());
         }
         let selected = if matches!(action.as_str(), "select" | "play") {
@@ -232,13 +225,20 @@ impl Controller {
                     return Err("SOURCE_CHANGED: desktop interaction superseded".into());
                 }
                 if let Some(id) = selected {
-                    c.select_id_guarded(id, (action == "play").into(), Some(selected_gen));
-                    if c.selection_generation.load(Ordering::Acquire) == selected_gen {
+                    if ui.get_background_blocked() {
+                        return Err("BUSY: finish current desktop action".into());
+                    }
+                    let generation = c
+                        .leave_match_tab_guarded(&ui, Some(selected_gen))
+                        .ok_or("BUSY: desktop selection changed or blocked")?;
+                    c.select_id_guarded(id, (action == "play").into(), Some(generation));
+                    if c.selection_generation.load(Ordering::Acquire) == generation {
                         return Err("BUSY: selection not admitted".into());
                     }
                     return Ok(json!({"accepted":true,"id":id,"action":action}));
                 }
                 match action.as_str() {
+                    "context" => c.desktop_context(&ui, &key, selected_gen, current()),
                     "timbre" => {
                         let query: audiolib_core::timbre::Query =
                             serde_json::from_value(value["request"].clone())
@@ -251,6 +251,9 @@ impl Controller {
                         Ok(json!({"accepted":true,"action":"timbre"}))
                     }
                     "show" => {
+                        if ui.get_background_blocked() {
+                            return Err("BUSY: finish current desktop action".into());
+                        }
                         let queries: Vec<String> = serde_json::from_value(value["query"].clone())
                             .map_err(|_| "Invalid queries")?;
                         let ids = c.open_ai_queries(&ui, &queries);
@@ -338,5 +341,34 @@ impl Controller {
         }
         rx.recv_timeout(Duration::from_secs(4))
             .map_err(|_| "BUSY: desktop action timeout".to_string())?
+    }
+
+    // Read the foreground view and the inspector together on the event loop.
+    fn desktop_context(
+        &self,
+        ui: &AppWindow,
+        key: &str,
+        generation: u64,
+        current: bool,
+    ) -> Result<Value, String> {
+        let file = self.selected.lock().unwrap().clone();
+        let selection = self.agent_selection(key);
+        let request = self.request.lock().unwrap().clone();
+        let view = if ui.get_timbre_visible() {
+            "similarity"
+        } else if ui.get_ai_visible() {
+            "ai"
+        } else {
+            "text"
+        };
+        let similarity = ui.get_timbre_visible().then(|| self.match_context(ui));
+        if !current || generation != self.selection_generation.load(Ordering::Acquire) {
+            return Err("SOURCE_CHANGED".into());
+        }
+        Ok(
+            json!({"source_key":key,"active_view":view,"similarity":similarity,
+            "request":request,"selection":selection,
+            "selected":file.map(|f|json!({"asset_ref":audiolib_ipc::asset_ref(key,&f),"filename":f.filename,"id":f.id}))}),
+        )
     }
 }
