@@ -6,6 +6,21 @@ use audiolib_core::timbre::Options;
 use audiolib_core::timbre::{DIMS, Feature, Hit, MAX_HITS, MAX_REFERENCES, Match, Mode, Query};
 use std::collections::BinaryHeap;
 
+/// Apply file exclusions before the per-channel cutoff and before choosing exploration seeds.
+#[derive(Clone, Default)]
+pub(super) struct Candidates<'a> {
+    pub allowed: Option<&'a [i64]>,
+    pub omit: Vec<i64>,
+    pub seen: Vec<i64>,
+}
+impl Candidates<'_> {
+    pub fn includes(&self, id: i64) -> bool {
+        self.allowed
+            .is_none_or(|ids| ids.binary_search(&id).is_ok())
+            && !self.omit.contains(&id)
+    }
+}
+
 pub(super) struct Row {
     id: i64,
     values: [u8; DIMS],
@@ -89,7 +104,7 @@ impl Index {
         open: impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
     ) -> Result<Vec<Hit>> {
-        self.search_within(db, query, open, cancel, None, false)
+        self.search_within(db, query, open, cancel, Candidates::default(), false)
     }
     pub(super) fn search_within(
         &self,
@@ -97,11 +112,12 @@ impl Index {
         query: &Query,
         open: impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
-        allowed: Option<&[i64]>,
+        mut candidates: Candidates<'_>,
         cached: bool,
     ) -> Result<Vec<Hit>> {
         query.validate()?;
         check(cancel)?;
+        candidates.omit.extend(query.refs.iter().map(|r| r.id));
         if query.options.explore {
             // One bounded extra hop. The seed is the best actual region from each of up
             // to three files, never the whole reel. No recursive expansion.
@@ -109,7 +125,7 @@ impl Index {
             first.options.explore = false;
             first.options.group_files = true;
             first.options.limit = query.options.limit.max(3);
-            let direct = self.search_one(db, &first, &open, cancel, allowed, cached)?;
+            let direct = self.search_one(db, &first, &open, cancel, &candidates, cached)?;
             if direct.is_empty() {
                 return Ok(vec![]);
             }
@@ -126,14 +142,13 @@ impl Index {
                     range: h.matches[0].range,
                 })
                 .collect();
-            let mut next = self.search_one(db, &second, &open, cancel, allowed, cached)?;
-            next.retain(|h| !query.refs.iter().any(|r| r.id == h.id));
-            // Within each novelty group keep the score order returned by the second hop.
-            next.sort_by_key(|h| direct.iter().any(|v| v.id == h.id));
+            candidates.omit.extend(second.refs.iter().map(|r| r.id));
+            candidates.seen = direct.iter().map(|h| h.id).collect();
+            let mut next = self.search_one(db, &second, &open, cancel, &candidates, cached)?;
             next.truncate(query.options.limit);
             return Ok(next);
         }
-        self.search_one(db, query, &open, cancel, allowed, cached)
+        self.search_one(db, query, &open, cancel, &candidates, cached)
     }
     fn search_one(
         &self,
@@ -141,7 +156,7 @@ impl Index {
         query: &Query,
         open: &impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
-        allowed: Option<&[i64]>,
+        candidates: &Candidates<'_>,
         cached: bool,
     ) -> Result<Vec<Hit>> {
         let mut features = query.features.clone();
@@ -184,7 +199,7 @@ impl Index {
         let mut conn = self.connection()?;
         let tx = conn.transaction().map_err(db_error)?;
         let bank = self.bank(&tx, cancel)?;
-        let shortlist = shortlist(&bank, &prompts, query, cancel, allowed)?;
+        let shortlist = shortlist(&bank, &prompts, query, cancel, candidates)?;
         let mut hits = vec![];
         for std::cmp::Reverse((_, id)) in shortlist {
             check(cancel)?;
@@ -246,7 +261,7 @@ impl Index {
             hits,
             opt.group_files,
             opt.limit,
-            &[],
+            &candidates.seen,
             cancel,
             |hit, mtime| {
                 let file = match db.get_audio(hit.id) {
@@ -326,7 +341,7 @@ fn shortlist(
     prompts: &[Prompt<'_>],
     query: &Query,
     cancel: &AtomicBool,
-    allowed: Option<&[i64]>,
+    candidates: &Candidates<'_>,
 ) -> Result<BinaryHeap<Rank>> {
     let opt = &query.options;
     let k = (opt.limit * 3).max(50);
@@ -348,7 +363,7 @@ fn shortlist(
         while pos < rows.len() {
             check(cancel)?;
             let id = rows[pos].id;
-            if allowed.is_some_and(|ids| ids.binary_search(&id).is_err()) {
+            if !candidates.includes(id) {
                 while pos < rows.len() && rows[pos].id == id {
                     pos += 1;
                 }
@@ -388,9 +403,7 @@ fn shortlist(
                     best = best.max(score);
                 }
             }
-            if !query.refs.iter().any(|x| x.id == id) {
-                admit(&mut result, std::cmp::Reverse((best.to_bits(), id)), k);
-            }
+            admit(&mut result, std::cmp::Reverse((best.to_bits(), id)), k);
         }
         Ok(result)
     };
@@ -541,7 +554,11 @@ mod tests {
             shift: 0,
             scale: rows[0].scale,
         };
-        let ranked = shortlist(&rows, &[prompt], &q, &AtomicBool::new(false), None).unwrap();
+        let candidates = Candidates {
+            omit: q.refs.iter().map(|r| r.id).collect(),
+            ..Default::default()
+        };
+        let ranked = shortlist(&rows, &[prompt], &q, &AtomicBool::new(false), &candidates).unwrap();
         let ids: std::collections::HashSet<_> = ranked.iter().map(|v| v.0.1).collect();
         assert_eq!(ids.len(), 50);
         assert!(!ids.contains(&0));
@@ -605,7 +622,14 @@ fn timbre_million_representatives() {
                     scale: codec::inv(&f.values, mode),
                 })
                 .collect();
-            let result = shortlist(&rows, &prompts, &q, &AtomicBool::new(false), None).unwrap();
+            let result = shortlist(
+                &rows,
+                &prompts,
+                &q,
+                &AtomicBool::new(false),
+                &Candidates::default(),
+            )
+            .unwrap();
             if i >= 3 {
                 times.push(now.elapsed().as_secs_f64() * 1000.);
             }

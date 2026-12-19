@@ -24,12 +24,40 @@
 
 ## 相似音频工具
 
-选择与应用同一版本和数据目录的可信 CLI。先读 `agent capabilities`，若支持 `audio_tools`，用 `agent audio_tools` 获取实际可用工具的 `name`、`inputSchema`、只读提示。把输入 JSON 作为对应 `agent <name> --input -` 的标准输入。始终检查 `success`、`warnings`、`source_key`。缺少 P3 时可以按能力使用 `agent timbre search` 或 `--style` 单路查询，不能丢掉用户指定的范围。更老的程序可能没有音色检索。不要根据操作名自行切换音库、重建索引或上传音频。
+先用 `agent capabilities` 确认 `audio_tools`，再从 `agent audio_tools` 的 `data.tools[]` 读取 `name`、`inputSchema` 和 `annotations.readOnlyHint`。实际调用用 `AudioLibCli agent <name> --input -`，一次传一个 UTF-8 JSON 对象。旧版只提供 `agent timbre search` 时先读 `agent describe timbre`，无法保留范围或角色就说明限制。始终使用可信的 CLI、同一数据目录和 `agent libraries` 返回的同一 `source`。核对 `success`、顶层 `warnings` 及结果中的 `data.source_key`。
 
-- `audio_style_status` 检查本机模型，`verify=true` 执行测试推理并返回实际设备。仅在用户授权时，使用 `audio_style_install`（可选 `device=auto/cuda/cpu`，Windows 自动或 CUDA 模式在缺少可复用组件时可能额外下载 1.68 GB），明确传入 `confirm=true`，支持指定绝对路径 `model_file`，未指定来源且没有离线包时，先尝试固定版本的 GitHub Release，不可用时再尝试已绑定的库服务器。不会启动建库。
-- `audio_index_inventory` 返回有效覆盖、磁盘与向量内存字节数、目录及专辑明细，分别用同一组 `offset`、`limit` 翻页。服务器向量内存只在用户要求时通过 `audio_index_control` 的 `release-memory` 释放，磁盘索引保留。
-- `audio_index_status` 读取已提交覆盖。普通扫描不授权音色分析。只有用户明确同意时才调用 `audio_index_control`，建库 `action` 取 `build` 或 `joint-build`。目录及子目录用 `folder_id` 或库内完整 `folder_path`，指定专辑用 `album_id`，三者互斥。省略范围表示所有可访问目录。独立 `style-build` 适用于已有 DSP 的全库。服务端管理需要权限。
-- `audio_find_similar` 用 `asset_ref`、`refs` 或获准的本地 WAV `paths`，可带 `start_frame`、`end_frame`。默认 `channel=auto`、`limit=3`。可选择 `both`、`dsp384`、`style128`。关键词 `keyword` 只加分，支持空格分词。指定目录或专辑后默认只返回范围内素材，`prefer=true` 允许同库其他素材入选。以每个命中的 `evidence` 和源帧区间为准，排名得分不是概率。
-- 若发现清单中有 `references`，可用该数组替代所有旧式输入，最多 16 项。每条只用 `asset_ref` 或获准的本机 `path`，可带成对的 `start_frame`、`end_frame`。角色 `role` 为 `reference`、`positive` 或 `negative`。保留至少一条普通或正参考。直接将 `results[i].reference` 加入数组并指定角色，可重复修改、移除后重发，保持同一来源与检索范围。指定范围或角色不受支持时请报告，不自行放宽。
-- `audio_refine` 需要至少一条正或负参考。旧式输入可以用 `positive_paths`、`negative_paths` 传完整本机文件，或附加 `positive`、`negative`，每个元素含 `asset_ref` 和可选的成对起止帧。也可用 `positive_refs`、`negative_refs` 选择完整素材。保持原参考和用户指定范围。正负例各最多 8 条。
-- `audio_analyze`、`audio_compare` 返回最长有效事件的结构化特征和相对首条的变化。用 `audio_preview_batch` 的 `items` 请求库内片段，或用 `paths` 试听授权本地文件，合计至多 12 条。`items` 每个元素含 `asset_ref` 和可选帧范围。默认每段最多 2 秒，`preview_ms` 范围 100–5000。解析 `wav_base64` 在本机试听。区分实际听感和摘要推断。向第三方发音频前需用户授权。P3.3 没有启用外部评审。
+### 先确认范围
+
+- `audio_index_status` 看任务和覆盖。`dsp.indexed` 包含已处理但没有可检索片段的文件。用 `audio_index_inventory` 的 `coverage.files` 看有效 DSP 文件数，`folders`、`albums` 看对应的 `id` 和 `files`。两张表各自应用 `offset` 和 `limit`（默认 100，最大 500），父目录包括子目录。`style.indexed` 计向量，`style.quiet` 计近静音片段。
+- 限定范围时，`folder_id`、库内完整 `folder_path`、`album_id` 只传一个。默认只搜该范围，参考可以在范围外。只有用户允许其他范围入选时才加 `prefer=true`。没有覆盖、范围失效或未命中时保留限制，说明原因。不要靠省略字段、传 `null` 或自动建库来重试。
+- `keyword` 按空白分词，只给已有候选加分。若用户要求必须包含、排除某种声音或限定收藏，另查 Metadata、收藏成员并试听核对。要多听同一文件的片段，可设 `group_files=false`，或读 `matches[].range`。
+
+### 从参考音到短试听
+
+下面是 `audio_find_similar` 的输入示例。用实际来源、目录 ID 和已获准读取的 WAV 路径替换示例值。库内片段用 `asset_ref` 代替 `path`。帧号按各自原文件采样率计算，`start_frame` 和 `end_frame` 成对传入，左闭右开。整条录音省略两者。
+
+```json
+{
+  "source": "<source>",
+  "folder_id": 42,
+  "references": [{"path": "D:/Ref/door.wav", "start_frame": 12000, "end_frame": 48000}],
+  "channel": "auto",
+  "keyword": "metal latch",
+  "limit": 6
+}
+```
+
+1. 默认取 3 个不同文件，`limit` 为 1–100。`channel=auto` 可用两路，`DSP_ONLY` 表示仅用了 DSP，`STYLE_NO_HITS` 表示 Style 没有贡献候选。`both` 要求两路可用。`dsp384` 适合包络、频谱变化、音高等，`style128` 适合找质感变体。优先用 `channel`，避免旧版 `style` 开关导致返回字段不同。
+2. `data.results[i].reference` 是最佳片段，含 `asset_ref` 和起止帧。将这些对象原样放进 `audio_preview_batch` 的 `items` 数组。选其他变体时，用同一 `asset_ref` 和 `matches[j].range.start/end` 构造 `start_frame/end_frame`。不要把整行结果或 `role` 传给 `items`。返回的 `data.items[].wav_base64` 是 16 kHz 单声道 PCM16 WAV，解码后在本机试听。每批 1–12 段，`preview_ms` 默认 2000，范围 100–5000。
+3. `audio_analyze` 给出区间内最长有效事件的 `summary`。`audio_compare` 对 2–12 段给出相对首条的 `versus_first`。混用输入时顺序为 `asset_ref`、`items`、`refs`、本机 `paths`，若要库内原参考排第一，就将其放在 `items` 首位。`items` 与全局帧范围互斥。谱峰可能是泛音。`evidence` 看通道名次和反馈相似度，`rank_score` 只表示本次相对排名。区分测量与实际听感。向第三方发送试听或录音前须用户授权。
+4. `audio_refine` 每次提交完整请求。沿用原来的 `source`、范围、关键词、通道和原参考，给所选 `reference` 增加 `"role":"positive"` 或 `"role":"negative"` 后加入 `references`。已有同一区间时直接改角色。正例参与召回并加分。库内负例排除整个来源文件，其他近似片段降分。外部负例只降分。反馈不修改库内标签或星标。
+
+`references` 共 1–16 项，每条只用 `asset_ref` 或 `path`。普通参考可省略 `role`。正负各最多 8 条，至少保留一条普通或正参考，`audio_refine` 还需要正例或负例。不要混用旧字段。旧式输入用 `asset_ref`、`refs` 或 `paths`，全局帧范围只用于这些种子。`positive` / `negative` 可逐项带库内帧范围，`positive_refs` / `negative_refs`、`positive_paths` / `negative_paths` 取整段。
+
+需要精调时再查 `agent describe audio_find_similar`。`transpose=true` 允许建议变调，`matches[].semitones` 表示候选的试听调整。`strict_pitch`、`strict_duration` 限制匹配，`mode=custom` 才能配 `weights`。Style 单路省略所有 DSP 调节项。`explore=true` 用首轮最佳片段再找，剩余文件很少时可能为空。
+
+### 模型与建库
+
+- `audio_style_status` 只检查本机配置，`verify=true` 可验证已配置的推理设备。已索引的库内参考有时无需本机模型。外部音频在本机分析，服务器检索会收到特征或向量。`audio_style_install` 须用户授权并传 `confirm=true`。可指定模型绝对路径 `model_file`，默认尝试 GitHub Release 和绑定服务器镜像。`device=auto/cuda/cpu` 可选，Windows 自动或 CUDA 模式可能额外下载 1.68 GB。安装不会建库。
+- 仅经用户明确选择才用 `audio_index_control`。`build` 建 DSP，`joint-build` 联合建库，二者可指定单个目录或专辑。省略范围会处理全部可访问目录，可能耗时数小时。`style-build` 仅补全库已有 DSP 对应的 Style。普通扫描不授权建库。
+- 远程 `build` 可异步返回，核对 `job` 和范围后用 `audio_index_status` 查 `running`、`cancelled`、`failed`、`error`，再查有效覆盖。结果不明时先查状态。`pause`、`resume`、`cancel` 控制服务端当前 DSP 任务，`release-memory` 释放服务器向量缓存并保留磁盘索引。管理操作需要相应权限。

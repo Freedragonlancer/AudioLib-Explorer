@@ -9,6 +9,7 @@ Agent 直接根据想听到的动作、材质或变化构思检索词，**无需
 
 - 一组词按 AND 匹配，替代方案分开查，如 `ice crack` 和 `paper tear`。英文可匹配片段，`wind` 可能命中 `window`。不用布尔、引号或通配语法。每组最多 500 字符，不含分号或 NUL。
 - 要关键词时直接给建议。实际查库可用 `audiolib-explorer` 的 `agent search`。新版默认 `all`，涵盖文件名、Metadata 和已索引目录。需要时限定 `main`、`filename` 或 `path`。
+- 有参考录音或片段、想找近似声音时，使用 `audiolib-explorer` 的 `agent audio_find_similar`。这里的 `keyword` 按命中词比例加分，不会强制包含或排除。用户指定的必选词和排除项需要另行核对。
 - `agent index` 可交叉查看目录和音效库，`agent theme` 查收藏标签。普通标签用 `filters.include_tags` / `exclude_tags`。收藏和评分仅供参考。选库时默认将 `0.0` 和 `null` 都视为未评分，不加权、不降级。
 
 按需参考[检索技巧](references/search-techniques.md)或[建议格式](references/output-contract.md)。仅需追溯词条或核对 UCS 时查[来源](references/sources.md)。

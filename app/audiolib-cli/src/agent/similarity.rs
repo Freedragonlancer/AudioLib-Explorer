@@ -16,23 +16,27 @@ pub(super) fn scope_schema(f: &mut Value) {
 fn intervals(n: usize) -> Value {
     json!({"type":"array","minItems":1,"maxItems":n,"items":{"type":"object","additionalProperties":false,"required":["asset_ref"],"properties":{
         "asset_ref":{"type":"string","minLength":1},"start_frame":{"type":"integer","minimum":0},"end_frame":{"type":"integer","minimum":1}
-    }}})
+    },"dependentRequired":frame_pair()}})
+}
+fn frame_pair() -> Value {
+    json!({"start_frame":["end_frame"],"end_frame":["start_frame"]})
 }
 pub(super) fn search_schema(f: &mut Value) {
     scope_schema(f);
     f["asset_ref"] = json!({"type":"string","minLength":1});
     f["references"] = json!({"type":"array","minItems":1,"maxItems":16,
-        "description":"Editable set of independent half-open source frame ranges. Each item needs exactly one asset_ref or authorized client path. Positive examples seed recall and boost matches. Negative examples downrank matches. Do not mix with legacy reference fields.",
-        "items":{"type":"object","additionalProperties":false,"oneOf":[{"required":["asset_ref"]},{"required":["path"]}],
+        "description":"Use distinct half-open source frame ranges. Keep a reference or positive seed. Up to 8 positives and 8 negatives. A library negative excludes its entire file. External negatives only downrank. Do not mix with legacy reference fields.",
+        "contains":{"properties":{"role":{"enum":["reference","positive"]}}},
+        "items":{"type":"object","additionalProperties":false,"oneOf":[{"required":["asset_ref"]},{"required":["path"]}],"dependentRequired":frame_pair(),
         "properties":{"asset_ref":{"type":"string","minLength":1},"path":{"type":"string","minLength":1},
         "role":{"type":"string","enum":["reference","positive","negative"],"default":"reference"},
         "start_frame":{"type":"integer","minimum":0},"end_frame":{"type":"integer","minimum":1}}}});
     for key in ["positive_paths", "negative_paths"] {
         f[key] = json!({"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1}});
     }
-    f["channel"] = json!({"type":"string","enum":["auto","dsp384","style128","both"]});
+    f["channel"] = json!({"type":"string","enum":["auto","dsp384","style128","both"],"description":"Auto can fall back to DSP. Both requires Style. Style alone does not accept DSP tuning. Do not combine with the legacy style switch."});
     f["keyword"] = json!({"type":"string","maxLength":500,"description":"Optional case-insensitive Metadata boosts, separated by whitespace"});
-    f["prefer"] = json!({"type":"boolean","description":"Prefer scoped results and include other libraries in the same source. Default false restricts to the scope."});
+    f["prefer"] = json!({"type":"boolean","description":"True requires a scope and allows results outside it in the same source. Default false restricts to the scope."});
     for key in ["positive", "negative"] {
         f[key] = intervals(8)
     }
@@ -51,6 +55,112 @@ pub(super) fn clip_schema(f: &mut Value, op: &str) {
         f["preview_ms"] = json!({"type":"integer","minimum":100,"maximum":5000,"default":2000});
     }
     f["paths"] = f["refs"].clone();
+}
+
+/// Include cross-field constraints in both describe and audio_tools. The CLI also
+/// checks ranges, aggregate counts and roles when resolving actual inputs.
+pub(super) fn describe(op: &str, schema: &mut Value, out: &mut Value) {
+    let search = matches!(op, "audio_find_similar" | "audio_refine");
+    if search || op == "audio_index_control" {
+        schema["not"] = json!({"anyOf":[{"required":["folder_id","folder_path"]},
+            {"required":["album_id","folder_path"]},{"required":["album_id","folder_id"]}]});
+        let scoped = json!({"anyOf":[{"required":["folder_id"]},{"required":["folder_path"]},{"required":["album_id"]}]});
+        if !search {
+            schema["if"] = scoped;
+            schema["then"] = json!({"properties":{"action":{"enum":["build","joint-build"]}}});
+            return;
+        }
+        schema["if"] = json!({"required":["prefer"],"properties":{"prefer":{"const":true}}});
+        schema["then"] = scoped;
+    }
+    schema["dependentRequired"] = frame_pair();
+    if !search {
+        schema["anyOf"] = if op == "audio_compare" {
+            // Two entries in one list, or any two nonempty input fields.
+            json!([
+                {"required":["items"],"properties":{"items":{"minItems":2}}},
+                {"required":["refs"],"properties":{"refs":{"minItems":2}}},
+                {"required":["paths"],"properties":{"paths":{"minItems":2}}},
+                {"required":["asset_ref","items"]},{"required":["asset_ref","refs"]},{"required":["asset_ref","paths"]},
+                {"required":["items","refs"]},{"required":["items","paths"]},{"required":["refs","paths"]}
+            ])
+        } else {
+            json!([{"required":["asset_ref"]},{"required":["items"]},{"required":["refs"]},{"required":["paths"]}])
+        };
+        schema["not"] = json!({"required":["items","start_frame"]});
+        return;
+    }
+    schema["properties"]["limit"]["default"] = json!(3);
+    let tuning = DSP_TUNING.map(|key| json!({"required":[key]}));
+    schema["allOf"] = json!([
+        {"not":{"required":["style","channel"]}},
+        {"if":{"anyOf":[{"required":["style"],"properties":{"style":{"const":true}}},
+            {"required":["channel"],"properties":{"channel":{"const":"style128"}}}]},
+            "then":{"not":{"anyOf":tuning}}},
+        {"if":{"required":["weights"]},"then":{"required":["mode"],"properties":{"mode":{"const":"custom"}}}},
+        {"if":{"required":["start_frame"]},"then":{"anyOf":[{"required":["asset_ref"]},{"required":["refs"]},{"required":["paths"]}]}},
+        {"if":{"required":["references"]},"then":{"not":{"anyOf":legacy_inputs()}}},
+        {"anyOf":[{"required":["references"]},{"required":["asset_ref"]},{"required":["refs"]},{"required":["paths"]},
+            {"required":["positive"]},{"required":["positive_refs"]},{"required":["positive_paths"]}]}
+    ]);
+    if op == "audio_refine" {
+        let mut feedback = FEEDBACK.map(|key| json!({"required":[key]})).to_vec();
+        feedback.push(
+            json!({"required":["references"],"properties":{"references":{"contains":{
+                "required":["role"],"properties":{"role":{"enum":["positive","negative"]}}
+            }}}}),
+        );
+        schema["anyOf"] = json!(feedback);
+    }
+    out["required"] = json!([
+        "source_key",
+        "channel",
+        "channels",
+        "returned_count",
+        "results",
+        "dsp_count",
+        "style_count",
+        "fusion"
+    ]);
+    let mut reference = intervals(1)["items"].clone();
+    reference["required"] = json!(["asset_ref", "start_frame", "end_frame"]);
+    out["properties"]["channel"] = schema["properties"]["channel"].clone();
+    out["properties"]["channels"] = json!({"type":"array","items":{"enum":["dsp384","style128"]}});
+    out["properties"]["fusion"] = json!({"const":"rrf_k10"});
+    for key in ["dsp_count", "style_count"] {
+        out["properties"][key] = json!({"type":"integer","minimum":0,"description":"Eligible intervals before grouping and final limit."});
+    }
+    out["properties"]["results"]["items"] = json!({"type":"object",
+        "required":["reference","asset_ref","sample_rate","matches","rank_score","summary","evidence"],
+        "properties":{"reference":reference,"sample_rate":{"type":"integer"},
+        "rank_score":{"type":"number","description":"Relative ranking within this query, not a probability."},
+        "matches":{"type":"array","minItems":1},"summary":{"type":"object"},"evidence":{"type":"object"}}});
+}
+
+pub(super) const DSP_TUNING: [&str; 7] = [
+    "mode",
+    "bias",
+    "weights",
+    "strict_duration",
+    "strict_pitch",
+    "transpose",
+    "dtw",
+];
+const FEEDBACK: [&str; 6] = [
+    "positive",
+    "positive_refs",
+    "positive_paths",
+    "negative",
+    "negative_refs",
+    "negative_paths",
+];
+fn legacy_keys() -> impl Iterator<Item = &'static str> {
+    ["asset_ref", "paths", "refs", "start_frame", "end_frame"]
+        .into_iter()
+        .chain(FEEDBACK)
+}
+fn legacy_inputs() -> Vec<Value> {
+    legacy_keys().map(|key| json!({"required":[key]})).collect()
 }
 pub(super) fn tools() -> Result<Value> {
     let mut tools = vec![];
@@ -193,21 +303,7 @@ pub(super) fn inputs(
     let mut files = FileReference::ordinary(paths, shared);
     if let Some(entries) = input["references"].as_array() {
         ensure!(
-            [
-                "asset_ref",
-                "paths",
-                "refs",
-                "positive",
-                "negative",
-                "positive_refs",
-                "negative_refs",
-                "positive_paths",
-                "negative_paths",
-                "start_frame",
-                "end_frame"
-            ]
-            .iter()
-            .all(|k| input.get(k).is_none()),
+            legacy_keys().all(|k| input.get(k).is_none()),
             "INVALID_INPUT: references replaces all legacy seed and feedback fields"
         );
         for entry in entries {
@@ -369,40 +465,35 @@ pub(super) fn run(lib: &Library, op: &str, input: &Value, cancel: &AtomicBool) -
             let style = timbre::run(lib, &v, cancel)?;
             return Ok(json!({"dsp":dsp,"style":style,"source_key":lib.key}));
         }
-        if op != "audio_index_control" {
-            if op == "audio_refine" {
-                ensure!(
-                    [
-                        "positive",
-                        "positive_refs",
-                        "positive_paths",
-                        "negative",
-                        "negative_refs",
-                        "negative_paths"
-                    ]
-                    .iter()
-                    .any(|k| input.get(k).is_some())
-                        || input["references"].as_array().is_some_and(|items| items
-                            .iter()
-                            .any(|x| matches!(x["role"].as_str(), Some("positive" | "negative")))),
-                    "INVALID_INPUT: feedback required"
-                )
-            }
-            v["action"] = json!("search");
-            if v.get("style").is_none() && v.get("channel").is_none() {
-                v["channel"] = json!("auto");
-            }
-            if v.get("limit").is_none() {
-                v["limit"] = json!(3);
-            }
+        if op == "audio_index_control" {
+            let mut status = timbre::run(lib, &v, cancel)?;
+            status["source_key"] = json!(lib.key);
+            return Ok(status);
+        }
+        if op == "audio_refine" {
+            ensure!(
+                FEEDBACK.iter().any(|k| input.get(k).is_some())
+                    || input["references"].as_array().is_some_and(|items| items
+                        .iter()
+                        .any(|x| matches!(x["role"].as_str(), Some("positive" | "negative")))),
+                "INVALID_INPUT: feedback required"
+            )
+        }
+        v["action"] = json!("search");
+        // Always take the enhanced route so the legacy switch cannot change the
+        // shape of a tool result or drop the reference needed by audio_refine.
+        if v.get("channel").is_none() {
+            v["channel"] = match v.as_object_mut().unwrap().remove("style") {
+                Some(style) if style == true => json!("style128"),
+                Some(_) => json!("dsp384"),
+                None => json!("auto"),
+            };
+        }
+        if v.get("limit").is_none() {
+            v["limit"] = json!(3);
         }
         return timbre::run(lib, &v, cancel);
     }
-    let client = lib.state.as_ref().map(|_| lib.client()).transpose()?;
-    let target = match &client {
-        Some(c) => Target::Server(c),
-        None => Target::Local(&lib.db, &lib.cfg.allowed_scan_roots),
-    };
     let r = range(input)?;
     ensure!(
         r == Range::default() || input.get("items").is_none(),
@@ -424,6 +515,11 @@ pub(super) fn run(lib: &Library, op: &str, input: &Value, cancel: &AtomicBool) -
     let mut items = vec![];
     let mut summaries = vec![];
     if !refs.is_empty() {
+        let client = lib.state.as_ref().map(|_| lib.client()).transpose()?;
+        let target = match &client {
+            Some(c) => Target::Server(c),
+            None => Target::Local(&lib.db, &lib.cfg.allowed_scan_roots),
+        };
         let preview_ms = (op == "audio_preview_batch")
             .then(|| input["preview_ms"].as_u64().unwrap_or(2000) as u32);
         for clip in target.clips(&Clips { refs, preview_ms }, cancel)? {
@@ -433,7 +529,9 @@ pub(super) fn run(lib: &Library, op: &str, input: &Value, cancel: &AtomicBool) -
                 a.stamp == stamp(&Source::from(&file))
                     && clip.sample_rate == file.sample_rate
                     && !file.missing
-                    && a.range.end <= (file.duration * file.sample_rate as f64).ceil() as u64 + 1,
+                    && a.range.end
+                        <= ((file.duration * file.sample_rate as f64).ceil() as u64)
+                            .saturating_add(1),
                 "STALE_ASSET"
             );
             let mut item = json!({"asset_ref":audiolib_ipc::asset_ref(&lib.key,&file),"sample_rate":clip.sample_rate,"start_frame":a.range.start,"end_frame":a.range.end});

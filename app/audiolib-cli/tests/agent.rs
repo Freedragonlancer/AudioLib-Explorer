@@ -2267,6 +2267,7 @@ fn timbre_p3_opt_in_tools_scope_feedback_and_preview() {
         0,
     );
     assert_eq!(built["data"]["total"], 1);
+    assert_eq!(built["data"]["source_key"], empty["data"]["source_key"]);
     let folder = &built["data"]["folder_id"];
     let seed = sounds.join("metal door 开.wav");
     let search = call(
@@ -2279,6 +2280,28 @@ fn timbre_p3_opt_in_tools_scope_feedback_and_preview() {
     let item = &search["data"]["results"][0];
     assert_eq!(item["filename"], "bubble.wav");
     assert_eq!(item["evidence"]["keyword_fraction"], 1.);
+    let explicit_dsp = call(
+        p,
+        &[
+            "agent",
+            "audio_find_similar",
+            "--style",
+            "false",
+            "--paths",
+            seed.to_str().unwrap(),
+        ],
+        None,
+        0,
+    );
+    assert_eq!(explicit_dsp["data"]["channel"], "dsp384");
+    assert_eq!(
+        explicit_dsp["data"]["results"][0]["reference"],
+        item["reference"]
+    );
+    assert_eq!(
+        explicit_dsp["data"]["results"][0]["evidence"]["dsp384"]["rank"],
+        1
+    );
     let inventory = call(
         p,
         &["agent", "audio_index_inventory", "--limit", "1"],
@@ -2366,6 +2389,10 @@ fn timbre_p3_opt_in_tools_scope_feedback_and_preview() {
         json!({"references":[{"path":seed,"start_frame":1}]}),
         json!({"references":[{"path":seed}],"paths":[seed]}),
         json!({"references":[{"path":seed,"role":"other"}]}),
+        json!({"positive_paths":[seed],"start_frame":1,"end_frame":10}),
+        json!({"paths":[seed],"channel":"style128","dtw":false}),
+        json!({"paths":[seed],"prefer":true}),
+        json!({"paths":[seed],"weights":{"timbre":100}}),
     ] {
         call(p, &["agent", "audio_find_similar"], Some(invalid), 2);
     }
@@ -2526,4 +2553,31 @@ fn timbre_local_joint_style_reuses_both_indexes() {
     assert_eq!(second["data"]["style"]["processed"], 0);
     assert_eq!(second["data"]["style"]["spectrum_bytes"], 0);
     assert_eq!(second["data"]["dsp"]["input_bytes"], 0);
+    let style = call(
+        p,
+        &["agent", "audio_find_similar"],
+        Some(json!({"paths":[folder.join("0.wav")],"style":true})),
+        0,
+    );
+    let item = &style["data"]["results"][0];
+    assert_eq!(item["evidence"]["style128"]["rank"], 1);
+    let refined = call(
+        p,
+        &["agent", "audio_refine"],
+        Some(json!({"references":[{"path":folder.join("0.wav")},
+            {"asset_ref":item["reference"]["asset_ref"],"role":"negative"}],
+            "channel":"both","map":true})),
+        0,
+    );
+    let data = &refined["data"];
+    assert_eq!(data["returned_count"], 3);
+    assert_eq!(data["map"]["nodes"].as_array().unwrap().len(), 3);
+    assert!(
+        data["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["asset_ref"] != item["asset_ref"]
+                && r["reference"]["start_frame"].is_number())
+    );
 }

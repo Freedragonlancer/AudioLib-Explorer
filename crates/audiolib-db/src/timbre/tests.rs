@@ -600,6 +600,52 @@ fn style_leases_resume_and_reject_stale_files() {
     };
     let hits = index.style_search(&*db, &search, open, &cancel).unwrap();
     assert_eq!(hits.len(), 5);
+    // A strong Style score cannot restore a candidate when pitch evidence is required
+    // but the prompt has no stable peak.
+    let mut feature = audiolib_audio::timbre::analyze(
+        open(&db.timbre_sources(None).unwrap()[0]).unwrap(),
+        Range::default(),
+        500,
+        &cancel,
+    )
+    .unwrap()
+    .events
+    .remove(0)
+    .feature;
+    feature.peak_hz = 0;
+    let mut hybrid = audiolib_core::similarity::Request {
+        query: Query::new(Options::default()),
+        style: Some(audiolib_core::style::Search {
+            exclude: vec![],
+            ..search.clone()
+        }),
+        hints: Default::default(),
+    };
+    hybrid.query.features.push(feature);
+    assert!(
+        index
+            .assist(&*db, &hybrid, open, &cancel)
+            .unwrap()
+            .style_count
+            > 0
+    );
+    for mode in [timbre::Mode::Pitch, timbre::Mode::Custom] {
+        hybrid.query.options.mode = mode;
+        hybrid.query.options.weights = timbre::Weights {
+            overall: 0,
+            timbre: 0,
+            movement: 0,
+            envelope: 0,
+            pitch: 100,
+        };
+        assert!(
+            index
+                .assist(&*db, &hybrid, open, &cancel)
+                .unwrap()
+                .results
+                .is_empty()
+        );
+    }
     let mut req = MapRequest {
         model: Some(MODEL.into()),
         points: hits
@@ -630,6 +676,33 @@ fn style_leases_resume_and_reject_stale_files() {
             .len(),
         1
     );
+    let external = Search {
+        exclude: vec![],
+        ..search.clone()
+    };
+    let unavailable = db
+        .timbre_sources(None)
+        .unwrap()
+        .iter()
+        .map(|s| s.id)
+        .min()
+        .unwrap();
+    let remaining = index
+        .style_search(
+            &*db,
+            &external,
+            |s| {
+                if s.id == unavailable {
+                    Err(Error::Validation("offline".into()))
+                } else {
+                    open(s)
+                }
+            },
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_ne!(remaining[0].id, unavailable);
     search.explore = false;
     assert!(
         index
@@ -876,6 +949,43 @@ fn selected_folder_limits_both_channels_without_purging_sibling() {
         index
             .style_claim_in(&*db, 0, Some("wrong-job"), open, &cancel)
             .is_err()
+    );
+}
+
+#[test]
+fn negative_files_never_supply_ranks_or_exploration_seeds() {
+    use audiolib_core::similarity::{Channel, Hints, Request};
+    let (_dir, db) = fixture();
+    let cancel = AtomicBool::new(false);
+    let idx = db.timbre(None).unwrap();
+    idx.build(&*db, open, &cancel).unwrap();
+    let mut req = Request {
+        query: query(&db),
+        style: None,
+        hints: Hints {
+            channel: Channel::Dsp384,
+            ..Default::default()
+        },
+    };
+    let direct = idx.assist(&*db, &req, open, &cancel).unwrap();
+    assert_eq!(direct.results.len(), 2);
+    let first = &direct.results[0].hit;
+    req.hints.negative.push(Reference {
+        id: first.id,
+        stamp: first.stamp.clone(),
+        range: first.matches[0].range,
+    });
+    let refined = idx.assist(&*db, &req, open, &cancel).unwrap();
+    assert_eq!(refined.results.len(), 1);
+    assert_eq!(refined.results[0].hit.id, direct.results[1].hit.id);
+    assert_eq!(refined.results[0].evidence.dsp_rank, Some(1));
+    // The only remaining file is the seed, so there is no other eligible result.
+    req.query.options.explore = true;
+    assert!(
+        idx.assist(&*db, &req, open, &cancel)
+            .unwrap()
+            .results
+            .is_empty()
     );
 }
 
