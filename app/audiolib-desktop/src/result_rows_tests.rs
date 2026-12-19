@@ -133,15 +133,31 @@ fn row_updates_preserve_unrelated_tags_and_loaded_waveforms() {
     assert_eq!(count, model.rendered_count());
     assert_eq!(baseline.row_data(199).unwrap(), last);
     assert!(!baseline.row_data(180).unwrap().played);
-    model.set_waveform(199, 200, cell);
+    model.set_waveform(199, 200, cell.clone());
     assert_eq!(baseline.row_data(199).unwrap().wave, last.wave);
-    model.update_scale(2.0);
+    model.set_waveform(198, 199, cell);
+    let rendered = model.rendered_count();
+    let change_scale = |scale_factor| {
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor });
+        slint::platform::update_timers_and_animations();
+    };
+    change_scale(2.0);
+    assert_eq!(model.rendered_count(), rendered);
+    assert_eq!(
+        baseline.row_data(198).unwrap().wave.size().width,
+        2 * last.wave.size().width
+    );
     assert_eq!(
         baseline.row_data(199).unwrap().wave.size().width,
         2 * last.wave.size().width
     );
     assert_eq!(ui.get_rows(), baseline);
-    model.update_scale(1.0);
+    change_scale(1.0);
+    assert_eq!(
+        baseline.row_data(199).unwrap().wave.size(),
+        last.wave.size()
+    );
     ui.invoke_check_page_requested(false);
     let labels: Vec<_> = baseline.iter().map(|row| row.tag_preview).collect();
     controller.publish_result_records(&ui, files.clone(), false);

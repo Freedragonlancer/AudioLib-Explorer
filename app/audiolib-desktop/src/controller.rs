@@ -1115,6 +1115,7 @@ pub struct Controller {
     selection_anchor: Mutex<Option<i64>>,
     history_generation: AtomicU64,
     history_offset: Mutex<usize>,
+    displayed_history: Mutex<Option<history::PageKey>>,
     plays: Mutex<Vec<audiolib_db::local_play_history::LocalPlayRecord>>,
     /// Successful auditions in this process, scoped to the source library.
     played_this_session: Mutex<HashMap<String, history::ListeningRound>>,
@@ -1468,6 +1469,7 @@ impl Controller {
             selection_anchor: Mutex::new(None),
             history_generation: AtomicU64::new(0),
             history_offset: Mutex::new(0),
+            displayed_history: Mutex::new(None),
             plays: Mutex::new(Vec::new()),
             played_this_session: Mutex::new(HashMap::new()),
             history_identity_cache: history::IdentityCache::default(),
@@ -1773,6 +1775,17 @@ impl Controller {
         });
         let c = self.clone();
         ui.on_result_window_changed(move |first, count| c.request_list_waveforms(first, count));
+        let weak = ui.as_weak();
+        ui.on_list_scale_changed(move || {
+            if let Some(ui) = weak.upgrade()
+                && let Some(model) = ui
+                    .get_rows()
+                    .as_any()
+                    .downcast_ref::<result_rows::ResultModel>()
+            {
+                model.update_scale(ui.window().scale_factor());
+            }
+        });
         let c = self.clone();
         ui.on_table_layout_changed(move || {
             if c.available()
@@ -3662,6 +3675,7 @@ impl Controller {
             self.request.lock().unwrap().folder_id = None;
             self.request.lock().unwrap().offset = 0;
         }
+        self.displayed_history.lock().unwrap().take();
         self.plays.lock().unwrap().clear();
         self.scans.lock().unwrap().clear();
         *self.scan_presentation.lock().unwrap() = None;
@@ -6202,7 +6216,11 @@ impl Controller {
         let page_count = exact.then(|| total.div_ceil(page_size as u64));
         let first = offset / page_size + 1;
         let last = (offset + returned.saturating_sub(1)) / page_size + 1;
-        let pages = page_count.map_or_else(|| "?".into(), |n| n.max(1).to_string());
+        // A late count does not move an exhausted window back to a valid page.
+        // Keep the exact sound count but never pair an out-of-range page with it.
+        let pages = page_count
+            .filter(|n| last as u64 <= (*n).max(1))
+            .map_or_else(|| "?".into(), |n| n.max(1).to_string());
         let label = if self.audio_table.lock().unwrap().pagination_enabled {
             self.result_pages
                 .lock()

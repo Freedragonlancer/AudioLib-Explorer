@@ -3,6 +3,16 @@
 use super::*;
 use audiolib_db::local_play_history::{LocalPlayHistory, LocalPlayRecord, local_library_id};
 
+/// Identity of the rows currently safe to display during a history refresh.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PageKey {
+    library_generation: u64,
+    source_generation: u64,
+    remote: bool,
+    kind: i32,
+    offset: usize,
+}
+
 /// A reset is a boundary in the audio engine's ordered (load, session) stream.
 /// It applies to pending starts and queued UI notifications, never to history writes.
 #[derive(Default)]
@@ -409,13 +419,21 @@ impl Controller {
         let Some(ui) = self.ui.upgrade() else { return };
         let kind = ui.get_history_kind();
         ui.set_history_detail("".into());
-        ui.set_history_rows(ModelRc::new(VecModel::<slint::SharedString>::default()));
-        ui.set_history_missing(ModelRc::new(VecModel::<bool>::default()));
         let generation = self.history_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let library_generation = self.library_generation.load(Ordering::Acquire);
         let source_generation = self.source_generation.load(Ordering::Acquire);
         let provider = self.provider();
         let remote = self.remote_read_only();
+        let key = PageKey {
+            library_generation,
+            source_generation,
+            remote,
+            kind,
+            offset,
+        };
+        if *self.displayed_history.lock().unwrap() != Some(key) {
+            self.clear_displayed_history(&ui);
+        }
         let c = self.clone();
         std::thread::spawn(move || {
             let scans = if kind == 0 {
@@ -448,6 +466,8 @@ impl Controller {
                 if c2.history_generation.load(Ordering::Acquire) != generation
                     || c2.library_generation.load(Ordering::Acquire) != library_generation
                     || c2.source_generation.load(Ordering::Acquire) != source_generation
+                    || ui.get_history_kind() != kind
+                    || c2.remote_read_only() != remote
                     || !c2.available()
                 {
                     return;
@@ -505,6 +525,7 @@ impl Controller {
                         rows
                     }
                     (Err(error), _) | (_, Err(error)) => {
+                        c2.clear_displayed_history(&ui);
                         ui.set_history_detail(
                             if chinese {
                                 format!("无法读取本机历史：{error}")
@@ -517,6 +538,7 @@ impl Controller {
                     }
                     _ => Vec::new(),
                 };
+                *c2.displayed_history.lock().unwrap() = Some(key);
                 ui.set_history_next(rows.len() == HISTORY_SIZE);
                 ui.set_history_previous(offset > 0);
                 ui.set_history_page((offset / HISTORY_SIZE + 1).to_string().into());
@@ -528,6 +550,14 @@ impl Controller {
                 }
             });
         });
+    }
+
+    fn clear_displayed_history(&self, ui: &AppWindow) {
+        self.displayed_history.lock().unwrap().take();
+        self.plays.lock().unwrap().clear();
+        self.scans.lock().unwrap().clear();
+        ui.set_history_rows(ModelRc::default());
+        ui.set_history_missing(ModelRc::default());
     }
 
     pub(super) fn history_selected(self: &Arc<Self>, index: i32) {
@@ -656,7 +686,10 @@ impl Controller {
                     return;
                 }
                 match result {
-                    Ok(_) => c2.load_history(0),
+                    Ok(_) => {
+                        c2.displayed_history.lock().unwrap().take();
+                        c2.load_history(0);
+                    }
                     Err(error) => ui.set_history_detail(error.to_string().into()),
                 }
             });
