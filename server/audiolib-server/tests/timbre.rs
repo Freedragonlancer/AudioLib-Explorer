@@ -137,6 +137,9 @@ async fn timbre_management_identity_and_rejection() {
 async fn timbre_remote_pause_holds_progress_and_resume_finishes_same_job() {
     let (_root, _cfg, state) = setup("all");
     for bad in [
+        r#"{"action":"build","folder_id":null}"#,
+        r#"{"action":"build","album_id":null}"#,
+        r#"{"action":"build","scan_session_id":null}"#,
         r#"{"action":"build","scopes":null}"#,
         r#"{"action":"build","scopes":[]}"#,
         r#"{"action":"build","scopes":[{}]}"#,
@@ -149,6 +152,7 @@ async fn timbre_remote_pause_holds_progress_and_resume_finishes_same_job() {
     }
     let id = Some(state.library_id());
     let db = state.provider().clone();
+    assert!(db.migrate_timbre(id).unwrap().is_none());
     let index = db.timbre(id).unwrap();
     let (ready, opened) = std::sync::mpsc::channel();
     let (release, hold) = std::sync::mpsc::channel();
@@ -531,6 +535,8 @@ async fn roundtrip(real: bool) {
             .unwrap();
         assert_eq!(refined.results.len(), 1);
         assert_ne!(refined.results[0].hit.id, hit.id);
+        assert_eq!(refined.results[0].evidence.dsp_rank, Some(1));
+        assert_eq!(refined.results[0].evidence.style_rank, Some(1));
         let combined = [
             Scope {
                 folder_id: Some(folder.id),

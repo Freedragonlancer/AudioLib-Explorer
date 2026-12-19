@@ -662,10 +662,9 @@ fn dot(a: &[i8], b: &[i8]) -> f32 {
 fn best_files(
     rows: &[Row],
     vectors: &[Vector],
-    omit: &[i64],
     n: usize,
     cancel: &AtomicBool,
-    allowed: Option<&[i64]>,
+    candidates: &search::Candidates<'_>,
 ) -> Result<Vec<usize>> {
     let refs: Vec<_> = vectors.iter().map(|v| (&v.0, inv(&v.0))).collect();
     let mut heap = std::collections::BinaryHeap::new();
@@ -673,7 +672,7 @@ fn best_files(
     while i < rows.len() {
         check(cancel)?;
         let id = rows[i].id;
-        if allowed.is_some_and(|ids| ids.binary_search(&id).is_err()) {
+        if !candidates.includes(id) {
             while i < rows.len() && rows[i].id == id {
                 i += 1;
             }
@@ -692,12 +691,10 @@ fn best_files(
             }
             i += 1;
         }
-        if !omit.contains(&id) {
-            if heap.len() < n {
-                heap.push(std::cmp::Reverse(winner));
-            } else if heap.peek().is_some_and(|v| v.0 < winner) {
-                *heap.peek_mut().unwrap() = std::cmp::Reverse(winner);
-            }
+        if heap.len() < n {
+            heap.push(std::cmp::Reverse(winner));
+        } else if heap.peek().is_some_and(|v| v.0 < winner) {
+            *heap.peek_mut().unwrap() = std::cmp::Reverse(winner);
         }
     }
     Ok(heap.into_sorted_vec().into_iter().map(|v| v.0.1).collect())
@@ -869,7 +866,7 @@ impl Index {
         open: impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
     ) -> Result<Vec<Hit>> {
-        self.style_within(db, q, open, cancel, None)
+        self.style_within(db, q, open, cancel, search::Candidates::default())
     }
     pub(super) fn style_within(
         &self,
@@ -877,17 +874,16 @@ impl Index {
         q: &api::Search,
         open: impl Fn(&Source) -> Result<File>,
         cancel: &AtomicBool,
-        allowed: Option<&[i64]>,
+        mut candidates: search::Candidates<'_>,
     ) -> Result<Vec<Hit>> {
         q.validate()?;
         check(cancel)?;
         if !self.style_path().try_exists()? {
             return Err(fail_index());
         }
-        let mut omit = vec![];
         for item in &q.exclude {
             verified_file(db, item.id, &item.stamp, None, &open)?;
-            omit.push(item.id);
+            candidates.omit.push(item.id);
         }
         let mut c = self.style_connection()?;
         let tx = c.transaction().map_err(db_error)?;
@@ -897,17 +893,17 @@ impl Index {
         }
         let n = (q.limit * 2).max(50);
         let mut features = q.vectors.clone();
-        let mut selected = best_files(&rows, &features, &omit, n, cancel, allowed)?;
-        let mut seen = vec![];
+        let mut selected = best_files(&rows, &features, n, cancel, &candidates)?;
         if q.explore && !selected.is_empty() {
             features.clear();
-            for &i in selected.iter().take(q.limit) {
-                seen.push(rows[i].id);
+            for &i in selected.iter().take(q.limit.max(3)) {
+                candidates.seen.push(rows[i].id);
             }
-            for &i in selected
-                .iter()
-                .take(selected.len().saturating_sub(1).clamp(1, 3))
-            {
+            // Count usable files, not just vector rows. Reserve a fourth valid file
+            // (or the last available one in a small library) for the second hop.
+            let mut usable = Vec::with_capacity(4);
+            for &i in &selected {
+                check(cancel)?;
                 let r = &rows[i];
                 let Some(record) = indexed(&tx, r.id)? else {
                     continue;
@@ -915,14 +911,21 @@ impl Index {
                 if verified_file(db, r.id, &record.key, Some(record.mtime), &open).is_err() {
                     continue;
                 }
-                features.push(Vector(r.values.to_vec()));
-                omit.push(r.id);
+                usable.push(r);
+                if usable.len() == 4 {
+                    break;
+                }
             }
-            if features.is_empty() {
+            if usable.len() < 2 {
                 return Ok(vec![]);
             }
-            selected = best_files(&rows, &features, &omit, n, cancel, allowed)?;
-            selected.sort_by_key(|&i| seen.contains(&rows[i].id));
+            usable.pop();
+            for r in usable {
+                features.push(Vector(r.values.to_vec()));
+                candidates.omit.push(r.id);
+            }
+            selected = best_files(&rows, &features, n, cancel, &candidates)?;
+            selected.sort_by_key(|&i| candidates.seen.contains(&rows[i].id));
         }
         let mut hits = vec![];
         for i in selected {
@@ -991,9 +994,17 @@ impl Index {
             }
         }
         drop(tx);
-        search::verified_top(hits, q.group_files, q.limit, &seen, cancel, |hit, mtime| {
-            Ok(q.group_files || verified_file(db, hit.id, &hit.stamp, Some(mtime), &open).is_ok())
-        })
+        search::verified_top(
+            hits,
+            q.group_files,
+            q.limit,
+            &candidates.seen,
+            cancel,
+            |hit, mtime| {
+                Ok(q.group_files
+                    || verified_file(db, hit.id, &hit.stamp, Some(mtime), &open).is_ok())
+            },
+        )
     }
 }
 fn fail_index() -> Error {
@@ -1027,7 +1038,14 @@ mod tests {
                     .map(|k| Vector(rows[i * 100 + k].values.to_vec()))
                     .collect();
                 let start = std::time::Instant::now();
-                let winners = best_files(&rows, &vectors, &[], 60, &false.into(), None).unwrap();
+                let winners = best_files(
+                    &rows,
+                    &vectors,
+                    60,
+                    &false.into(),
+                    &search::Candidates::default(),
+                )
+                .unwrap();
                 timings.push(start.elapsed().as_micros());
                 assert!(winners.contains(&(i * 100)));
             }

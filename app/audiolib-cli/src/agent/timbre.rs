@@ -108,19 +108,15 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
         }
         return Ok(json!(status));
     }
+    ensure!(
+        input.get("weights").is_none() || input["mode"] == "custom",
+        "INVALID_INPUT: weights require custom mode"
+    );
     let mut fields = json!({});
-    for key in [
-        "limit",
-        "mode",
-        "bias",
-        "weights",
-        "transpose",
-        "dtw",
-        "explore",
-        "strict_pitch",
-        "strict_duration",
-        "group_files",
-    ] {
+    for key in similarity::DSP_TUNING
+        .into_iter()
+        .chain(["limit", "explore", "group_files"])
+    {
         if let Some(v) = input.get(key) {
             fields[key] = v.clone()
         }
@@ -132,8 +128,12 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
     };
     ensure!(
         input.get("start_frame").is_some() == input.get("end_frame").is_some()
-            && (range.end == 0 || range.end > range.start),
-        "INVALID_INPUT: expected a complete source range"
+            && (range.end == 0
+                || (range.end > range.start
+                    && ["asset_ref", "refs", "paths"]
+                        .iter()
+                        .any(|k| input.get(k).is_some()))),
+        "INVALID_INPUT: supply a complete range on a seed or set intervals on individual references"
     );
     if let Some(id) = input["asset_ref"].as_str() {
         query.refs.push(similarity::reference(lib, id, range)?);
@@ -173,17 +173,9 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
     let style = input["style"] == true || input["channel"] == "style128";
     if style {
         ensure!(
-            [
-                "mode",
-                "bias",
-                "weights",
-                "strict_duration",
-                "strict_pitch",
-                "transpose",
-                "dtw"
-            ]
-            .iter()
-            .all(|k| input.get(k).is_none()),
+            similarity::DSP_TUNING
+                .iter()
+                .all(|k| input.get(k).is_none()),
             "INVALID_INPUT: DSP-only tuning in Style 128"
         );
     }

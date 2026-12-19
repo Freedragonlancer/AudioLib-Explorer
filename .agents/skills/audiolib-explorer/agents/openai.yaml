@@ -1,6 +1,6 @@
 interface:
   display_name: "AudioLib Explorer"
-  short_description: "检索音效库或收藏，试听、剪辑、合成声音，用录音重合成和 DSP 设计音色"
+  short_description: "用参考录音找近似声音，检索音效库或收藏，试听、剪辑、合成和设计音色"
   default_prompt: "用 $audiolib-explorer 设计一声轻盈、带一点不安的开门声，声源和制作方式由你选择。"
 policy:
   allow_implicit_invocation: true

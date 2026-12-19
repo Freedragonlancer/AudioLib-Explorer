@@ -158,6 +158,8 @@ AudioLibCli agent rate --album-id 7 --clear
 
 **可编辑参考集**　`audio_find_similar`、`audio_refine` 与 `timbre search` 都可用 `references` 一次指定 1–16 项，替代旧式引用和全局帧范围。每项只指定一个 `asset_ref` 或授权本机 `path`。各自可带成对的半开帧范围，`role` 可取 `reference`（默认）、`positive` 或 `negative`。正负各最多 8 条。至少一条普通或正参考，精排还需要至少一个正例或负例。增强查询返回的 `results[].reference` 可直接复制到数组中指定角色。保持来源和范围不变，修改角色或删去一项后重新查询即可。旧式输入也可追加 `positive_paths` 或 `negative_paths`。外部文件只在本机读取，启用外部反馈需支持这一扩展的服务器。
 
+两种 Agent 查询即使使用旧开关 `style=false` 或 `style=true`，也分别按 `channel=dsp384` 或 `channel=style128` 返回带 `reference` 和 `evidence` 的结果。两个选择器互斥。只传 `weights` 不会自动选择自定模式，必须同时传 `mode=custom`。旧式全局帧范围只作用于 `asset_ref`、`refs`、`paths`，仅传反馈时在具体条目上指定区间。缺少对应种子或范围不完整返回 `INVALID_INPUT`。`audio_index_control` 成功时也返回 `data.source_key`，远程启动后仍需核对同一任务的最终状态和有效覆盖。
+
 ```json
 {
   "channel": "auto",

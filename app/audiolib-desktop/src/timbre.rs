@@ -170,14 +170,8 @@ impl Controller {
         }
         ui.set_timbre_tab_open(true);
         ui.set_timbre_visible(true);
-        if ui.get_sidebar_index_target().is_empty() && ui.get_selected_folder_id().is_empty() {
-            ui.set_timbre_scoped(false);
-        }
-        if ui.get_sidebar_index_target().is_empty()
-            && (ui.get_album_filter_id().is_empty() || ui.get_album_filter_unavailable())
-        {
-            ui.set_timbre_album_scope(false);
-        }
+        // Keep a requested restriction checked even if the text tab lost its selection.
+        // selected_scope will require a new selection before searching or building.
         self.deploy_style(ui, 0, String::new());
         self.style_control(ui, 10);
         self.timbre_control(Action::Status);
@@ -860,8 +854,14 @@ impl Controller {
             ..Default::default()
         });
         let style = ui.get_timbre_style();
-        if !style && query.options.mode == Mode::Custom && query.options.weights.values() == [0; 5]
-        {
+        if style {
+            // Hidden DSP controls must not invalidate a Style-only assisted query.
+            query.options = Options {
+                explore,
+                group_files: query.options.group_files,
+                ..Default::default()
+            };
+        } else if query.options.mode == Mode::Custom && query.options.weights.values() == [0; 5] {
             ui.set_timbre_message(self.localized(
                 "请将至少一项权重调到 0 以上",
                 "Raise at least one weight above zero",

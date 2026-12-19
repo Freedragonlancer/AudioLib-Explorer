@@ -1317,17 +1317,20 @@ async fn timbre_job(
     #[serde(deny_unknown_fields)]
     struct Control {
         action: Action,
+        #[serde(default, deserialize_with = "explicit")]
         folder_id: Option<i64>,
+        #[serde(default, deserialize_with = "explicit")]
         album_id: Option<i64>,
+        #[serde(default, deserialize_with = "explicit")]
         scan_session_id: Option<i64>,
-        #[serde(default, deserialize_with = "explicit_scopes")]
+        #[serde(default, deserialize_with = "explicit")]
         scopes: Option<Vec<audiolib_core::similarity::Scope>>,
     }
-    // Only an omitted field selects the legacy API. Never widen an explicit null to all files.
-    fn explicit_scopes<'de, D: serde::Deserializer<'de>>(
+    // Only omitted selectors permit a full build. Never widen an explicit null to all files.
+    fn explicit<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
         deserializer: D,
-    ) -> Result<Option<Vec<audiolib_core::similarity::Scope>>, D::Error> {
-        Vec::deserialize(deserializer).map(Some)
+    ) -> Result<Option<T>, D::Error> {
+        T::deserialize(deserializer).map(Some)
     }
     let Control {
         action,

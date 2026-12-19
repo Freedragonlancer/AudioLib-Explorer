@@ -1323,6 +1323,24 @@ fn child_joint_timbre_build() {
     );
     assert_eq!(f.ui.get_timbre_fraction(), 1.);
     assert_eq!(f.ui.get_style_fraction(), 1.);
+    // Leave an incomplete custom DSP preset, then switch to Style with a folder filter.
+    f.ui.set_timbre_mode(5);
+    f.ui.set_timbre_overall_weight(0.);
+    f.ui.set_timbre_colour_weight(0.);
+    f.ui.set_timbre_movement_weight(0.);
+    f.ui.set_timbre_envelope_weight(0.);
+    f.ui.set_timbre_pitch_weight(0.);
+    f.ui.invoke_timbre_action(30, 1);
+    f.ui.invoke_timbre_drop(folder.join("test-0.wav").display().to_string().into());
+    f.ui.invoke_timbre_action(6, 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_timbre_busy());
+    assert_eq!(
+        f.ui.get_timbre_rows().row_count(),
+        4,
+        "{}",
+        f.ui.get_timbre_message()
+    );
     f.c.reset_timbre();
 }
 
@@ -1437,6 +1455,24 @@ fn child_assisted_timbre() {
     assert_eq!(f.ui.get_timbre_rows().row_count(), 2);
     f.ui.invoke_timbre_action(37, 0);
     assert!(f.ui.get_timbre_feedback().is_empty());
+    // An unavailable album after visiting a text task must not turn a restricted
+    // retry into a search or build of the entire library.
+    f.ui.invoke_timbre_action(39, 0);
+    f.ui.set_album_filter_unavailable(true);
+    f.ui.invoke_timbre_action(0, 0);
+    assert!(f.ui.get_timbre_album_scope() && f.ui.get_timbre_only());
+    f.ui.invoke_timbre_action(6, 0);
+    assert!(!f.ui.get_timbre_busy());
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 2);
+    f.ui.invoke_timbre_action(11, 0);
+    assert!(!f.ui.get_index_command_pending());
+    f.ui.set_timbre_album_scope(false);
+    f.ui.set_timbre_scoped(true);
+    f.ui.set_selected_folder_id("".into());
+    f.ui.invoke_timbre_action(39, 0);
+    f.ui.invoke_timbre_action(0, 0);
+    f.ui.invoke_timbre_action(6, 0);
+    assert!(f.ui.get_timbre_scoped() && !f.ui.get_timbre_busy());
     f.ui.invoke_timbre_action(1, 0);
     f.ui.invoke_prepare_scan(0, dir.display().to_string().into());
     assert!(!f.ui.get_scan_dsp() && !f.ui.get_scan_style());

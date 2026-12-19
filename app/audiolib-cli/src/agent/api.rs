@@ -91,15 +91,15 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                 required.push("action");
             }
             super::similarity::search_schema(&mut f);
-            f["paths"] = json!({"type":"array","items":s,"maxItems":16});
-            f["refs"] = json!({"type":"array","items":s,"maxItems":16});
+            f["paths"] = json!({"type":"array","items":s,"minItems":1,"maxItems":16});
+            f["refs"] = json!({"type":"array","items":s,"minItems":1,"maxItems":16});
             f["start_frame"] = json!({"type":"integer","minimum":0});
             f["end_frame"] = json!({"type":"integer","minimum":1});
             f["limit"] = json!({"type":"integer","minimum":1,"maximum":100});
             f["mode"] = json!({"type":"string","enum":["overall","timbre","envelope","movement","pitch","custom"]});
             f["bias"] = json!({"type":"string","enum":["auto","tonal","noise"]});
             let weight = json!({"type":"integer","minimum":0,"maximum":100});
-            f["weights"] = json!({"type":"object","properties":{"overall":weight,"timbre":weight,"movement":weight,"envelope":weight,"pitch":weight}});
+            f["weights"] = json!({"type":"object","additionalProperties":false,"description":"Requires mode custom. Omitted weights default to 35, 30, 15, 15, 5 in overall, timbre, movement, envelope, pitch order.","properties":{"overall":weight,"timbre":weight,"movement":weight,"envelope":weight,"pitch":weight}});
             for key in [
                 "style",
                 "map",
@@ -414,6 +414,14 @@ pub(super) fn describe(op: &str) -> Result<Value> {
     let mut schema = object(f);
     schema["required"] = json!(required);
     match op {
+        "audio_find_similar"
+        | "audio_refine"
+        | "audio_index_control"
+        | "audio_analyze"
+        | "audio_compare"
+        | "audio_preview_batch" => {
+            super::similarity::describe(op, &mut schema, &mut out);
+        }
         "theme" => {
             schema["description"] = json!(
                 "Library-specific favorite labels. list returns themes. show takes a label ID and returns items including missing files. Continue with next_offset until null. All other actions modify the library."
