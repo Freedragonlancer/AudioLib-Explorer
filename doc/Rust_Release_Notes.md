@@ -16,6 +16,8 @@ Windows x64、Ryzen 7 9800X3D、100 万条合成记录。搜索命中全库的 `
 
 本次从上一个公开版本 1.7.5 升级。1.7.6 仅保留 Git 标签，未发布安装包。无需迁移业务库或重建已有音色索引。远程模式建议同步升级客户端和服务端，Docker 请替换镜像。
 
+[下载 1.7.7](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.7) · [1.7.7 发布记录](Rust_Release_1.7.7.md)
+
 # 1.7.6 仅保留标签
 
 程序 1.7.6 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
