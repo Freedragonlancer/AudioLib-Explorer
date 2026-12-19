@@ -59,6 +59,7 @@ export struct AudioRow {
     wave-state: int,
     wave: image,
 }
+export struct IndexCandidate { name: string, detail: string, count: string, depth: int, expanded: bool, has-children: bool, covered: bool }
 export struct FolderRow { id: string, name: string, count: string, path: string, depth: int, expanded: bool, has-children: bool }
 /// One declared library/album and how many present records carry it.
 export struct AlbumRow { id: string, name: string, count: string, cover: image }
@@ -1788,9 +1789,10 @@ export component AppWindow inherits Window {
     callback manage-timbre-scope(TimbreScope, bool);
     callback index-scope-action(int,string);
     callback add-index-scope(int);
+    callback toggle-index-folder(int);
     in property <int> index-picker;
     in property <string> index-picker-note;
-    in property <[TimbreScope]> index-candidates;
+    in property <[IndexCandidate]> index-candidates;
     in property <bool> index-all-warning;
     in property <bool> index-style-warning;
     in-out property <string> timbre-message;
@@ -9203,34 +9205,70 @@ main-scroll := ScrollView {
                     spacing: 6px * Theme.ui-scale;
                     filter := LineEdit { horizontal-stretch: 1; height: 30px * Theme.ui-scale;
                         input-label: root.chinese ? "筛选索引范围" : "Filter index scopes";
-                        placeholder-text: root.chinese ? "输入部分路径或专辑名，按回车筛选" : "Filter by path or album name and press Enter";
+                        placeholder-text: root.index-picker == 1
+                            ? (root.chinese ? "筛选目录名或路径，如 1_Boom/Dogs" : "Filter by folder or path, e.g. 1_Boom/Dogs")
+                            : (root.chinese ? "筛选音效库专辑标签" : "Filter by album tag");
                         accepted => {root.index-scope-action(root.index-picker,self.text);}
                     }
                     Action {label:root.chinese ? "筛选" : "Filter";width:76px * Theme.ui-scale;clicked=>{root.index-scope-action(root.index-picker,filter.text);}}
                 }
                 if root.index-picker-note != "": Text {text:root.index-picker-note;color:Theme.dim;font-size:Theme.font(11);wrap:word-wrap;}
                 ListView {
-                    vertical-stretch:1;
+                    vertical-stretch: 1; viewport-width: self.visible-width;
                     for item[i] in root.index-candidates: Rectangle {
                         height: 38px * Theme.ui-scale;
-                        background: mod(i,2)==0 ? Theme.trough : Theme.panel;
+                        background: row-hit.has-hover && item.has-children ? Theme.selected : mod(i,2)==0 ? Theme.trough : Theme.panel;
+                        row-hit := TouchArea {
+                            width: parent.width - 100px * Theme.ui-scale;
+                            accessible-role: button; accessible-enabled: item.has-children;
+                            accessible-label: item.name;
+                            accessible-action-default => { if item.has-children {root.toggle-index-folder(i);} }
+                            mouse-cursor: item.has-children ? pointer : default;
+                            clicked => {if item.has-children { root.toggle-index-folder(i); }}
+                            Tooltip { text: @markdown("\{item.detail}"); }
+                        }
                         HorizontalLayout {
-                            alignment:stretch; padding-left: 8px * Theme.ui-scale; padding-right: 6px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
-                            Rectangle {
-                                min-width:0px; horizontal-stretch:1;
-                                Text {text:item.identity;overflow:elide;color:Theme.ink;vertical-alignment:center;font-size:Theme.font(12);}
-                                TouchArea { Tooltip { text:@markdown("\{item.identity}"); } }
+                            padding-left: (10px + min(item.depth, 10) * 16px) * Theme.ui-scale;
+                            padding-right: 8px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                            if root.index-picker == 1: Rectangle {
+                                width: 12px * Theme.ui-scale;
+                                Image {
+                                    visible: item.has-children; width: parent.width; height: self.width;
+                                    y: (parent.height - self.height)/2;
+                                    source: item.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg");
+                                    image-fit: contain; colorize: item.expanded ? Theme.accent : Theme.dim;
+                                }
                             }
-                            Action {width:84px * Theme.ui-scale;
-                                property <bool> covered: root.sidebar-index-state(!item.folder,item.scope-id,item.identity,root.sidebar-index-epoch) != 0;
-                                enabled:!self.covered && root.sidebar-index-allowed;
-                                label:self.covered ? (root.chinese ? "已覆盖" : "Covered") : (root.chinese ? "添加" : "Add");
-                                clicked=>{root.add-index-scope(i);}
+                            Rectangle {
+                                width: 16px * Theme.ui-scale;
+                                Image { width: parent.width; height: self.width; y: (parent.height - self.height)/2; image-fit: contain;
+                                    source: root.index-picker == 1 ? @image-url("icons/folder.svg") : @image-url("icons/collection.svg");
+                                    colorize: item.covered ? Theme.accent : Theme.dim;
+                                }
+                            }
+                            Text {
+                                min-width: 0px; horizontal-stretch: 1; horizontal-alignment: left; vertical-alignment: center;
+                                text: item.name; overflow: elide; color: Theme.ink; font-size: Theme.font(12);
+                            }
+                            Text { text: item.count; color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center; }
+                            Rectangle {
+                                width: 80px * Theme.ui-scale;
+                                Action {
+                                    width: parent.width; height: 28px * Theme.ui-scale; y: (parent.height - self.height)/2;
+                                    enabled: !item.covered && root.sidebar-index-allowed && root.sidebar-index-enabled;
+                                    label: item.covered ? (root.chinese ? "已覆盖" : "Covered") : (root.chinese ? "添加" : "Add");
+                                    clicked => { root.add-index-scope(i); }
+                                }
                             }
                         }
                     }
                 }
-                Text {text:root.chinese ? "添加仅保存范围，点击「统一建库 / 续建」后开始处理。" : "Adding a scope does not start indexing. Choose Build / resume selected to begin.";color:Theme.dim;font-size:Theme.font(11);wrap:word-wrap;}
+                Text {
+                    text: root.index-picker == 1
+                        ? (root.chinese ? "添加父目录会包含全部子目录。添加后可统一建库或续建。" : "Adding a folder includes all subfolders. Build or resume after adding.")
+                        : (root.chinese ? "只显示音效库专辑标签，同名项已合并。添加后可统一建库或续建。" : "Only album tags are shown. Matching names are grouped. Build or resume after adding.");
+                    color: Theme.dim; font-size: Theme.font(11); wrap: word-wrap;
+                }
             }
         }
     }

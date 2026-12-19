@@ -759,8 +759,29 @@ fn child_timbre_sidebar() {
             .collect::<Vec<_>>(),
         16000,
     );
-    for name in ["bird", "cat", "dog"] {
-        std::fs::write(dir.join(format!("{name}.wav")), &signal).unwrap();
+    // Two distinct source tag spellings, plus one folder fallback with no album tag.
+    for (name, library) in [
+        ("bird", Some("Animal FX")),
+        ("cat", Some("ANIMAL  FX")),
+        ("dog", None),
+    ] {
+        let mut bytes = signal.clone();
+        if let Some(tag) = library {
+            let mut chunk = b"INFOIPRD".to_vec();
+            chunk.extend(((tag.len() + 1) as u32).to_le_bytes());
+            chunk.extend(tag.as_bytes());
+            chunk.push(0);
+            if !chunk.len().is_multiple_of(2) {
+                chunk.push(0);
+            }
+            let mut list = b"LIST".to_vec();
+            list.extend((chunk.len() as u32).to_le_bytes());
+            list.extend(chunk);
+            bytes.splice(36..36, list);
+            let len = (bytes.len() - 8) as u32;
+            bytes[4..8].copy_from_slice(&len.to_le_bytes());
+        }
+        std::fs::write(dir.join(format!("{name}.wav")), bytes).unwrap();
     }
     ScanService::new(db.clone())
         .scan(
@@ -912,11 +933,20 @@ fn child_timbre_sidebar() {
         wait_for(&f.ui, move || {
             weak.unwrap().get_index_candidates().row_count() > 0
         });
+        let candidates = f.ui.get_index_candidates();
+        assert_eq!(candidates.row_count(), 1);
+        let row = candidates.row_data(0).unwrap();
+        if kind == 2 {
+            assert_eq!(row.name.to_lowercase(), "animal fx");
+            assert_eq!(row.count.as_str(), "2");
+        }
+        assert!(!row.covered);
         f.ui.invoke_add_index_scope(0);
+        assert!(f.ui.get_index_candidates().row_data(0).unwrap().covered);
         assert!(!f.ui.get_index_command_pending());
     }
     f.ui.invoke_index_scope_action(0, "".into());
-    assert_eq!(f.ui.get_timbre_scopes().row_count(), 2);
+    assert_eq!(f.ui.get_timbre_scopes().row_count(), 3);
     f.ui.invoke_index_scope_action(3, "".into());
     assert!(!f.ui.get_sidebar_index_prompt().is_empty());
     assert!(!f.ui.get_index_all_warning());
@@ -933,7 +963,7 @@ fn child_timbre_sidebar() {
         .unwrap();
     assert_eq!(
         (progress.scope_count, progress.checked, progress.updated),
-        (2, 3, 0)
+        (3, 3, 0)
     );
     let rows = f.ui.get_timbre_scopes().iter().collect::<Vec<_>>();
     for row in rows {
