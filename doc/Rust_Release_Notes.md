@@ -10,6 +10,8 @@
 
 本次更新集中在桌面客户端，无需迁移数据库或重建索引。选择范围不会启动建库，也不会改写素材标签。没有专辑标签的素材可通过「+ 路径」添加。详见[以声搜声使用说明](https://github.com/Freedragonlancer/AudioLib-Explorer/blob/v1.7.5/doc/Rust_Timbre_Search.md)。
 
+[下载 1.7.5](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.5) · [1.7.5 发布记录](Rust_Release_1.7.5.md)
+
 # 1.7.4 多范围去重建库与 Style 128 传输优化
 
 程序 1.7.4 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
