@@ -1108,8 +1108,23 @@ fn child_timbre_search() {
         "{}",
         f.ui.get_timbre_message()
     );
+    let prior_stars = f.ui.get_timbre_stars();
+    let prior_links = f.ui.get_timbre_links();
     f.ui.invoke_timbre_rotate(0.8, 0.3);
     let stars = f.ui.get_timbre_stars();
+    assert_eq!(stars, prior_stars);
+    assert_eq!(prior_links, f.ui.get_timbre_links());
+    assert_eq!(prior_links.row_count(), n);
+    for star in stars.iter() {
+        for edge in prior_links.row_data(star.row as usize).unwrap().iter() {
+            assert_eq!((edge.x1, edge.y1), (star.px, star.py));
+            assert!(
+                stars.iter().any(
+                    |other| other.row != star.row && (edge.x2, edge.y2) == (other.px, other.py)
+                )
+            );
+        }
+    }
     let first = (0..n)
         .filter_map(|i| stars.row_data(i))
         .find(|s| s.row == 0)
@@ -1477,6 +1492,11 @@ fn child_assisted_timbre() {
     f.ui.invoke_match_filter_applied(true);
     f.ui.invoke_timbre_browse(0, "".into());
     assert_eq!(f.ui.get_timbre_rows().row_count(), 3);
+    let original_ids =
+        f.ui.get_timbre_rows()
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
     let first_id =
         f.ui.get_timbre_rows()
             .row_data(0)
@@ -1493,6 +1513,25 @@ fn child_assisted_timbre() {
     f.c.publish_favorite_row(&f.ui, first_id, true);
     assert_eq!(f.ui.get_timbre_rows().row_count(), 1);
     f.c.publish_favorite_row(&f.ui, first_id, false);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    let batch = original_ids
+        .iter()
+        .map(|id| (id.parse::<i64>().unwrap(), true))
+        .collect();
+    f.c.publish_match_favorites(&f.ui, &batch);
+    let applied = f.ui.get_timbre_rows();
+    assert_eq!(
+        applied.iter().map(|row| row.id).collect::<Vec<_>>(),
+        original_ids
+    );
+    assert!(applied.iter().all(|row| row.favorite));
+    f.c.publish_match_favorites(&f.ui, &batch);
+    assert_eq!(applied, f.ui.get_timbre_rows());
+    let removed = original_ids
+        .iter()
+        .map(|id| (id.parse::<i64>().unwrap(), false))
+        .collect();
+    f.c.publish_match_favorites(&f.ui, &removed);
     assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
     f.ui.invoke_match_filter_applied(true);
     assert_eq!(
@@ -1543,6 +1582,26 @@ fn child_assisted_timbre() {
     f.ui.invoke_timbre_action(0, 0);
     f.ui.invoke_timbre_action(6, 0);
     assert!(f.ui.get_timbre_scoped() && !f.ui.get_timbre_busy());
+    // A hidden favorite refresh must not start a projection or lose the drop
+    // which reopens the tab. The old results are discarded by that drop.
+    f.ui.set_match_filter_draft(crate::MatchFilterInput {
+        favorites: true,
+        ..Default::default()
+    });
+    f.ui.invoke_match_filter_applied(false);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    f.ui.invoke_timbre_action(31, 0);
+    assert!(f.ui.get_timbre_map());
+    f.ui.invoke_timbre_action(39, 0);
+    f.c.publish_match_favorites(&f.ui, &batch);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 2);
+    assert!(!f.ui.get_timbre_busy());
+    let incoming = f.root.join("next-reference.wav");
+    std::fs::write(&incoming, &signal).unwrap();
+    let references = f.ui.get_timbre_references().row_count();
+    f.ui.invoke_timbre_drop(incoming.display().to_string().into());
+    assert_eq!(f.ui.get_timbre_references().row_count(), references + 1);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
     f.ui.invoke_timbre_action(1, 0);
     f.ui.invoke_prepare_scan(0, dir.display().to_string().into());
     assert!(!f.ui.get_scan_dsp() && !f.ui.get_scan_style());

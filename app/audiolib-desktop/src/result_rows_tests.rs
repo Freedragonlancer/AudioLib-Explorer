@@ -235,6 +235,9 @@ fn gui_refresh_profile() {
     let controller = Controller::new(&ui, provider, engine.handle(), config, playback);
     ui.on_result_window_changed(|_, _| {});
     ui.window().set_size(slint::PhysicalSize::new(1600, 900));
+    if let Ok(theme) = std::env::var("AUDIOLIB_GUI_BENCHMARK_THEME") {
+        crate::theme::apply_theme(&ui, &theme);
+    }
     ui.show().unwrap();
     let files = (1..=2000)
         .map(|id| {
@@ -281,8 +284,12 @@ fn gui_refresh_profile() {
         total.sort_unstable();
         damage.sort_unstable();
         println!(
-            "{name} publish_us={} frame_us={} p95_us={} pixels={}",
-            publish[24], total[24], total[47], damage[24]
+            "{name} publish_us={} frame_us={} p95_us={} pixels={} over_60hz={}",
+            publish[24],
+            total[24],
+            total[47],
+            damage[24],
+            total.iter().filter(|&&us| us > 16_667).count()
         );
     };
     for count in [200, 1000] {
@@ -303,6 +310,7 @@ fn gui_refresh_profile() {
         ui.invoke_restore_result_window_viewport(-(i as f32) * ui.get_task_result_row_height());
     });
     assert!(ui.get_task_result_scroll_y() < -500.0);
+    controller.profile_match_refresh(&ui, &files, &mut measure);
     controller.shutdown();
     ui.hide().unwrap();
     let data = audiolib_audio::WaveformData {

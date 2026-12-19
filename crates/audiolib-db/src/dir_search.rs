@@ -916,13 +916,7 @@ pub(crate) fn search_with_ranking(
                 want,
                 visibility,
                 crate::search_cache::MAX_RANKED_IDS,
-                |query| {
-                    if terms.len() > 1 {
-                        collect_main(query)
-                    } else {
-                        Ok(None)
-                    }
-                },
+                collect_main,
             )?;
             produced.extend(hits);
             if let Some(ranked) = ranked {
@@ -1018,6 +1012,12 @@ pub(crate) fn search_with_ranking(
 /// prefix; the folder worker completes the canonical ordering when needed.
 pub(crate) struct MainScores(Vec<(i64, f64)>);
 
+impl From<crate::search_rank_parallel::RankedRows> for MainScores {
+    fn from(rows: crate::search_rank_parallel::RankedRows) -> Self {
+        Self(rows)
+    }
+}
+
 fn rank_order(a: &(i64, f64), b: &(i64, f64)) -> std::cmp::Ordering {
     a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0))
 }
@@ -1031,6 +1031,28 @@ impl MainScores {
     }
 }
 
+/// Small exceptions can be applied to the shared full-text ranking in memory.
+/// Keep non-binary and NULL flags out of Present, just like the SQL predicate.
+pub(crate) fn sparse_exclusions(
+    conn: &Connection,
+    visibility: FileVisibility,
+) -> Result<Option<HashSet<i64>>> {
+    match visibility {
+        FileVisibility::All => return Ok(Some(HashSet::new())),
+        FileVisibility::Missing => return Ok(None),
+        FileVisibility::Present => {}
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM audio_files INDEXED BY idx_audio_files_not_present WHERE missing IS NOT 0 LIMIT 8193"
+    ).map_err(db_error)?;
+    let excluded = stmt
+        .query_map([], |row| row.get(0))
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<HashSet<i64>>>()
+        .map_err(db_error)?;
+    Ok((excluded.len() <= 8192).then_some(excluded))
+}
+
 fn first_main_hits(
     conn: &Connection,
     query: &str,
@@ -1039,17 +1061,24 @@ fn first_main_hits(
     rank_limit: usize,
     collect_main: impl FnOnce(&str) -> Result<Option<crate::search_rank_parallel::RankedRows>>,
 ) -> Result<(Vec<DirHit>, Option<MainScores>)> {
-    let all_visible = visibility == FileVisibility::All
-        || (visibility == FileVisibility::Present
-            && !conn
-                .prepare_cached("SELECT 1 FROM audio_files INDEXED BY idx_audio_files_not_present WHERE missing IS NOT 0 LIMIT 1")
-                .map_err(db_error)?
-                .exists([])
-                .map_err(db_error)?);
-    if all_visible && let Some(scores) = collect_main(query)? {
-        let len = scores.len();
-        return Ok(main_prefix(scores, len, want));
+    let excluded = sparse_exclusions(conn, visibility)?;
+    if let Some(ref hidden) = excluded
+        && let Some(mut scores) = collect_main(query)?
+    {
+        let mut visible = scores.len();
+        if !hidden.is_empty() {
+            // Keep every score, including hidden rows, for the query-only cache.
+            visible = 0;
+            for i in 0..scores.len() {
+                if !hidden.contains(&scores[i].0) {
+                    scores.swap(visible, i);
+                    visible += 1;
+                }
+            }
+        }
+        return Ok(main_prefix(scores, visible, want));
     }
+    let all_visible = excluded.is_some_and(|set| set.is_empty());
     let visible = if all_visible {
         "1".to_owned()
     } else {
@@ -1472,6 +1501,16 @@ fn ancestor_has(set: &HashSet<i64>, index: &RunIdx, mut dir: i64) -> bool {
         }
     }
     false
+}
+
+/// Resolve existing audio IDs from the same pinned snapshot. Runs never cross
+/// another file's folder boundary. Holes in sparse runs contain no audio rows.
+pub(crate) fn folder_resolver(
+    conn: &Connection,
+    cache: &DirIndexCache,
+) -> Result<impl Fn(i64) -> Option<i64>> {
+    let index = load_index(conn, cache)?;
+    Ok(move |id| dir_of(&index, id))
 }
 
 fn dir_of(index: &RunIdx, id: i64) -> Option<i64> {

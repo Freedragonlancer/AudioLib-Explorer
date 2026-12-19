@@ -270,6 +270,9 @@ impl Controller {
         });
     }
     pub(super) fn show_stars(self: &Arc<Self>, ui: &AppWindow) {
+        if !ui.get_timbre_visible() || ui.get_timbre_busy() {
+            return;
+        }
         let mut session = self.timbre.state.lock().unwrap();
         if session.results.is_empty() || session.projection.is_some() {
             return;
@@ -341,7 +344,10 @@ impl Controller {
             let mut px = u * scale;
             let mut py = v * scale;
             for k in 1..=120 {
-                if stars.iter().all(|s| (s.px - px).hypot(s.py - py) > 0.092) {
+                if stars.iter().all(|s| {
+                    let (dx, dy) = (s.px - px, s.py - py);
+                    dx * dx + dy * dy > 0.092 * 0.092
+                }) {
                     break;
                 }
                 let (sin, cos) = (k as f32 * 2.39996).sin_cos();
@@ -357,25 +363,44 @@ impl Controller {
                 kind,
             });
         }
-        let mut links = vec![];
+        // Group by result row before the depth sort. Hover and selection use
+        // the original row identity even when stars cross on screen.
+        let mut links = Vec::with_capacity(map.nodes.len());
         for (i, node) in map.nodes.iter().enumerate() {
             let a = &stars[i];
-            for (k, &j) in node.neighbors.iter().enumerate() {
+            let mut edges = Vec::with_capacity(node.neighbors.len());
+            for &j in &node.neighbors {
                 let b = &stars[j];
-                links.push(TimbreLink {
-                    a: a.row,
-                    b: b.row,
+                edges.push(TimbreLink {
                     x1: a.px,
                     y1: a.py,
                     x2: b.px,
                     y2: b.py,
-                    near: k == 0,
                 });
             }
+            links.push(ModelRc::new(VecModel::from(edges)));
         }
         drop(session);
         stars.sort_by(|a, b| a.depth.total_cmp(&b.depth));
-        ui.set_timbre_links(ModelRc::new(VecModel::from(links)));
-        ui.set_timbre_stars(ModelRc::new(VecModel::from(stars)));
+        if let Some(new) = replace_rows(&ui.get_timbre_links(), links) {
+            ui.set_timbre_links(new);
+        }
+        if let Some(new) = replace_rows(&ui.get_timbre_stars(), stars) {
+            ui.set_timbre_stars(new);
+        }
+    }
+}
+
+// Keep Slint delegates alive while rotating a fixed projection.
+fn replace_rows<T: Clone + 'static>(current: &ModelRc<T>, next: Vec<T>) -> Option<ModelRc<T>> {
+    if let Some(model) = current.as_any().downcast_ref::<VecModel<T>>()
+        && model.row_count() == next.len()
+    {
+        for (i, row) in next.into_iter().enumerate() {
+            model.set_row_data(i, row);
+        }
+        None
+    } else {
+        Some(ModelRc::new(VecModel::from(next)))
     }
 }

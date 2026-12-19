@@ -1,5 +1,14 @@
 # Rust 验证报告
 
+## 全范围搜索与以声搜声刷新（2026-12-19）
+
+基于 `a6d47ea`。Windows x64、Ryzen 7 9800X3D、Rust 1.97.1 MSVC、SQLite FTS5。基准使用隔离的 1,000,000 条合成记录，未清空操作系统页缓存。目标为 **P95 latency <500ms for 1M+ records**。
+
+- `search-benchmark --existing-db <已建路径索引的合成库> --first-only --request-file <用例>` 使用 release 构建。`all` 范围按 `explosion`、`metal`、`door outdoor`、`发动机` 的顺序循环 25 次，每次新建只读 provider，先取 200 条再统计目录，计时不含打开库。100 次均未命中排名缓存。合计 P50 147.35 ms、P95 234.37 ms、最慢 266.85 ms。该库只有根目录，逐次与主字段结果核对首屏 ID、顺序和目录计数。另跑常规 100 次基准，65 次命中缓存，P95 122.80 ms。
+- 另一份百万库把 10,000 条记录移入 `metal-shutter` 子目录。`metal` 命中 1,000,000 条，重合项没有重复计数。`shutter` 的纯路径与全部范围都命中 10,000 条，`shutter explosion` 的混合命中为 1,000 条。五类查询各测三次，取页和统计合计最慢 186.32 ms。
+- 路径索引未就绪时，全部范围的取页和目录统计均回退到主字段。`metal`、`explosion` 各五次新 provider，合计 P95 275.63 ms。先前核对程序在取页后仍计算全范围目录统计，单次 `explosion` 核对约 179 秒，此次目录统计五次最慢 55.89 ms。原耗时仅属于核对步骤。
+- 桌面使用 ASIO 优化测试构建。`million_record_gui_navigation_benchmark` 每组十个新进程，计时到首屏和目录模型均已发布。`metal` 命中全库，原版 P95 1169.15 ms。该测试随后展开和折叠 20,001 个合成目录节点，并检查取消后的替换查询。每次独立验证结果 ID、准确总数和目录计数。
+
 ## 搜索视图切换与 Agent 桌面上下文（2026-12-19）
 
 基于 `6163a88`，Windows x64、Rust 1.97.1 MSVC，使用已校验的 ASIO SDK。格式、桌面端和 CLI 全目标严格 Clippy、CLI 的 `discovery_validation_and_skill` 均通过。桌面定向回归通过 25 项，另用本机 Style 128 模型在 CPU 上通过联合建库暂停与恢复测试。
