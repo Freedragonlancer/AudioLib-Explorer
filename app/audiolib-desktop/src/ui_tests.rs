@@ -1385,15 +1385,44 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
         if chinese {
             ui.set_sidebar_index_ready(true);
             ui.set_sidebar_index_enabled(true);
-            ui.set_index_candidates(ModelRc::new(VecModel::from(vec![crate::TimbreScope {
-                folder: true,
-                scope_id: "17".into(),
-                identity: "/Library/Foley/Footsteps".into(),
-                inherited: false,
-            }])));
+            let folder = |name: &str, depth, expanded, has_children, covered, n: &str| {
+                crate::IndexCandidate {
+                    name: name.into(),
+                    detail: name.into(),
+                    count: n.into(),
+                    depth,
+                    expanded,
+                    has_children,
+                    covered,
+                }
+            };
+            ui.set_index_candidates(ModelRc::new(VecModel::from(vec![
+                folder("1_Articulated_Foley", 0, false, true, false, "21663"),
+                folder("1_Boom", 0, true, true, false, "80562"),
+                folder("Alien Life", 1, false, true, false, "488"),
+                folder("Dogs", 1, true, true, true, "805"),
+                folder("Barks", 2, false, false, true, "47"),
+                folder("Growls", 2, false, false, true, "66"),
+                folder("Earthquakes", 1, false, false, false, "218"),
+                folder("1_Cinetools Collection", 0, false, true, false, "19457"),
+            ])));
             ui.set_index_picker(1);
             paint();
             crate::ui_scale_tests::save_snapshot(&ui, "scope-picker.png");
+            let toggled = Rc::new(RefCell::new(Vec::new()));
+            let hits = toggled.clone();
+            ui.on_toggle_index_folder(move |i| hits.borrow_mut().push(i));
+            click_label(&ui, "Alien Life");
+            assert_eq!(toggled.borrow().as_slice(), &[2]);
+            ui.set_index_candidates(ModelRc::new(VecModel::from(vec![
+                folder("BOOM Library · Dogs",0,false,false,true,"805"),
+                folder("Foley · 布料与脚步",0,false,false,false,"276"),
+                folder("Éléments Naturels",0,false,false,false,"91"),
+                folder("Field Recordings · Long album name with several recording sessions and detailed collection notes for a very narrow window",0,false,false,false,"38"),
+            ])));
+            ui.set_index_picker(2);
+            paint();
+            crate::ui_scale_tests::save_snapshot(&ui, "scope-albums.png");
             ui.set_index_picker(0);
             ui.set_index_all_warning(true);
             ui.set_sidebar_index_prompt("全库 · 所有可访问的目录和专辑".into());
