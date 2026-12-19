@@ -378,6 +378,91 @@ fn first_all_page_retains_unseen_and_missing_hits_for_folder_navigation() {
 }
 
 #[test]
+fn facets_without_a_page_preserve_main_mixed_and_path_order_and_sparse_visibility() {
+    use audiolib_core::FileVisibility;
+    let (temp, provider) = fixture();
+    let conn = Connection::open(temp.path().join("scope.db")).unwrap();
+    audiolib_db::register_library_functions(&conn).unwrap();
+    // ID 2 is also a path match. It must not reappear in the directory tail.
+    conn.execute_batch(
+        "UPDATE audio_files SET missing=1 WHERE id=2;
+        UPDATE audio_files SET folder_id=NULL WHERE id=5;",
+    )
+    .unwrap();
+    provider.rebuild_directory_search().unwrap();
+    for query in ["shutter", "corridor", "corridor shutter", "metal"] {
+        for visibility in [
+            FileVisibility::Present,
+            FileVisibility::All,
+            FileVisibility::Missing,
+        ] {
+            let mut lookup = request(SearchScope::All, query);
+            lookup.filters.visibility = visibility;
+            let folders = provider.search_folders(&lookup).unwrap();
+            let revision = provider.search_revision().unwrap().unwrap();
+            let total = provider.completed_search_total(&lookup, revision).unwrap();
+            // Every fixture file is 24 bit. This forces the independent SQL plan.
+            let mut sql = lookup.clone();
+            sql.filters.bit_depth = Some(24);
+            let expected = provider.search(&sql).unwrap();
+            assert_eq!(total, expected.total_count);
+            let assigned = expected
+                .results
+                .iter()
+                .filter(|f| f.folder_id.is_some())
+                .map(|f| f.id)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                folders
+                    .iter()
+                    .find(|f| f.id == 1)
+                    .map_or(0, |f| f.file_count),
+                assigned.len() as u64
+            );
+            lookup.folder_id = Some(1);
+            let cached = provider.search(&lookup).unwrap();
+            assert!(cached.cache_hit);
+            assert_eq!(
+                cached.results.iter().map(|f| f.id).collect::<Vec<_>>(),
+                assigned,
+                "{query} {visibility:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dirty_directory_facets_follow_the_page_fallback_and_resume_after_rebuild() {
+    let (temp, provider) = fixture();
+    let all = request(SearchScope::All, "corridor");
+    let path = request(SearchScope::Path, "corridor");
+    let main = request(SearchScope::Main, "corridor");
+    assert!(!provider.search_folders(&path).unwrap().is_empty());
+    let conn = Connection::open(temp.path().join("scope.db")).unwrap();
+    audiolib_db::register_library_functions(&conn).unwrap();
+    conn.execute(
+        "UPDATE folders SET folder_name='Corridor new' WHERE id=2",
+        [],
+    )
+    .unwrap();
+    assert!(!provider.path_search_ready().unwrap());
+    assert!(provider.search_folders(&path).unwrap().is_empty());
+    assert_eq!(ids(&provider, &all), ids(&provider, &main));
+    let counts = |q: &SearchRequest| {
+        provider
+            .search_folders(q)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.id, f.file_count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(counts(&all), counts(&main));
+    provider.rebuild_directory_search().unwrap();
+    assert!(!counts(&path).is_empty());
+    assert_ne!(counts(&all), counts(&main));
+}
+
+#[test]
 fn completed_directory_counts_filter_the_ranked_hits_and_expire_on_writes() {
     let (_temp, provider) = fixture();
     for (scope, query) in [

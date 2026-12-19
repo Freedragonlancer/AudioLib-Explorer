@@ -3294,12 +3294,12 @@ impl Controller {
             if let Some(receipt) = receipt {
                 receipt.finish(&result);
             }
-            let match_favorites =
-                if result.is_ok() && matches!(operation, LibraryOperation::Theme(_)) {
-                    c.match_favorites(&provider)
-                } else {
-                    Vec::new()
-                };
+            let match_favorites = match &operation {
+                LibraryOperation::Theme(change) if result.is_ok() => {
+                    c.match_favorites(&provider, change)
+                }
+                _ => Default::default(),
+            };
             progress.stage(
                 "refreshing_view",
                 "正在刷新音效库视图…",
@@ -3429,9 +3429,7 @@ impl Controller {
                             },
                         );
                         if let LibraryOperation::Theme(change) = &operation {
-                            for (id, favorite) in match_favorites {
-                                c2.publish_match_favorite(&ui, id, favorite);
-                            }
+                            c2.publish_match_favorites(&ui, &match_favorites);
                             c2.theme_feedback(&ui, change, &ui.get_management_report());
                         }
                         if matches!(operation, LibraryOperation::Rate(_)) {
@@ -5015,7 +5013,11 @@ impl Controller {
     /// Annotation saves do not affect the unfiltered result order or folder counts.
     /// Refresh dependent searches, otherwise publish the confirmed row in place.
     fn publish_metadata_update(self: &Arc<Self>, ui: &AppWindow, saved: &AudioFile) {
-        self.update_match_file(ui, saved.id, |file| file.clone_from(saved));
+        self.update_match_files(
+            ui,
+            |file| file.id == saved.id,
+            |file| file.clone_from(saved),
+        );
         let request = self.request.lock().unwrap().clone();
         let pending_page = self
             .search_publication

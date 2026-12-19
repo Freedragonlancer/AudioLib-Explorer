@@ -302,8 +302,19 @@ impl Controller {
 
     // A label operation can target a match outside the normal search page. Refresh
     // from the committed provider while the library write gate is still held.
-    pub(in crate::controller) fn match_favorites(&self, db: &SqliteProvider) -> Vec<(i64, bool)> {
-        let ids = self
+    pub(in crate::controller) fn match_favorites(
+        &self,
+        db: &SqliteProvider,
+        change: &audiolib_core::design_theme::ThemeChange,
+    ) -> HashMap<i64, bool> {
+        use audiolib_core::design_theme::ThemeChange;
+        if matches!(
+            change,
+            ThemeChange::Create { .. } | ThemeChange::Rename { .. }
+        ) {
+            return HashMap::new();
+        }
+        let mut ids = self
             .timbre
             .state
             .lock()
@@ -313,6 +324,17 @@ impl Controller {
             .iter()
             .map(|e| e.file.id)
             .collect::<HashSet<_>>();
+        if let ThemeChange::Add { ids: changed, .. } | ThemeChange::Remove { ids: changed, .. } =
+            change
+        {
+            let mut affected = HashSet::new();
+            for id in changed {
+                if ids.contains(id) {
+                    affected.insert(*id);
+                }
+            }
+            ids = affected;
+        }
         ids.into_iter()
             .filter_map(|id| db.get_audio(id).ok().map(|f| (id, f.favorite)))
             .collect()
@@ -324,13 +346,37 @@ impl Controller {
         id: i64,
         favorite: bool,
     ) {
-        self.update_match_file(ui, id, |file| file.favorite = favorite);
+        self.update_match_files(
+            ui,
+            |file| file.id == id && file.favorite != favorite,
+            |file| file.favorite = favorite,
+        );
     }
 
-    pub(in crate::controller) fn update_match_file(
+    pub(in crate::controller) fn publish_match_favorites(
         self: &Arc<Self>,
         ui: &AppWindow,
-        id: i64,
+        favorites: &HashMap<i64, bool>,
+    ) {
+        if !favorites.is_empty() {
+            self.update_match_files(
+                ui,
+                |file| {
+                    favorites
+                        .get(&file.id)
+                        .is_some_and(|&new| new != file.favorite)
+                },
+                |file| file.favorite = favorites[&file.id],
+            );
+        }
+    }
+
+    // Apply a committed change to every interval and parked inspector before
+    // publishing. A batch can invalidate the list and projection at most once.
+    pub(in crate::controller) fn update_match_files(
+        self: &Arc<Self>,
+        ui: &AppWindow,
+        affected: impl Fn(&AudioFile) -> bool,
         update: impl Fn(&mut AudioFile),
     ) {
         let mut state = self.timbre.state.lock().unwrap();
@@ -343,22 +389,22 @@ impl Controller {
         } = &mut *state;
         for view in [text_view, sound_view].into_iter().flatten() {
             if let Some(file) = &mut view.file
-                && file.id == id
+                && affected(file)
             {
                 update(file);
             }
         }
         let mut changed = false;
-        let mut favorite = None;
-        for entry in browser.entries.iter_mut().filter(|e| e.file.id == id) {
+        let mut favorites = HashMap::new();
+        for entry in browser.entries.iter_mut().filter(|e| affected(&e.file)) {
             let included = workspace::matches_file(filters, &entry.file);
+            let favorite = entry.file.favorite;
             update(&mut entry.file);
             changed |= included != workspace::matches_file(filters, &entry.file);
-            favorite = Some(entry.file.favorite);
+            if favorite != entry.file.favorite {
+                favorites.insert(entry.file.id, entry.file.favorite);
+            }
         }
-        let Some(favorite) = favorite else {
-            return;
-        };
         if changed {
             self.timbre.sequence.fetch_add(1, Ordering::AcqRel);
             state.cancel.store(true, Ordering::Release);
@@ -370,9 +416,12 @@ impl Controller {
             }
             return;
         }
+        if favorites.is_empty() {
+            return;
+        }
         let rows = ui.get_timbre_rows();
         for (index, hit) in state.results.iter().enumerate() {
-            if hit.id == id
+            if let Some(&favorite) = favorites.get(&hit.id)
                 && let Some(mut row) = rows.row_data(index)
                 && row.favorite != favorite
             {

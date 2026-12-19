@@ -12,6 +12,9 @@ use audiolib_remote::style::Target;
 mod manager;
 #[path = "timbre/references.rs"]
 mod references;
+#[cfg(test)]
+#[path = "timbre/refresh_tests.rs"]
+mod refresh_tests;
 #[path = "timbre/sidebar.rs"]
 mod sidebar;
 #[path = "timbre/stars.rs"]
@@ -187,6 +190,17 @@ impl Controller {
         }
         ui.set_timbre_tab_open(true);
         ui.set_timbre_visible(true);
+        if ui.get_timbre_map() {
+            // Reopening may be part of dropping a new reference or starting a
+            // different search. Let that action replace the parked results
+            // before a deferred projection can take the busy flag.
+            let c = self.clone();
+            post(self.ui.clone(), move |ui| {
+                if c.available() && ui.get_timbre_map() {
+                    c.show_stars(&ui);
+                }
+            });
+        }
         // Keep a requested restriction checked even if the text tab lost its selection.
         // selected_scope will require a new selection before searching or building.
         self.deploy_style(ui, 0, String::new());
