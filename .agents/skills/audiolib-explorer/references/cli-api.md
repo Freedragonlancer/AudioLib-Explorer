@@ -42,7 +42,7 @@
 {
   "source": "<source>",
   "folder_id": 42,
-  "references": [{"path": "D:/Ref/door.wav", "start_frame": 12000, "end_frame": 48000}],
+  "references": [{"path": "<authorized-wav-path>", "start_frame": 12000, "end_frame": 48000}],
   "channel": "auto",
   "keyword": "metal latch",
   "limit": 6
