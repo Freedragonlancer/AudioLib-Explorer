@@ -3,6 +3,9 @@
 use super::*;
 use audiolib_core::config::{TimbreSelections, TimbreSidebar};
 use std::collections::BTreeSet;
+#[path = "picker.rs"]
+mod picker;
+use picker::{Picker, PickerModel};
 
 #[derive(Default)]
 pub(super) struct Sidebar {
@@ -10,7 +13,7 @@ pub(super) struct Sidebar {
     library: String,
     prompt: Option<Choice>,
     plan: Option<Vec<Choice>>,
-    picker_epoch: u64,
+    picker_cancel: Arc<AtomicBool>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -108,10 +111,11 @@ impl Controller {
             state.library = library;
             state.prompt = None;
             state.plan = None;
-            state.picker_epoch = state.picker_epoch.wrapping_add(1);
+            state.picker_cancel.store(true, Ordering::Release);
         }
         ui.set_sidebar_index_prompt("".into());
         ui.set_index_picker(0);
+        ui.set_index_candidates(Default::default());
         ui.set_index_all_warning(false);
         ui.set_index_style_warning(false);
         self.refresh_index_marks(ui);
@@ -127,7 +131,17 @@ impl Controller {
             .cloned()
             .unwrap_or_default();
         drop(state);
-        let marks = Marks::new(selected);
+        let marks = Arc::new(Marks::new(selected));
+        if let Some(model) = ui
+            .get_index_candidates()
+            .as_any()
+            .downcast_ref::<PickerModel>()
+        {
+            ui.set_index_candidates(ModelRc::new(PickerModel {
+                data: model.data.clone(),
+                marks: marks.clone(),
+            }));
+        }
         let scopes = [
             (false, &marks.selected.folders),
             (true, &marks.selected.albums),
@@ -155,27 +169,33 @@ impl Controller {
     }
 
     pub(super) fn set_sidebar_choice(&self, ui: &AppWindow, choice: Choice, active: bool) {
+        self.set_sidebar_choices(ui, vec![choice], active);
+    }
+
+    fn set_sidebar_choices(&self, ui: &AppWindow, choices: Vec<Choice>, active: bool) {
         let mut state = self.timbre.sidebar.lock().unwrap();
-        if state.library != choice.library || state.library.is_empty() {
+        if choices.is_empty()
+            || state.library.is_empty()
+            || choices.iter().any(|c| c.library != state.library)
+        {
             return;
         }
-        let selections = state
-            .prefs
-            .libraries
-            .entry(choice.library.clone())
-            .or_default();
-        let entries = if choice.album {
-            &mut selections.albums
-        } else {
-            &mut selections.folders
-        };
-        if active {
-            entries.insert(choice.id, choice.identity);
-        } else {
-            entries.remove(&choice.id);
-            if selections.albums.is_empty() && selections.folders.is_empty() {
-                state.prefs.libraries.remove(&choice.library);
+        let library = state.library.clone();
+        let selections = state.prefs.libraries.entry(library.clone()).or_default();
+        for choice in choices {
+            let entries = if choice.album {
+                &mut selections.albums
+            } else {
+                &mut selections.folders
+            };
+            if active {
+                entries.insert(choice.id, choice.identity);
+            } else {
+                entries.remove(&choice.id);
             }
+        }
+        if selections.folders.is_empty() && selections.albums.is_empty() {
+            state.prefs.libraries.remove(&library);
         }
         drop(state);
         self.refresh_index_marks(ui);
@@ -197,6 +217,23 @@ impl Controller {
             c.scope_action(&ui, kind, query.to_string());
         });
         let c = self.clone();
+        ui.on_toggle_index_folder(move |row| {
+            let Some(ui) = c.ui.upgrade() else { return };
+            if ui.get_index_picker() != 1 || !ui.get_timbre_visible() || !c.available() {
+                return;
+            }
+            let candidates = ui.get_index_candidates();
+            let Some(model) = candidates.as_any().downcast_ref::<PickerModel>() else {
+                return;
+            };
+            if let Some(data) = usize::try_from(row).ok().and_then(|i| model.data.toggle(i)) {
+                ui.set_index_candidates(ModelRc::new(PickerModel {
+                    data: Arc::new(data),
+                    marks: model.marks.clone(),
+                }));
+            }
+        });
+        let c = self.clone();
         ui.on_add_index_scope(move |row| {
             let Some(ui) = c.ui.upgrade() else { return };
             if !c.available()
@@ -207,36 +244,15 @@ impl Controller {
             {
                 return;
             }
-            let Some(item) = usize::try_from(row)
-                .ok()
-                .and_then(|i| ui.get_index_candidates().row_data(i))
-            else {
+            let candidates = ui.get_index_candidates();
+            let Some(model) = candidates.as_any().downcast_ref::<PickerModel>() else {
                 return;
             };
-            let Some(id) = item.scope_id.parse::<i64>().ok().filter(|id| *id > 0) else {
+            let Ok(row) = usize::try_from(row) else {
                 return;
             };
-            if ui.invoke_sidebar_index_state(
-                !item.folder,
-                item.scope_id.clone(),
-                item.identity.clone(),
-                ui.get_sidebar_index_epoch(),
-            ) != 0
-            {
-                return;
-            }
             let library = c.timbre.sidebar.lock().unwrap().library.clone();
-            c.set_sidebar_choice(
-                &ui,
-                Choice {
-                    library,
-                    album: !item.folder,
-                    id,
-                    identity: item.identity.to_string(),
-                },
-                true,
-            );
-            // Leave the picker open for multi-add. Visible rows re-evaluate the sidebar epoch.
+            c.set_sidebar_choices(&ui, model.choices(row, &library), true);
         });
         let c = self.clone();
         ui.on_manage_timbre_scope(move |scope, resume| {
@@ -347,12 +363,15 @@ impl Controller {
         {
             return;
         }
-        let epoch = {
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
             let mut state = self.timbre.sidebar.lock().unwrap();
-            state.picker_epoch = state.picker_epoch.wrapping_add(1);
-            state.picker_epoch
-        };
-        ui.set_index_picker(0);
+            state.picker_cancel.store(true, Ordering::Release);
+            state.picker_cancel = cancel.clone();
+        }
+        if !matches!(kind, 1 | 2) {
+            ui.set_index_picker(0);
+        }
         ui.set_index_candidates(Default::default());
         if matches!(kind, 3..=5) {
             let choices = if kind == 3 {
@@ -398,56 +417,58 @@ impl Controller {
         ui.set_index_picker_note(self.localized("读取音效库…", "Reading library…"));
         let db = self.provider();
         let app = self.clone();
-        let q = query.trim().to_lowercase();
+        let server = self.remote_read_only();
         std::thread::spawn(move || {
             let request = audiolib_core::SearchRequest::default();
-            let entries = if kind == 1 {
-                db.search_folders(&request)
-                    .map(|rows| rows.into_iter().map(|f| (f.id, f.path)).collect::<Vec<_>>())
+            let data = if kind == 1 {
+                db.search_folders_cancellable(&request, cancel.clone())
+                    .map(|mut rows| {
+                        app.hide_removed_folders(&mut rows);
+                        Picker::folders(rows, server, &query)
+                    })
             } else {
-                db.album_facets(&request).map(|rows| {
-                    rows.into_iter()
-                        .map(|f| (f.album.id, f.album.name))
-                        .collect()
-                })
+                db.album_facets_cancellable(&request, cancel.clone())
+                    .map(|rows| Picker::albums(rows, &query))
             };
-            let rows = entries.map(|mut entries| {
-                entries.retain(|(_, name)| q.is_empty() || name.to_lowercase().contains(&q));
-                entries.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
-                let n = entries.len();
-                (n, entries)
-            });
+            if cancel.load(Ordering::Acquire) {
+                return;
+            }
             let c = app.clone();
             post(app.ui.clone(), move |ui| {
                 if !c.available()
                     || !Arc::ptr_eq(&db, &c.provider())
-                    || epoch != c.timbre.sidebar.lock().unwrap().picker_epoch
+                    || cancel.load(Ordering::Acquire)
                     || ui.get_index_picker() != kind
                 {
                     return;
                 }
-                match rows {
-                    Ok((n, entries)) => {
-                        let choices = entries
-                            .into_iter()
-                            .map(|(id, name)| {
-                                let scope_id = slint::SharedString::from(id.to_string());
-                                let identity = slint::SharedString::from(name);
-                                let inherited = false;
-                                crate::TimbreScope {
-                                    folder: kind == 1,
-                                    scope_id,
-                                    identity,
-                                    inherited,
-                                }
-                            })
-                            .collect::<Vec<_>>();
-                        ui.set_index_candidates(ModelRc::new(VecModel::from(choices)));
-                        ui.set_index_picker_note(if n == 0 {
-                            c.localized("未找到匹配项", "No matches")
+                match data {
+                    Ok(data) => {
+                        let state = c.timbre.sidebar.lock().unwrap();
+                        let selected = state
+                            .prefs
+                            .libraries
+                            .get(&state.library)
+                            .cloned()
+                            .unwrap_or_default();
+                        drop(state);
+                        let model = PickerModel {
+                            data: Arc::new(data),
+                            marks: Arc::new(Marks::new(selected)),
+                        };
+                        ui.set_index_picker_note(if model.row_count() == 0 {
+                            if kind == 2 {
+                                c.localized(
+                                    "未找到有效的音效库专辑标签，可改用路径添加。",
+                                    "No matching album tags. Try adding a folder.",
+                                )
+                            } else {
+                                c.localized("未找到匹配的目录", "No matching folders")
+                            }
                         } else {
                             Default::default()
                         });
+                        ui.set_index_candidates(ModelRc::new(model));
                     }
                     Err(e) => ui.set_index_picker_note(e.to_string().into()),
                 }

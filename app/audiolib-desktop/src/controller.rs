@@ -675,6 +675,48 @@ struct FolderIndex {
 }
 
 impl FolderIndex {
+    fn visible(&self, expanded: &HashSet<i64>) -> Vec<VisibleFolder> {
+        let mut visible = Vec::new();
+        fn visit(
+            children: &FolderChildren,
+            parent: Option<i64>,
+            depth: usize,
+            expanded: &HashSet<i64>,
+            visible: &mut Vec<VisibleFolder>,
+            seen: &mut HashSet<i64>,
+        ) {
+            if depth > 64 {
+                return;
+            }
+            for folder in children.get(&parent).into_iter().flatten() {
+                if !seen.insert(folder.id) {
+                    continue;
+                }
+                let has_children = children.contains_key(&Some(folder.id));
+                visible.push((folder.clone(), depth, has_children));
+                if expanded.contains(&folder.id) {
+                    visit(
+                        children,
+                        Some(folder.id),
+                        depth + 1,
+                        expanded,
+                        visible,
+                        seen,
+                    );
+                }
+            }
+        }
+        visit(
+            &self.children,
+            None,
+            0,
+            expanded,
+            &mut visible,
+            &mut HashSet::new(),
+        );
+        visible
+    }
+
     // Breadcrumbs can outlive the matching facets. Follow only edges from the
     // currently displayed tree, including the filtered server removal overlay.
     fn contains_path(&self, crumbs: &[Folder]) -> bool {
@@ -6054,44 +6096,7 @@ impl Controller {
                     children,
                 })
             };
-            let mut visible = Vec::new();
-            fn visit(
-                children: &FolderChildren,
-                parent: Option<i64>,
-                depth: usize,
-                expanded: &HashSet<i64>,
-                visible: &mut Vec<VisibleFolder>,
-                seen: &mut HashSet<i64>,
-            ) {
-                if depth > 64 {
-                    return;
-                }
-                for folder in children.get(&parent).into_iter().flatten() {
-                    if !seen.insert(folder.id) {
-                        continue;
-                    }
-                    let has_children = children.contains_key(&Some(folder.id));
-                    visible.push((folder.clone(), depth, has_children));
-                    if expanded.contains(&folder.id) {
-                        visit(
-                            children,
-                            Some(folder.id),
-                            depth + 1,
-                            expanded,
-                            visible,
-                            seen,
-                        );
-                    }
-                }
-            }
-            visit(
-                &index.children,
-                None,
-                0,
-                &expanded,
-                &mut visible,
-                &mut HashSet::new(),
-            );
+            let visible = index.visible(&expanded);
             if c.tree_generation.load(Ordering::Acquire) != generation {
                 return;
             }
