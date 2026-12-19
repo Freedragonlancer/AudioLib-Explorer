@@ -12,12 +12,17 @@ use audiolib_remote::style::Target;
 mod manager;
 #[path = "timbre/references.rs"]
 mod references;
+#[cfg(test)]
+#[path = "timbre/refresh_tests.rs"]
+mod refresh_tests;
 #[path = "timbre/sidebar.rs"]
 mod sidebar;
 #[path = "timbre/stars.rs"]
 mod stars;
 #[path = "timbre/tab.rs"]
 mod tab;
+#[path = "timbre/workspace.rs"]
+mod workspace;
 
 #[derive(Default)]
 pub(super) struct Runtime {
@@ -33,6 +38,10 @@ pub(super) struct Runtime {
 }
 #[derive(Default)]
 struct Session {
+    text_view: Option<workspace::View>,
+    sound_view: Option<workspace::View>,
+    filters: SearchFilters,
+    query: Option<serde_json::Value>,
     provider: Weak<SqliteProvider>,
     pinned: Option<sidebar::Choice>,
     cancel: Arc<AtomicBool>,
@@ -59,6 +68,8 @@ impl Session {
     }
     fn clear_results(&mut self, ui: &AppWindow) {
         self.browser = tab::Matches::default();
+        self.query = None;
+        ui.set_match_list_y(0.);
         ui.set_timbre_total(0);
         ui.set_timbre_folders(ModelRc::default());
         ui.set_timbre_albums(ModelRc::default());
@@ -95,7 +106,9 @@ impl Controller {
             ));
             return;
         }
-        self.timbre_open(ui);
+        if !self.timbre_open(ui) {
+            return;
+        }
         ui.set_index_command_pending(true);
         self.index_command(Action::Build, Scope::default(), Some(session), style, None);
     }
@@ -119,6 +132,10 @@ impl Controller {
             ui.set_reference_draft(Default::default());
             ui.set_timbre_visible(false);
             ui.set_timbre_tab_open(false);
+            ui.set_match_filter_draft(Default::default());
+            ui.set_match_filter_error("".into());
+            ui.set_match_filter_count(0);
+            ui.set_match_scope_changed(false);
             ui.set_sidebar_index_target("".into());
             ui.set_timbre_busy(false);
             ui.set_timbre_indexing(false);
@@ -146,9 +163,9 @@ impl Controller {
             state.summary(&ui);
         }
     }
-    fn timbre_open(self: &Arc<Self>, ui: &AppWindow) {
+    fn timbre_open(self: &Arc<Self>, ui: &AppWindow) -> bool {
         if !self.available() {
-            return;
+            return false;
         }
         let db = self.provider();
         if !self
@@ -163,6 +180,9 @@ impl Controller {
             self.timbre.state.lock().unwrap().provider = Arc::downgrade(&db);
         }
         if !ui.get_timbre_visible() {
+            if !self.enter_match_tab(ui) {
+                return false;
+            }
             self.timbre
                 .overview_generation
                 .fetch_add(1, Ordering::AcqRel);
@@ -170,17 +190,23 @@ impl Controller {
         }
         ui.set_timbre_tab_open(true);
         ui.set_timbre_visible(true);
-        if ui.get_sidebar_index_target().is_empty() && ui.get_selected_folder_id().is_empty() {
-            ui.set_timbre_scoped(false);
+        if ui.get_timbre_map() {
+            // Reopening may be part of dropping a new reference or starting a
+            // different search. Let that action replace the parked results
+            // before a deferred projection can take the busy flag.
+            let c = self.clone();
+            post(self.ui.clone(), move |ui| {
+                if c.available() && ui.get_timbre_map() {
+                    c.show_stars(&ui);
+                }
+            });
         }
-        if ui.get_sidebar_index_target().is_empty()
-            && (ui.get_album_filter_id().is_empty() || ui.get_album_filter_unavailable())
-        {
-            ui.set_timbre_album_scope(false);
-        }
+        // Keep a requested restriction checked even if the text tab lost its selection.
+        // selected_scope will require a new selection before searching or building.
         self.deploy_style(ui, 0, String::new());
         self.style_control(ui, 10);
         self.timbre_control(Action::Status);
+        true
     }
     fn timbre_add(&self, ui: &AppWindow, path: Option<PathBuf>, file: Option<(AudioFile, Range)>) {
         if !self.available() || ui.get_timbre_busy() {
@@ -221,15 +247,15 @@ impl Controller {
                 c.stage_files(&ui, vec![PathBuf::from(path.as_str())]);
                 return;
             }
-            if !c.available() || ui.get_ai_visible() || ui.get_background_blocked() {
+            if !c.available() || ui.get_background_blocked() {
                 return;
             }
             let path = PathBuf::from(path.as_str());
             if !audiolib_core::is_supported_audio_extension(&path) {
                 return;
             }
-            if !ui.get_timbre_visible() {
-                c.timbre_open(&ui)
+            if !ui.get_timbre_visible() && !c.timbre_open(&ui) {
+                return;
             }
             c.timbre_add(&ui, Some(path), None)
         });
@@ -250,15 +276,25 @@ impl Controller {
                 return;
             }
             if action == 1 {
+                if !c.leave_match_tab(&ui) {
+                    return;
+                }
                 c.timbre.sequence.fetch_add(1, Ordering::AcqRel);
                 let mut session = c.timbre.state.lock().unwrap();
                 session.cancel.store(true, Ordering::Release);
                 session.pending = None;
-                if session.pinned.take().is_some() {
-                    ui.set_sidebar_index_target("".into());
-                    ui.set_timbre_scoped(false);
-                    ui.set_timbre_album_scope(false);
-                }
+                session.pinned = None;
+                session.sound_view = None;
+                session.filters = Default::default();
+                ui.set_match_filter_draft(Default::default());
+                ui.set_match_filter_error("".into());
+                ui.set_match_filter_count(0);
+                ui.set_sidebar_index_target("".into());
+                ui.set_timbre_scoped(false);
+                ui.set_timbre_album_scope(false);
+                ui.set_timbre_only(false);
+                ui.set_match_scope_changed(false);
+                ui.set_timbre_keyword("".into());
                 session.seeds = Seeds::default();
                 session.previous.clear();
                 session.summary(&ui);
@@ -347,12 +383,11 @@ impl Controller {
                     c.timbre_search(&ui, explore)
                 }
                 7 => {
-                    c.timbre
-                        .state
-                        .lock()
-                        .unwrap()
-                        .cancel
-                        .store(true, Ordering::Release);
+                    let mut state = c.timbre.state.lock().unwrap();
+                    state.cancel.store(true, Ordering::Release);
+                    if state.browser.total() == 0 {
+                        state.query = None;
+                    }
                     ui.set_timbre_busy(false);
                     ui.set_timbre_message(c.localized("已取消", "Cancelled"));
                 }
@@ -808,7 +843,9 @@ impl Controller {
         }
         ui.set_timbre_style(false);
         ui.set_timbre_hybrid(false);
-        self.timbre_open(ui);
+        if !self.timbre_open(ui) {
+            return Err("BUSY: unable to leave current view".into());
+        }
         let mut s = self.timbre.state.lock().unwrap();
         if s.seeds.len() > 0 {
             s.remember();
@@ -824,7 +861,11 @@ impl Controller {
         s.summary(ui);
         drop(s);
         self.timbre_search(ui, false);
-        Ok(())
+        if ui.get_timbre_busy() {
+            Ok(())
+        } else {
+            Err(ui.get_timbre_message().to_string())
+        }
     }
     fn timbre_search(self: &Arc<Self>, ui: &AppWindow, explore: bool) {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -860,8 +901,14 @@ impl Controller {
             ..Default::default()
         });
         let style = ui.get_timbre_style();
-        if !style && query.options.mode == Mode::Custom && query.options.weights.values() == [0; 5]
-        {
+        if style {
+            // Hidden DSP controls must not invalidate a Style-only assisted query.
+            query.options = Options {
+                explore,
+                group_files: query.options.group_files,
+                ..Default::default()
+            };
+        } else if query.options.mode == Mode::Custom && query.options.weights.values() == [0; 5] {
             ui.set_timbre_message(self.localized(
                 "请将至少一项权重调到 0 以上",
                 "Raise at least one weight above zero",
@@ -901,6 +948,8 @@ impl Controller {
             state.cancel.store(true, Ordering::Release);
             state.cancel = cancel.clone();
             state.clear_results(ui);
+            state.query = Some(serde_json::json!({"channel":hints.channel, "scope":scope,
+                "prefer":hints.prefer,"keyword":hints.keyword,"options":query.options}));
             state.seeds.explore = explore;
             state.seeds.prepare(&mut query, &mut hints)
         };
@@ -1015,6 +1064,7 @@ impl Controller {
                 let browser = match result {
                     Ok(v) => v,
                     Err(e) => {
+                        c.timbre.state.lock().unwrap().query = None;
                         ui.set_timbre_message(e.into());
                         return;
                     }
@@ -1190,6 +1240,9 @@ impl Playlist {
 fn selected_scope(ui: &AppWindow, shortcut: Option<&sidebar::Choice>) -> Option<Scope> {
     if let Some(choice) = shortcut {
         return Some(choice.scope());
+    }
+    if ui.get_match_scope_changed() && (ui.get_timbre_scoped() || ui.get_timbre_album_scope()) {
+        return None;
     }
     let mut scope = Scope::default();
     if ui.get_timbre_scoped() {

@@ -86,6 +86,23 @@ fn child_actions() {
     let guard = audiolib_ipc::start_server(Arc::new(move |msg| c.ipc(msg))).unwrap();
     let context = request(&f, json!({"command":"agent","action":"context"}));
     assert_eq!(context["success"], true, "{context}");
+    assert_eq!(context["data"]["active_view"], "text");
+    assert!(context["data"]["similarity"].is_null());
+    f.ui.invoke_timbre_action(0, 0);
+    f.ui.invoke_timbre_action(30, 2);
+    f.ui.set_match_filter_draft(crate::MatchFilterInput {
+        favorites: true,
+        ..Default::default()
+    });
+    f.ui.invoke_match_filter_applied(false);
+    let sound = request(&f, json!({"command":"agent","action":"context"}));
+    assert_eq!(sound["data"]["active_view"], "similarity");
+    assert_eq!(sound["data"]["similarity"]["channel"], "auto");
+    assert_eq!(
+        sound["data"]["similarity"]["filters"]["favorites_only"],
+        true
+    );
+    assert_eq!(sound["data"]["request"], context["data"]["request"]);
     let key = context["data"]["source_key"].as_str().unwrap();
     let old = active_id(&f.ui);
     let wrong = request(
@@ -93,12 +110,14 @@ fn child_actions() {
         json!({"command":"agent","action":"show","source_key":"other","query":["wind"]}),
     );
     assert_eq!(wrong["success"], false);
+    assert!(f.ui.get_timbre_visible());
     assert_eq!(old, active_id(&f.ui));
     let opened = request(
         &f,
         json!({"command":"agent","action":"show","source_key":key,"query":["wind"]}),
     );
     assert_eq!(opened["success"], true, "{opened}");
+    assert!(!f.ui.get_timbre_visible() && f.ui.get_timbre_tab_open());
     let c = f.controller.clone();
     wait_for(&f.ui, move |ui| {
         ui.get_rows().row_count() == 1 && !ui.get_searching() && fully_published(&c)

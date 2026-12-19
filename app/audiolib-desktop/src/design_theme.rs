@@ -185,7 +185,10 @@ impl Controller {
         let c = self.clone();
         ui.on_theme_apply(move |stage, mode, audio, id, name, remove| {
             let Some(ui) = c.ui.upgrade() else { return };
-            if !c.available() {
+            if !c.available()
+                || (ui.get_timbre_visible()
+                    && (matches!(mode.as_str(), "selection" | "results") || stage == 6))
+            {
                 return;
             }
             if stage == 6 {

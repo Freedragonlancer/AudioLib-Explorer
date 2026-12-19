@@ -158,6 +158,8 @@ AudioLibCli agent rate --album-id 7 --clear
 
 **可编辑参考集**　`audio_find_similar`、`audio_refine` 与 `timbre search` 都可用 `references` 一次指定 1–16 项，替代旧式引用和全局帧范围。每项只指定一个 `asset_ref` 或授权本机 `path`。各自可带成对的半开帧范围，`role` 可取 `reference`（默认）、`positive` 或 `negative`。正负各最多 8 条。至少一条普通或正参考，精排还需要至少一个正例或负例。增强查询返回的 `results[].reference` 可直接复制到数组中指定角色。保持来源和范围不变，修改角色或删去一项后重新查询即可。旧式输入也可追加 `positive_paths` 或 `negative_paths`。外部文件只在本机读取，启用外部反馈需支持这一扩展的服务器。
 
+两种 Agent 查询即使使用旧开关 `style=false` 或 `style=true`，也分别按 `channel=dsp384` 或 `channel=style128` 返回带 `reference` 和 `evidence` 的结果。两个选择器互斥。只传 `weights` 不会自动选择自定模式，必须同时传 `mode=custom`。旧式全局帧范围只作用于 `asset_ref`、`refs`、`paths`，仅传反馈时在具体条目上指定区间。缺少对应种子或范围不完整返回 `INVALID_INPUT`。`audio_index_control` 成功时也返回 `data.source_key`，远程启动后仍需核对同一任务的最终状态和有效覆盖。
+
 ```json
 {
   "channel": "auto",
@@ -310,13 +312,17 @@ AudioLibCli agent theme delete --source <source> --id <uuid> --confirm
 | 操作 | 行为 |
 | --- | --- |
 | `desktop status`、`desktop context` | 查看运行状态、当前库标识、搜索条件、所选记录和实际 Waveform 选区 |
-| `desktop show --query "ice crack" --query "ice break"` | 按桌面当前条件建立搜索任务，最多提交 8 组，受剩余任务数限制 |
+| `desktop show --query "ice crack" --query "ice break"` | 按桌面文本任务条件建立搜索任务，最多提交 8 组，受剩余任务数限制 |
 | `desktop select --ref <asset_ref>`、`playback play --ref <asset_ref>` | 请求选中或试听指定素材。返回 accepted 后可查 context 或 playback status 确认 |
 | `playback status`、`play`、`pause`、`stop`、`seek --seconds 2`、`volume --volume 0.5` | 控制当前桌面播放器，音量范围 0 到 1 |
 | `playback audition --pitch -2 --rate 1 --mono --repeat` | 设置当前试听参数 |
 | `export --selection --to Audio/Ice` | 以实际 Waveform 对应的音频和帧范围导出，发布前再次核对选区 |
 | `edit --input -` | 例 `{"refs":["<asset_ref>"],"favorite":true,"tags":"review","tag_mode":"append"}`。最多 100 项，支持 notes、color 与标签追加、移除、替换 |
 | `scan --path <目录>` | 对已有本地库执行增量扫描。显式 `--full` 会按扫描规则核对缺失文件 |
+
+`agent desktop context` 的 `data.active_view` 可取 `text`、`ai`、`similarity`。`request` 始终表示已执行的文本任务条件，不含 AI 输入草稿。旧桌面缺少视图字段时，不能据此推断前台视图。`selected` 表示详情素材，`selection` 来自播放器的实际 Waveform，二者可以不同。`show`、`select` 和带引用的 `play` 从以声搜声返回文本任务。
+
+以声搜声视图下，`similarity.channel` 表示当前通道（`auto` 为融合），`busy` 表示仍在处理。`query` 在没有已提交或正在执行的检索时为空，提交后记录当次的 `channel`、`scope`、`prefer`、`keyword` 和 `options`，不含参考音路径或音频。`result_scope` 和 `filters` 仅缩小已召回的结果。`visible_count` 为筛选后行数，`total_files` 为筛选前的不同文件数。其他视图下 `similarity` 为空。
 
 后台搜索不会改动桌面。只有需要展示、选中、试听或读取选区时才要求桌面运行。带来源的桌面请求必须与运行中的库匹配。无引用的播放控制和上下文查询作用于当前桌面。Windows 使用命名管道，macOS 使用验证本机用户身份的 Unix 域套接字。消息上限 64 KiB。桌面只交换控制信息，不新增网络监听端口。
 

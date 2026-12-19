@@ -7,7 +7,7 @@ import { FavoriteStar } from "favorite-star.slint";
 import { ReferencePicker, TimbreReference, RolePair } from "timbre-references.slint";
 
 export struct TimbreStar { row:int, px:float, py:float, depth:float, kind:int }
-export struct TimbreLink { a:int, b:int, x1:float, y1:float, x2:float, y2:float, near:bool }
+export struct TimbreLink { x1:float, y1:float, x2:float, y2:float }
 // 0 pending, 1 ready, 2 older server, 3 temporarily unavailable.
 export struct TimbreOverview { state: int, folders: string, albums: string, files: string }
 export struct TimbreScope { folder: bool, scope-id: string, identity: string, inherited: bool }
@@ -69,7 +69,76 @@ component Tool inherits Rectangle {
     }
     hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
+// This draft lives with the transient tab. It never binds to the text task's editors.
+export struct MatchFilterInput {
+    sample: int, bits: int, channels: int, minimum: string, maximum: string,
+    favorites: bool, tagged: bool, tags: string, color: string,
+}
+
+export component MatchFilters inherits VerticalLayout {
+    in property <bool> chinese;
+    in property <bool> busy;
+    in property <string> error;
+    in-out property <MatchFilterInput> draft;
+    callback apply(bool);
+    // Edited controls may have replaced their original one-way binding.
+    changed draft => {
+        if sample-rate.current-index != root.draft.sample { sample-rate.current-index = root.draft.sample; }
+        if bit-depth.current-index != root.draft.bits { bit-depth.current-index = root.draft.bits; }
+        if channel-count.current-index != root.draft.channels { channel-count.current-index = root.draft.channels; }
+        if minimum.text != root.draft.minimum { minimum.text = root.draft.minimum; }
+        if maximum.text != root.draft.maximum { maximum.text = root.draft.maximum; }
+        if tags.text != root.draft.tags { tags.text = root.draft.tags; }
+        if color.text != root.draft.color { color.text = root.draft.color; }
+        if favorites.checked != root.draft.favorites { favorites.checked = root.draft.favorites; }
+        if tagged.checked != root.draft.tagged { tagged.checked = root.draft.tagged; }
+    }
+    spacing: 6px * Theme.ui-scale;
+    ScrollView {
+        vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width;
+        VerticalLayout {
+            padding-right: 18px * Theme.ui-scale; spacing: 7px * Theme.ui-scale; alignment: start;
+            Text { text: root.chinese ? "仅筛选本次匹配 · 保留原始排名" : "Filter these matches · Keep ranking";
+                color: Theme.accent; font-size: Theme.font(12); wrap: word-wrap; }
+            favorites := CheckBox { text: root.chinese ? "仅看收藏" : "Favorites only"; checked: root.draft.favorites;
+                toggled => { root.draft.favorites = self.checked; } }
+            tagged := CheckBox { text: root.chinese ? "有标签" : "Tagged only"; checked: root.draft.tagged;
+                toggled => { root.draft.tagged = self.checked; } }
+            Text { text: root.chinese ? "采样率" : "Sample rate"; color: Theme.ink; font-size: Theme.font(12); }
+            sample-rate := ComboBox { model: [root.chinese ? "全部" : "Any", "44.1 kHz","48 kHz","88.2 kHz","96 kHz","192 kHz"];
+                current-index: root.draft.sample; selected(_) => { root.draft.sample = self.current-index; } }
+            Text { text: root.chinese ? "位深" : "Bit depth"; color: Theme.ink; font-size: Theme.font(12); }
+            bit-depth := ComboBox { model: [root.chinese ? "全部" : "Any", "16 bit", "24 bit", "32 bit"];
+                current-index: root.draft.bits; selected(_) => { root.draft.bits = self.current-index; } }
+            Text { text: root.chinese ? "声道" : "Channels"; color: Theme.ink; font-size: Theme.font(12); }
+            channel-count := ComboBox { model: [root.chinese ? "全部" : "Any", "1","2","4","6","8"];
+                current-index: root.draft.channels; selected(_) => { root.draft.channels = self.current-index; } }
+            Text { text: root.chinese ? "文件时长（秒）" : "File duration (s)"; color: Theme.ink; font-size: Theme.font(12); }
+            HorizontalLayout { spacing: 5px * Theme.ui-scale;
+                minimum := LineEdit { min-width: 0px; horizontal-stretch: 1; text: root.draft.minimum;
+                    input-label: root.chinese ? "最短" : "Min"; placeholder-text: self.input-label;
+                    edited => { root.draft.minimum = self.text; } accepted => { root.apply(false); } }
+                maximum := LineEdit { min-width: 0px; horizontal-stretch: 1; text: root.draft.maximum;
+                    input-label: root.chinese ? "最长" : "Max"; placeholder-text: self.input-label;
+                    edited => { root.draft.maximum = self.text; } accepted => { root.apply(false); } }
+            }
+            tags := LineEdit { text: root.draft.tags; input-label: root.chinese ? "标签" : "Tags";
+                placeholder-text: root.chinese ? "标签，如 +metal -wet" : "Tags, e.g. +metal -wet";
+                edited => { root.draft.tags = self.text; } accepted => { root.apply(false); } }
+            color := LineEdit { text: root.draft.color; input-label: root.chinese ? "颜色" : "Color";
+                placeholder-text: root.chinese ? "颜色 #RRGGBB" : "Color #RRGGBB";
+                edited => { root.draft.color = self.text; } accepted => { root.apply(false); } }
+        }
+    }
+    if root.error != "": Text { text: root.error; color: Theme.warning; font-size: Theme.font(11); wrap: word-wrap; }
+    HorizontalLayout { spacing: 6px * Theme.ui-scale;
+        Tool { horizontal-stretch: 1; enabled: !root.busy; label: root.chinese ? "重置" : "Reset"; clicked => { root.apply(true); } }
+        Tool { horizontal-stretch: 1; enabled: !root.busy; primary: true; label: root.chinese ? "应用" : "Apply"; clicked => { root.apply(false); } }
+    }
+}
+
 component Weight inherits VerticalLayout {
+    in property <bool> enabled;
     in property <string> label;
     in-out property <float> amount;
     spacing: 1px;
@@ -77,11 +146,39 @@ component Weight inherits VerticalLayout {
         Text {text:root.label; color:Theme.dim; font-size:Theme.font(12);horizontal-stretch:1;}
         Text {text: round(root.amount); color:Theme.accent;font-size:Theme.font(12);}
     }
-    Slider {minimum:0; maximum:100; step:1; value <=> root.amount; input-label:root.label; surface:Theme.panel;}
+    Slider {enabled:root.enabled;minimum:0; maximum:100; step:1; value <=> root.amount; input-label:root.label; surface:Theme.panel;}
 }
+component StarEdge inherits Path {
+    in property <TimbreLink> edge;
+    in property <length> unit;
+    in property <bool> highlight;
+    in property <length> map-width;
+    in property <length> map-height;
+    // The software renderer allocates a mask for each Path's entire rectangle.
+    // Bound it to the visible segment, keeping both original endpoints so
+    // zooming past the viewport never changes the slope of a clipped line.
+    private property <length> ax: self.map-width/2 + self.unit * self.edge.x1;
+    private property <length> ay: self.map-height/2 + self.unit * self.edge.y1;
+    private property <length> bx: self.map-width/2 + self.unit * self.edge.x2;
+    private property <length> by: self.map-height/2 + self.unit * self.edge.y2;
+    private property <length> left: max(0px, min(self.ax, self.bx)) - 1px;
+    private property <length> top: max(0px, min(self.ay, self.by)) - 1px;
+    x: self.left - self.stroke-width/2;
+    y: self.top - self.stroke-width/2;
+    width: max(2px, min(self.map-width, max(self.ax, self.bx)) + 1px - self.left) + self.stroke-width;
+    height: max(2px, min(self.map-height, max(self.ay, self.by)) + 1px - self.top) + self.stroke-width;
+    viewbox-width: (self.width - self.stroke-width) / 1px;
+    viewbox-height: (self.height - self.stroke-width) / 1px;
+    stroke: self.highlight ? #97e4ffeb : #40618173;
+    stroke-width: self.highlight ? 1.5px : 1px;
+    fill: transparent;
+    MoveTo { x: (root.ax - root.left)/1px; y: (root.ay - root.top)/1px; }
+    LineTo { x: (root.bx - root.left)/1px; y: (root.by - root.top)/1px; }
+}
+
 component StarView inherits Rectangle {
     in property <[TimbreStar]> stars;
-    in property <[TimbreLink]> links;
+    in property <[[TimbreLink]]> links;
     in property <[TimbreRow]> rows;
     in property <int> selected;
     in property <bool> chinese;
@@ -98,16 +195,18 @@ component StarView inherits Rectangle {
         x:(root.width - self.width)/2; y:(root.height - self.height)/2;
         border-radius:self.width/2; border-color:#243246; border-width:1px;
     }
-    for link in root.links: Path {
-        property <bool> highlight: root.active == link.a;
-        width:root.width; height:root.height;
-        viewbox-width:root.width/1px; viewbox-height:root.height/1px;
-        stroke: self.highlight ? #97e4ff : #406181;
-        stroke-width: self.highlight ? 1.5px : 1px;
-        opacity: self.highlight ? 0.92 : link.near ? 0.45 : 0;
-        fill:transparent;
-        MoveTo { x: (root.width / 2 + root.unit * link.x1)/1px; y: (root.height / 2 + root.unit * link.y1)/1px; }
-        LineTo { x: (root.width / 2 + root.unit * link.x2)/1px; y: (root.height / 2 + root.unit * link.y2)/1px; }
+    // Draw the nearest neighbor once per row. Only the active row needs
+    // additional edges. Keep the highlight above the other links.
+    for group[i] in root.links: StarEdge {
+        map-width: root.width; map-height: root.height;
+        visible: group.length > 0 && i != root.active;
+        edge: group[0]; unit: root.unit;
+    }
+    if root.active >= 0 && root.active < root.links.length: Rectangle {
+        for edge-data in root.links[root.active]: StarEdge {
+            map-width: root.width; map-height: root.height;
+            edge: edge-data; unit: root.unit; highlight: true;
+        }
     }
     drag := TouchArea {
         private property <length> last-x;
@@ -218,7 +317,7 @@ export component TimbrePanel inherits Rectangle {
     in property <bool> style-mode;
     in property <bool> show-map;
     in property <[TimbreStar]> stars;
-    in property <[TimbreLink]> links;
+    in property <[[TimbreLink]]> links;
     callback rotate(float,float);
     in-out property <bool> transpose;
     in-out property <bool> dtw;
@@ -257,6 +356,9 @@ export component TimbrePanel inherits Rectangle {
     in property <string> label-id;
     in property <string> labels;
     in property <string> result-filter;
+    in property <bool> scope-changed;
+    in property <bool> filtered;
+    in-out property <length> list-y;
     callback reset-filter();
     callback lookup(string);
     callback favorite(string, length, length);
@@ -324,6 +426,10 @@ export component TimbrePanel inherits Rectangle {
                 options := VerticalLayout {
                     padding: 8px * Theme.ui-scale; padding-right: 18px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
                     width: parent.visible-width;
+                    if root.scope-changed && (root.scoped || root.album-scope): Text {
+                        text: root.chinese ? "原检索范围已变化，请取消勾选后重新选择。" : "Scope changed. Uncheck and select a scope again.";
+                        color: Theme.warning; font-size: Theme.font(12); wrap: word-wrap;
+                    }
                     HorizontalLayout {spacing:10px * Theme.ui-scale;height:25px * Theme.ui-scale;
                         if root.folder!="" || root.scoped: CheckBox {text:root.chinese ? "选定目录" : "Folder"; checked <=> root.scoped;enabled:!root.fixed-scope && !root.busy && !root.command-pending;
                             toggled=>{if self.checked {root.album-scope=false;}} }
@@ -427,27 +533,27 @@ export component TimbrePanel inherits Rectangle {
                     if root.drawer == 1: VerticalLayout {
                         spacing: 6px * Theme.ui-scale;
                         HorizontalLayout {spacing:10px * Theme.ui-scale;
-                            if !root.style-mode: ComboBox { model: root.chinese ? ["综合相似","音色","包络","频谱变化","音高","自定权重"] : ["Overall","Timbre","Envelope","Movement","Pitch","Custom mix"];current-index <=> root.mode; width:112px * Theme.ui-scale; }
-                            if !root.style-mode: ComboBox { model: root.chinese ? ["自动","偏音调","偏噪声"] : ["Auto","Tonal","Noise"];current-index <=> root.bias; width:96px * Theme.ui-scale; }
+                            if !root.style-mode: ComboBox { enabled: !root.busy;  model: root.chinese ? ["综合相似","音色","包络","频谱变化","音高","自定权重"] : ["Overall","Timbre","Envelope","Movement","Pitch","Custom mix"];current-index <=> root.mode; width:112px * Theme.ui-scale; }
+                            if !root.style-mode: ComboBox { enabled: !root.busy;  model: root.chinese ? ["自动","偏音调","偏噪声"] : ["Auto","Tonal","Noise"];current-index <=> root.bias; width:96px * Theme.ui-scale; }
                             if root.style-mode: Text { text:root.style-hint; color:Theme.dim; font-size:Theme.font(12); horizontal-stretch:1; min-width: 0px; wrap:word-wrap; vertical-alignment:center; }
-                            CheckBox { text:root.chinese ? "合并同文件" : "Group files"; checked <=> root.grouped; }
+                            CheckBox { enabled: !root.busy;  text:root.chinese ? "合并同文件" : "Group files"; checked <=> root.grouped; }
                         }
                         if !root.style-mode: HorizontalLayout { spacing: 8px * Theme.ui-scale;
-                            CheckBox { text:root.chinese ? "相近时长" : "Similar length"; checked <=> root.duration; }
-                            CheckBox { text:root.chinese ? "相近音高" : "Similar pitch"; checked <=> root.pitch; }
-                            CheckBox {text:root.chinese ? "变调匹配" : "Pitch search"; checked <=> root.transpose; }
-                            CheckBox {text:root.chinese ? "动态对齐" : "DTW"; checked <=> root.dtw;}
+                            CheckBox { enabled: !root.busy;  text:root.chinese ? "相近时长" : "Similar length"; checked <=> root.duration; }
+                            CheckBox { enabled: !root.busy;  text:root.chinese ? "相近音高" : "Similar pitch"; checked <=> root.pitch; }
+                            CheckBox { enabled: !root.busy; text:root.chinese ? "变调匹配" : "Pitch search"; checked <=> root.transpose; }
+                            CheckBox { enabled: !root.busy; text:root.chinese ? "动态对齐" : "DTW"; checked <=> root.dtw;}
                         }
                         if !root.style-mode && root.mode == 5: HorizontalLayout {
                             spacing: 16px * Theme.ui-scale;
-                            Weight { label: root.chinese ? "综合" : "Overall"; amount <=> root.overall-weight; }
-                            Weight { label: root.chinese ? "音色" : "Timbre"; amount <=> root.colour-weight; }
-                            Weight { label: root.chinese ? "频谱变化" : "Movement"; amount <=> root.movement-weight; }
-                            Weight { label: root.chinese ? "包络" : "Envelope"; amount <=> root.envelope-weight; }
-                            Weight { label: root.chinese ? "音高" : "Pitch"; amount <=> root.pitch-weight; }
+                            Weight { enabled: !root.busy; label: root.chinese ? "综合" : "Overall"; amount <=> root.overall-weight; }
+                            Weight { enabled: !root.busy; label: root.chinese ? "音色" : "Timbre"; amount <=> root.colour-weight; }
+                            Weight { enabled: !root.busy; label: root.chinese ? "频谱变化" : "Movement"; amount <=> root.movement-weight; }
+                            Weight { enabled: !root.busy; label: root.chinese ? "包络" : "Envelope"; amount <=> root.envelope-weight; }
+                            Weight { enabled: !root.busy; label: root.chinese ? "音高" : "Pitch"; amount <=> root.pitch-weight; }
                         }
                         HorizontalLayout { spacing: 6px * Theme.ui-scale;
-                            if !root.style-mode: CheckBox {text:root.chinese ? "试听建议音高" : "Preview shift"; checked <=> root.preview-shift;
+                            if !root.style-mode: CheckBox { enabled: !root.busy; text:root.chinese ? "试听建议音高" : "Preview shift"; checked <=> root.preview-shift;
                                 toggled => { if root.selected >= 0 {root.act(29,0);} }
                             }
                             Rectangle {horizontal-stretch:1;}
@@ -484,7 +590,7 @@ export component TimbrePanel inherits Rectangle {
         HorizontalLayout {
             height: (root.results.length > 0 ? 27px : 21px) * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
             Text {
-                text: (root.chinese ? "匹配 " : "Matches ") + root.results.length;
+                text: (root.filtered ? (root.chinese ? "筛选后 " : "Filtered ") : (root.chinese ? "匹配 " : "Matches ")) + root.results.length;
                 color: Theme.ink; font-size: Theme.font(12); font-weight: 600; vertical-alignment: center;
             }
             if root.result-filter != "": Rectangle {
@@ -506,7 +612,7 @@ export component TimbrePanel inherits Rectangle {
         Rectangle {
             background: Theme.trough; border-radius: 5px * Theme.ui-scale; clip:true; vertical-stretch:1; min-height:42px * Theme.ui-scale;
             if root.results.length == 0: Text {
-                text: root.busy ? root.message : root.has-references ? (root.chinese ? "暂无匹配结果" : "No matches yet")
+                text: root.busy ? root.message : root.filtered && root.has-references ? (root.chinese ? "无符合筛选条件的匹配" : "No matches for these filters") : root.has-references ? (root.chinese ? "暂无匹配结果" : "No matches yet")
                     : (root.chinese ? "拖入音频，或添加所选素材与波形选区" : "Drop audio or add a selection or Waveform range");
                 color: Theme.dim; font-size: Theme.font(13); horizontal-alignment:center; vertical-alignment:center; overflow:elide;
             }
@@ -516,6 +622,7 @@ export component TimbrePanel inherits Rectangle {
                         chinese:root.chinese; play(i) => {root.act(20,i);} rotate(x,y) => {root.rotate(x,y);}
                     }
                 ListView {
+                    viewport-y <=> root.list-y;
                     min-width: 0px; horizontal-stretch: 1; viewport-width: self.visible-width;
                     for row[i] in root.results: Rectangle {
                         height: (root.compact ? 42px : 48px) * Theme.ui-scale; clip: true;

@@ -91,15 +91,15 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                 required.push("action");
             }
             super::similarity::search_schema(&mut f);
-            f["paths"] = json!({"type":"array","items":s,"maxItems":16});
-            f["refs"] = json!({"type":"array","items":s,"maxItems":16});
+            f["paths"] = json!({"type":"array","items":s,"minItems":1,"maxItems":16});
+            f["refs"] = json!({"type":"array","items":s,"minItems":1,"maxItems":16});
             f["start_frame"] = json!({"type":"integer","minimum":0});
             f["end_frame"] = json!({"type":"integer","minimum":1});
             f["limit"] = json!({"type":"integer","minimum":1,"maximum":100});
             f["mode"] = json!({"type":"string","enum":["overall","timbre","envelope","movement","pitch","custom"]});
             f["bias"] = json!({"type":"string","enum":["auto","tonal","noise"]});
             let weight = json!({"type":"integer","minimum":0,"maximum":100});
-            f["weights"] = json!({"type":"object","properties":{"overall":weight,"timbre":weight,"movement":weight,"envelope":weight,"pitch":weight}});
+            f["weights"] = json!({"type":"object","additionalProperties":false,"description":"Requires mode custom. Omitted weights default to 35, 30, 15, 15, 5 in overall, timbre, movement, envelope, pitch order.","properties":{"overall":weight,"timbre":weight,"movement":weight,"envelope":weight,"pitch":weight}});
             for key in [
                 "style",
                 "map",
@@ -375,6 +375,24 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             required.push("action");
             f["action"] =
                 json!({"type":"string","enum":["status","context","select","show","job","cancel"]});
+            f["action"]["description"] = json!(
+                "Use context to identify the visible view. show creates text tasks using the text task conditions. select switches to the text task."
+            );
+            let scope = json!({"type":"object","properties":{
+                "folder_id":{"type":["integer","null"]},"album_id":{"type":["integer","null"]}}});
+            out["properties"] = json!({
+                "active_view":{"enum":["text","ai","similarity"],"description":"Visible view in a context reply. Absent on older desktops."},
+                "request":{"type":"object","description":"Last admitted text task request, including when hidden."},
+                "similarity":{"type":["object","null"],"description":"Present only in the similarity view. No reference paths or audio.",
+                    "properties":{
+                        "channel":{"enum":["dsp384","style128","auto"]},
+                        "busy":{"type":"boolean"},
+                        "query":{"type":["object","null"],"description":"Snapshot that produced the matches or is in flight. Null before a search.",
+                            "properties":{"scope":scope,"keyword":{"type":"string"},"prefer":{"type":"boolean"},"channel":{"enum":["dsp384","style128","auto"]},"options":{"type":"object"}}},
+                        "result_scope":scope,"filters":{"type":"object","description":"Applied within retrieved matches only."},
+                        "visible_count":{"type":"integer"},"total_files":{"type":"integer"}
+                    }}
+            });
             f["ref"] = s.clone();
             f["query"] = json!({"type":"array","items":keyword,"minItems":1,"maxItems":8});
             f["job_id"] = s.clone();
@@ -414,6 +432,14 @@ pub(super) fn describe(op: &str) -> Result<Value> {
     let mut schema = object(f);
     schema["required"] = json!(required);
     match op {
+        "audio_find_similar"
+        | "audio_refine"
+        | "audio_index_control"
+        | "audio_analyze"
+        | "audio_compare"
+        | "audio_preview_batch" => {
+            super::similarity::describe(op, &mut schema, &mut out);
+        }
         "theme" => {
             schema["description"] = json!(
                 "Library-specific favorite labels. list returns themes. show takes a label ID and returns items including missing files. Continue with next_offset until null. All other actions modify the library."

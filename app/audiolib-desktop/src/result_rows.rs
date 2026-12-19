@@ -320,10 +320,8 @@ impl Controller {
         let entries = self.result_entries(ui, &records[start..]);
         self.replace_result_records(records);
         publish_entries(ui, retained, start, entries);
-        let selected = ui
-            .get_selected_id()
-            .parse()
-            .ok()
+        let selected = self
+            .text_selection_id(ui)
             .and_then(|id| self.result_row_index(id));
         ui.set_selected_row(selected.map_or(-1, |index| index as i32));
         ui.set_checked_count(self.multi_selection.lock().unwrap().len() as i32);
@@ -360,7 +358,7 @@ impl Controller {
         result
     }
 
-    pub(super) fn publish_favorite_row(&self, ui: &AppWindow, id: i64, favorite: bool) {
+    pub(super) fn publish_favorite_row(self: &Arc<Self>, ui: &AppWindow, id: i64, favorite: bool) {
         self.publish_match_favorite(ui, id, favorite);
         let Some(index) = self.result_row_index(id) else {
             return;
@@ -378,7 +376,6 @@ impl Controller {
     }
 
     pub(super) fn publish_saved_row(&self, ui: &AppWindow, saved: &AudioFile) {
-        self.publish_match_favorite(ui, saved.id, saved.favorite);
         let Some(index) = self.result_row_index(saved.id) else {
             return;
         };

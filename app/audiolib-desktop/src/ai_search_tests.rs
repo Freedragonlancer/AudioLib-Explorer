@@ -1487,11 +1487,14 @@ fn child_replace_query_drafts() {
         (6, 2, "pending ordinary query".into()),
         (7, 3, "x".repeat(501)),
     ] {
+        ui.invoke_timbre_action(0, 0);
+        assert!(ui.get_timbre_visible() && !ui.get_ai_visible());
         ui.set_query(draft.into());
         if kind != 16 {
             ui.set_ai_query(queries[index].clone().into());
         }
         ui.invoke_ai_action(kind, index as i32);
+        assert!(!ui.get_timbre_visible() && ui.get_timbre_tab_open());
         let ready = fixture.controller.clone();
         let expected = queries[index].clone();
         wait_for(ui, move |ui| {

@@ -198,16 +198,21 @@ impl Index {
         }
         let mut pool = BTreeMap::new();
         for allowed in passes {
+            let candidates = search::Candidates {
+                allowed,
+                omit: hints.negative.iter().map(|r| r.id).collect(),
+                ..Default::default()
+            };
             let dsp = if hints.channel == Channel::Style128 {
                 vec![]
             } else {
-                self.search_within(db, &query, &open, cancel, allowed, true)?
+                self.search_within(db, &query, &open, cancel, candidates.clone(), true)?
             };
             let learned = if let Some(s) = &style {
                 if !self.style_path().try_exists()? && hints.channel == Channel::Auto {
                     vec![]
                 } else {
-                    match self.style_within(db, s, &open, cancel, allowed) {
+                    match self.style_within(db, s, &open, cancel, candidates) {
                         Err(Error::Validation(_))
                             if hints.channel == Channel::Auto
                                 && self.style_status()?.indexed == 0 =>
@@ -222,9 +227,6 @@ impl Index {
             };
             for (channel, hits) in [dsp, learned].into_iter().enumerate() {
                 for (i, hit) in hits.into_iter().enumerate() {
-                    if hints.negative.iter().any(|r| r.id == hit.id) {
-                        continue;
-                    }
                     let m = &hit.matches[0];
                     let key = (hit.id, m.range.start, m.range.end);
                     let score = m.score;
@@ -246,7 +248,7 @@ impl Index {
         // Style has no pitch or duration gate. Under strict DSP options only fuse
         // evidence for intervals the DSP pass admitted, including its pitch shifts.
         if hints.channel != Channel::Style128
-            && (query.options.strict_pitch || query.options.strict_duration)
+            && (ranking::requires_peak(&query.options) || query.options.strict_duration)
         {
             pool.retain(|_, c| c.ranks[0].is_some());
         }

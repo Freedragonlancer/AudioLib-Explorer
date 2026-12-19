@@ -134,6 +134,13 @@ fn align(a: &[u8], b: &[u8], pitch_weight: f32) -> f32 {
     (1. - prev[12] / 12.).clamp(0., 1.)
 }
 
+/// Pure pitch queries require stable peaks even without a one-semitone restriction.
+pub(super) fn requires_peak(opt: &Options) -> bool {
+    opt.strict_pitch
+        || opt.mode == Mode::Pitch
+        || (opt.mode == Mode::Custom && matches!(opt.weights.values(), [0, 0, 0, 0, _]))
+}
+
 pub(super) fn score(a: &Feature, f: &Feature, shift: i8, opt: &Options) -> Option<f32> {
     let ratio = a.duration_ms as f32 / f.duration_ms as f32;
     if opt.strict_duration && !(0.75..=1.333334).contains(&ratio) {
@@ -145,7 +152,7 @@ pub(super) fn score(a: &Feature, f: &Feature, shift: i8, opt: &Options) -> Optio
     } else {
         f32::INFINITY
     };
-    if (opt.strict_pitch && semitones > 1.) || (opt.mode == Mode::Pitch && !pitched) {
+    if (opt.strict_pitch && semitones > 1.) || (!pitched && requires_peak(opt)) {
         return None;
     }
     let (x, y) = (&a.values, &f.values);
@@ -185,9 +192,6 @@ pub(super) fn score(a: &Feature, f: &Feature, shift: i8, opt: &Options) -> Optio
         Mode::Custom => {
             let weights = opt.weights.values().map(f32::from);
             let total = weights.iter().sum::<f32>();
-            if weights[4] == total && !pitched {
-                return None;
-            }
             weights
                 .iter()
                 .zip([full, colour, movement, envelope, p])

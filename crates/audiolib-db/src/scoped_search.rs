@@ -256,13 +256,38 @@ fn ranked_folder_matches(
     )?;
     let conditions = number_conditions(conditions, values.len())?.join(" AND ");
     let main = main_scores(&mut values, provider, request, ranked)?;
+    let tail = directory_candidates(provider, request, &mut values, &conditions)?;
+    Ok((
+        format!(
+            "WITH full AS MATERIALIZED ({main}), extra AS ({tail}), matching AS (
+           SELECT af.id,af.folder_id,0 AS tier,full.score AS sort_value
+           FROM full CROSS JOIN audio_files af ON af.id=full.id WHERE {conditions}
+           UNION ALL
+           SELECT id,folder_id,tier,0.0 FROM extra WHERE id NOT IN (SELECT id FROM full)
+         )"
+        ),
+        values,
+    ))
+}
+
+/// Potential mixed and path-only rows. The caller removes main-tier matches.
+/// Start from the distinct matching directories so an empty set touches no files.
+fn directory_candidates(
+    provider: &SqliteProvider,
+    request: &SearchRequest,
+    values: &mut Vec<Value>,
+    conditions: &str,
+) -> Result<String> {
     let terms = search_text::query_terms(&provider.tokenizer, &request.query);
-    let mut ctes = vec![format!("full AS MATERIALIZED ({main})")];
+    if terms.is_empty() {
+        return Err(Error::Validation("Search requires a word or number".into()));
+    }
+    let mut ctes = Vec::new();
     let mut candidates = Vec::new();
     let mut path = Vec::new();
     let mut matched = Vec::new();
     for (i, term) in terms.iter().enumerate() {
-        let dirs = term_directories(&provider.tokenizer, term, &mut values)?;
+        let dirs = term_directories(&provider.tokenizer, term, values)?;
         ctes.push(format!("d{i}(id) AS MATERIALIZED ({dirs})"));
         candidates.push(format!("SELECT id FROM d{i}"));
         if terms.len() > 1 {
@@ -280,19 +305,12 @@ fn ranked_folder_matches(
             format!(" AND {}", matched.join(" AND ")),
         )
     };
-    Ok((
-        format!(
-            "WITH {}, matching AS (
-           SELECT af.id,af.folder_id,0 AS tier,full.score AS sort_value
-           FROM full CROSS JOIN audio_files af ON af.id=full.id WHERE {conditions}
-           UNION ALL
-           SELECT af.id,af.folder_id,{tier},0.0 FROM audio_files af
-           WHERE af.folder_id IN ({}) AND af.id NOT IN (SELECT id FROM full) AND {conditions}{extra}
-         )",
-            ctes.join(","),
-            candidates.join(" UNION ")
-        ),
-        values,
+    Ok(format!(
+        "WITH {} SELECT af.id,af.folder_id,{tier} AS tier
+         FROM ({}) dirs CROSS JOIN audio_files af ON af.folder_id=dirs.id
+         WHERE {conditions}{extra}",
+        ctes.join(","),
+        candidates.join(" UNION ")
     ))
 }
 

@@ -24,7 +24,8 @@ import { SearchTaskTab, SearchSummary, TimbreTab } from "search-task-tabs.slint"
 import { AiSearchPanel, AiSearchAction, AiQuickSearch, AiSuggestion } from "ai-search-panel.slint";
 import { AiSidebarToggle } from "ai-sidebar-toggle.slint";
 export { AiSuggestion }
-import { TimbreRow, TimbrePanel, TimbreStar, TimbreLink, TimbreOverview, TimbreScope } from "timbre-panel.slint";
+import { MatchFilters, MatchFilterInput, TimbreRow, TimbrePanel, TimbreStar, TimbreLink, TimbreOverview, TimbreScope } from "timbre-panel.slint";
+export { MatchFilterInput }
 import { AddReferences } from "timbre-add.slint";
 import { TimbreReference } from "timbre-references.slint";
 export { TimbreReference }
@@ -1707,6 +1708,9 @@ export component AppWindow inherits Window {
         ? min(240px * Theme.ui-scale, max(0px, root.width - (40px + (root.drag-preparing ? 60px : 0px)) * Theme.ui-scale - 1px) * 0.6) : 0px;
     in-out property <string> index-speed;
     in-out property <bool> timbre-scoped;
+    in-out property <bool> match-scope-changed;
+    changed timbre-scoped => { if !root.timbre-scoped && !root.timbre-album-scope { root.match-scope-changed = false; } }
+    changed timbre-album-scope => { if !root.timbre-scoped && !root.timbre-album-scope { root.match-scope-changed = false; } }
     in-out property <bool> timbre-album-scope;
     in-out property <bool> timbre-only;
     in-out property <bool> timbre-hybrid;
@@ -1723,7 +1727,7 @@ export component AppWindow inherits Window {
     in-out property <bool> timbre-style;
     in-out property <bool> timbre-map;
     in-out property <[TimbreStar]> timbre-stars;
-    in-out property <[TimbreLink]> timbre-links;
+    in-out property <[[TimbreLink]]> timbre-links;
     in-out property <bool> style-indexing;
     in-out property <bool> style-paused;
     in-out property <string> style-coverage;
@@ -1731,6 +1735,11 @@ export component AppWindow inherits Window {
     // The acoustic tab is transient. Switching back never rewrites the saved search task.
     in-out property <bool> timbre-visible;
     in-out property <bool> timbre-tab-open;
+    in-out property <MatchFilterInput> match-filter-draft;
+    in property <string> match-filter-error;
+    in property <int> match-filter-count;
+    in-out property <length> match-list-y;
+    callback match-filter-applied(bool);
     in property <int> timbre-total;
     in property <[FolderRow]> timbre-folders;
     in property <[AlbumRow]> timbre-albums;
@@ -1738,7 +1747,7 @@ export component AppWindow inherits Window {
     in property <string> timbre-album-id;
     in property <string> timbre-filter;
     callback timbre-browse(int, string);
-    private property <bool> browsing-matches: root.timbre-visible && root.timbre-total > 0;
+    private property <bool> browsing-matches: root.timbre-visible;
     private property <[FolderRow]> sidebar-folders: root.browsing-matches ? root.timbre-folders : root.folders;
     private property <int> sidebar-folder-index: root.browsing-matches ? root.timbre-folder-index : root.selected-folder;
     private property <[AlbumRow]> sidebar-albums: root.browsing-matches ? root.timbre-albums : root.albums;
@@ -2412,6 +2421,10 @@ export component AppWindow inherits Window {
     in-out property <int> list-font-px: 13;
     callback list-font-requested(int);
     callback result-window-changed(int, int);
+    // A cached list may receive no worker replies when the window changes screens.
+    private property <length> list-physical-pixel: 1phx;
+    changed list-physical-pixel => { root.list-scale-changed(); }
+    callback list-scale-changed();
     // In a narrow results pane keep filename and duration together before the preview.
     private property <length> table-name-x: root.table-state-size + (root.wide-layout && !Theme.modern-style ? root.table-wave-size : 0px);
     private property <length> table-duration-x: root.table-name-x + root.table-name-size + (root.wide-layout && Theme.modern-style ? root.table-wave-size : 0px);
@@ -3408,6 +3421,7 @@ export component AppWindow inherits Window {
         } else { root.finish-settings-close(); }
     }
     function open-batch() {
+        if root.timbre-visible { return; }
         if !root.remote-writes-blocked && !root.metadata-writes-blocked { root.batch-visible = true; }
     }
 
@@ -3472,7 +3486,7 @@ export component AppWindow inherits Window {
     changed selected-id => { root.notes-visible = false; root.source-metadata-visible = false; }
     // A native menu remains outside the in-window overlays. Guard its items and
     // shortcuts too, so modal dialogs cannot launch overlapping operations.
-    property <bool> menu-ready: !root.server-release-visible && root.sidebar-index-prompt == "" && root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
+    property <bool> menu-ready: !root.reference-dialog && root.index-picker == 0 && !root.server-release-visible && root.sidebar-index-prompt == "" && root.theme-stage==0 && !root.startup-busy && !root.closing && !root.library-busy && root.lu-state == 0 && root.vi-state == 0 && !root.migration-visible && !root.library-visible && !root.confirmation-visible && !root.batch-visible && !root.import-visible && !root.settings-visible && !root.peaks-visible && !root.about-visible && !root.help-visible && !root.debug-visible && !root.update-visible && !root.search-task-rename-visible && !root.search-workspace-loading;
     // An AI batch may wait for its own task restore, but never bypass another blocker.
     out property <bool> ai-batch-blocked: root.server-release-visible || root.theme-stage>0 || root.lu-state != 0 || root.vi-state != 0 || root.migration-visible || root.startup-busy || root.closing || root.library-busy || root.library-visible || root.confirmation-visible || root.batch-visible || root.import-visible || root.settings-visible || root.peaks-visible || root.about-visible || root.help-visible || root.debug-visible || root.update-visible || root.search-task-rename-visible;
     out property <bool> background-blocked: root.reference-dialog || root.sidebar-index-prompt != "" || root.ai-batch-blocked || root.search-workspace-loading;
@@ -3594,7 +3608,7 @@ export component AppWindow inherits Window {
     // Keep the native menu state stable when a search crosses an empty page.
     // Slint's Windows menu rebuild temporarily disables native window redraw.
     public function check-current-page() {
-        if root.menu-ready && root.menu-has-page-rows {
+        if !root.timbre-visible && root.menu-ready && root.menu-has-page-rows {
             root.check-page-requested(true);
         }
     }
@@ -4024,8 +4038,8 @@ export component AppWindow inherits Window {
                 MenuItem { title: (root.chinese ? "增量扫描文件夹…" : "Incremental folder scan…") + root.ro-suffix; enabled: root.menu-ready && !root.scanning && !root.remote-mode; shortcut: @keys(Control + Shift + I); activated => { root.prepare-scan(0, ""); } }
                 MenuItem { title: (root.chinese ? "全量扫描文件夹…" : "Full folder rescan…") + root.ro-suffix; enabled: root.menu-ready && !root.scanning && !root.remote-mode; activated => { root.prepare-scan(1, ""); } }
                 MenuSeparator { }
-                MenuItem { title: (root.chinese ? "增量扫描当前文件夹" : "Incremental scan of current folder") + root.ro-suffix; enabled: root.menu-ready && !root.scanning && root.selected-folder-path != "" && !root.remote-mode; activated => { root.prepare-scan(0, root.selected-folder-path); } }
-                MenuItem { title: (root.chinese ? "全量扫描当前文件夹" : "Full rescan of current folder") + root.ro-suffix; enabled: root.menu-ready && !root.scanning && root.selected-folder-path != "" && !root.remote-mode; activated => { root.prepare-scan(1, root.selected-folder-path); } }
+                MenuItem { title: (root.chinese ? "增量扫描当前文件夹" : "Incremental scan of current folder") + root.ro-suffix; enabled: !root.timbre-visible && root.menu-ready && !root.scanning && root.selected-folder-path != "" && !root.remote-mode; activated => { root.prepare-scan(0, root.selected-folder-path); } }
+                MenuItem { title: (root.chinese ? "全量扫描当前文件夹" : "Full rescan of current folder") + root.ro-suffix; enabled: !root.timbre-visible && root.menu-ready && !root.scanning && root.selected-folder-path != "" && !root.remote-mode; activated => { root.prepare-scan(1, root.selected-folder-path); } }
                 MenuSeparator { }
                 MenuItem { title: root.scan-paused ? (root.chinese ? "继续扫描" : "Resume scan") : (root.chinese ? "暂停扫描" : "Pause scan"); enabled: root.menu-ready && root.scan-controllable && !root.scan-validating; activated => { root.scan-pause-requested(); } }
                 MenuItem { title: root.chinese ? "取消当前扫描" : "Cancel current scan"; enabled: root.menu-ready && root.scan-controllable; activated => { root.scan-cancel-requested(); } }
@@ -4043,11 +4057,11 @@ export component AppWindow inherits Window {
         Menu { title: root.chinese ? "编辑" : "Edit"; enabled: root.menu-ready;
             MenuItem { title: root.chinese ? "查看 / 编辑 Metadata" : "View / edit Metadata"; enabled: root.menu-ready && root.has-selection; activated => { root.edit-sound-annotations(); } }
             MenuItem { title: root.chinese ? "保存 Metadata" : "Save Metadata"; enabled: root.menu-ready && root.has-selection && root.metadata-dirty; shortcut: @keys(Control + S); activated => { root.save-metadata-requested(); } }
-            MenuItem { title: root.chinese ? "将已选项加入收藏标签…" : "Add selection to favorite label…"; enabled: root.checked-count>0 && root.theme-writable; activated => { root.theme-picker("selection","",root.width/2,root.height/3); } }
-            MenuItem { title: root.checked-count > 0 ? (root.chinese ? "批量标注已勾选项 (" + root.checked-count + ")…" : "Batch edit checked (" + root.checked-count + ")…") : (root.chinese ? "批量标注已勾选项…" : "Batch edit checked…"); enabled: root.menu-ready && root.checked-count > 0 && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.open-batch(); } }
+            MenuItem { title: root.chinese ? "将已选项加入收藏标签…" : "Add selection to favorite label…"; enabled: !root.timbre-visible && root.checked-count>0 && root.theme-writable; activated => { root.theme-picker("selection","",root.width/2,root.height/3); } }
+            MenuItem { title: root.checked-count > 0 ? (root.chinese ? "批量标注已勾选项 (" + root.checked-count + ")…" : "Batch edit checked (" + root.checked-count + ")…") : (root.chinese ? "批量标注已勾选项…" : "Batch edit checked…"); enabled: !root.timbre-visible && root.menu-ready && root.checked-count > 0 && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.open-batch(); } }
             MenuSeparator { }
-            MenuItem { title: root.chinese ? "全选" : "Select all"; enabled: root.menu-ready; activated => { root.check-current-page(); } }
-            MenuItem { title: root.chinese ? "取消全部勾选" : "Clear checked"; enabled: root.menu-ready && root.checked-count > 0; activated => { root.check-page-requested(false); } }
+            MenuItem { title: root.chinese ? "全选" : "Select all"; enabled: !root.timbre-visible && root.menu-ready; activated => { root.check-current-page(); } }
+            MenuItem { title: root.chinese ? "取消全部勾选" : "Clear checked"; enabled: !root.timbre-visible && root.menu-ready && root.checked-count > 0; activated => { root.check-page-requested(false); } }
             MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.has-selection && root.theme-writable; activated => { root.theme-picker("single",root.selected-id,root.width/2,root.height/3); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "复制所选文件路径" : "Copy selected file path"; enabled: root.menu-ready && root.has-selection; activated => { root.copy-text(root.selected-path); } }
@@ -4056,13 +4070,13 @@ export component AppWindow inherits Window {
             MenuSeparator { }
             Menu { title: root.chinese ? "从音效库移出" : "Remove from library"; enabled: root.menu-ready;
                 MenuItem { title: (root.chinese ? "移出所选声音（保留源文件）…" : "Remove selected sound (keep source files)…") + root.removal-suffix; enabled: root.menu-ready && root.has-selection && root.removal-allowed; activated => { root.file-action-requested(root.selected-id, 21); } }
-                MenuItem { title: (root.checked-count > 0 ? (root.chinese ? "移出已勾选项 (" + root.checked-count + ")（保留源文件）…" : "Remove checked (" + root.checked-count + ") (keep source files)…") : (root.chinese ? "移出已勾选项（保留源文件）…" : "Remove checked (keep source files)…")) + root.removal-suffix; enabled: root.menu-ready && root.checked-count > 0 && root.removal-allowed; activated => { root.library-action(11); } }
-                MenuItem { title: (root.chinese ? "移出当前文件夹（保留源文件）…" : "Remove current folder (keep source files)…") + root.removal-suffix; enabled: root.menu-ready && root.selected-folder-path != "" && root.removal-allowed; activated => { root.folder-action-requested(root.selected-folder-id, root.selected-folder-path, 1); } }
+                MenuItem { title: (root.checked-count > 0 ? (root.chinese ? "移出已勾选项 (" + root.checked-count + ")（保留源文件）…" : "Remove checked (" + root.checked-count + ") (keep source files)…") : (root.chinese ? "移出已勾选项（保留源文件）…" : "Remove checked (keep source files)…")) + root.removal-suffix; enabled: !root.timbre-visible && root.menu-ready && root.checked-count > 0 && root.removal-allowed; activated => { root.library-action(11); } }
+                MenuItem { title: (root.chinese ? "移出当前文件夹（保留源文件）…" : "Remove current folder (keep source files)…") + root.removal-suffix; enabled: !root.timbre-visible && root.menu-ready && root.selected-folder-path != "" && root.removal-allowed; activated => { root.folder-action-requested(root.selected-folder-id, root.selected-folder-path, 1); } }
             }
         }
         Menu { title: root.chinese ? "检索" : "Search"; enabled: root.menu-ready;
             MenuItem { title: root.chinese ? "搜索音效" : "Search sounds"; enabled: root.menu-ready; shortcut: @keys(Control + F); activated => { if Theme.modern-style { studio-search-input.focus(); } else { search-input.focus(); } } }
-            Menu { title: root.chinese ? "搜索字段范围" : "Search fields"; enabled: root.menu-ready && !root.task-restoring;
+            Menu { title: root.chinese ? "搜索字段范围" : "Search fields"; enabled: !root.timbre-visible && root.menu-ready && !root.task-restoring;
                 // Slint toggles checkable items before activation. Derive each radio
                 // marker from the active task's scope so native and fallback menus agree.
                 for choice in [
@@ -4084,21 +4098,21 @@ export component AppWindow inherits Window {
                 }
             }
             MenuSeparator { }
-            MenuItem { title: root.chinese ? "全部声音" : "All sounds"; enabled: root.menu-ready; activated => { root.library-sidebar-page = 0; root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
-            MenuItem { title: root.chinese ? "我的收藏" : "Favorites"; enabled: root.menu-ready; activated => { root.library-sidebar-page = 1; root.favorites-category = 0; root.theme-load(""); } }
-            Menu { title: (root.chinese ? "显示文件：" : "Show files: ") + root.visibility-labels[root.visibility-index]; enabled: root.menu-ready;
+            MenuItem { title: root.chinese ? "全部声音" : "All sounds"; enabled: root.menu-ready; activated => { root.leave-sound-tab(); if root.timbre-visible { return; } root.library-sidebar-page = 0; root.design-theme-id=""; root.favorites-only = false; root.all-library-requested(); } }
+            MenuItem { title: root.chinese ? "我的收藏" : "Favorites"; enabled: root.menu-ready; activated => { root.leave-sound-tab(); if root.timbre-visible { return; } root.library-sidebar-page = 1; root.favorites-category = 0; root.theme-load(""); } }
+            Menu { title: (root.chinese ? "显示文件：" : "Show files: ") + root.visibility-labels[root.visibility-index]; enabled: !root.timbre-visible && root.menu-ready;
                 for label[index] in root.visibility-labels: MenuItem { title: label; enabled: root.menu-ready; checkable: true; checked: root.visibility-index == index; activated => { root.visibility-index = index; root.filter-requested(); } }
             }
             MenuSeparator { }
             // Column headers sort; modification time has no column, so it is chosen here.
-            Menu { title: (root.chinese ? "排序：" : "Sort: ") + root.sort-label; enabled: root.menu-ready;
+            Menu { title: (root.chinese ? "排序：" : "Sort: ") + root.sort-label; enabled: !root.timbre-visible && root.menu-ready;
                 // The active direction follows the table order, including header clicks and reset.
                 MenuItem { title: (root.sort-index == 6 && root.sort-descending ? "●  " : "○  ") + (root.chinese ? "修改时间（新 → 旧）" : "Modified (newest first)"); enabled: root.menu-ready; activated => { root.sort-index = 6; root.sort-descending = true; root.filter-requested(); root.table-layout-changed(); } }
                 MenuItem { title: (root.sort-index == 6 && !root.sort-descending ? "●  " : "○  ") + (root.chinese ? "修改时间（旧 → 新）" : "Modified (oldest first)"); enabled: root.menu-ready; activated => { root.sort-index = 6; root.sort-descending = false; root.filter-requested(); root.table-layout-changed(); } }
                 MenuSeparator { }
                 MenuItem { title: root.chinese ? "默认排序" : "Default order"; enabled: root.menu-ready && root.sort-index != 0; activated => { root.sort-table(0); } }
             }
-            MenuItem { title: root.chinese ? "重置筛选" : "Reset filters"; enabled: root.menu-ready; activated => { root.reset-filters(); } }
+            MenuItem { title: root.chinese ? "重置筛选" : "Reset filters"; enabled: !root.timbre-visible && root.menu-ready; activated => { root.reset-filters(); } }
         }
         Menu { title: root.chinese ? "试听" : "Audition"; enabled: root.menu-ready;
             MenuItem { title: root.chinese ? "单击即播" : "Single-click audition"; enabled: root.menu-ready; checkable: true; checked <=> root.audition-play-on-single-click; activated => { root.single-click-play-requested(self.checked); } }
@@ -4230,8 +4244,8 @@ main-scroll := ScrollView {
             SearchHistoryNavigation {
                 y: (parent.height - self.height) / 2;
                 chinese: root.chinese;
-                can-back: !root.ai-visible && root.search-history-ready && root.search-history-can-back;
-                can-forward: !root.ai-visible && root.search-history-ready && root.search-history-can-forward;
+                can-back: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-back;
+                can-forward: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-forward;
                 navigate(direction) => { root.search-history-requested(direction); }
             }
             classic-search-group := Rectangle { width: root.search-group-width; background: Theme.classic-v2 ? Theme.trough : Theme.panel; border-radius: (Theme.classic-v2 ? 8px : 6px) * Theme.ui-scale; border-width: 1px; border-color: Theme.classic-v2 && (search-input.has-focus || root.ai-visible) ? Theme.accent : Theme.border;
@@ -4251,7 +4265,7 @@ main-scroll := ScrollView {
             }
             SimilarSoundsAction {
                 y: (parent.height - self.height) / 2; chinese: root.chinese;
-                enabled: !root.background-blocked && !root.ai-visible;
+                enabled: !root.background-blocked;
                 active: root.timbre-visible;
                 clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
             }
@@ -4330,7 +4344,7 @@ main-scroll := ScrollView {
                             editable: !root.search-workspace-read-only && !(root.ai-batch-searching && root.task-restoring);
                             favorite-enabled: !root.background-blocked && !root.search-workspace-read-only;
                             favorite-toggled => { root.search-task-favorite-toggled(task.id); }
-                            selected => { root.leave-sound-tab(); root.search-task-selected(task.id); }
+                            selected => { root.leave-sound-tab(); if !root.timbre-visible { root.search-task-selected(task.id); } }
                             closed => { root.search-task-closed(task.id); }
                             rename-requested => { root.begin-search-task-rename(task.id, task.name, false); }
                             context-requested(position) => {
@@ -4347,7 +4361,7 @@ main-scroll := ScrollView {
                 }
                 if root.timbre-tab-open: TimbreTab {
                     width: root.sound-tab-width; height: (Theme.modern-style || root.short-layout ? 32px : 36px) * Theme.ui-scale;
-                    active: root.timbre-visible; enabled: !root.background-blocked && !root.ai-visible; chinese: root.chinese;
+                    active: root.timbre-visible; enabled: !root.background-blocked; chinese: root.chinese;
                     count: root.timbre-total; busy: root.timbre-busy;
                     selected => { if !root.timbre-visible { root.timbre-action(0, 0); } }
                     closed => { root.timbre-action(1, 0); }
@@ -4355,7 +4369,7 @@ main-scroll := ScrollView {
                 Action { text-module: 1; width: 36px * Theme.ui-scale; height: (root.short-layout ? 30px : 32px) * Theme.ui-scale; subtle: true;
                     icon: @image-url("icons/plus.svg"); action-label: root.chinese ? "新建搜索任务" : "New search task";
                     enabled: !root.background-blocked && !root.search-workspace-read-only && root.search-tasks.length < root.max-search-tasks;
-                    clicked => { root.leave-sound-tab(); root.search-task-created(); }
+                    clicked => { root.leave-sound-tab(); if !root.timbre-visible { root.search-task-created(); } }
                     Tooltip { text: @markdown("\{root.search-tasks.length}/\{root.max-search-tasks}"); }
                 }
             }
@@ -4387,9 +4401,9 @@ main-scroll := ScrollView {
                         private property <bool> compact: max(folder-page-tab.full-width, library-page-tab.full-width, favorites-page-tab.full-width) > self.label-space;
                         private property <bool> icon-only: self.compact && max(folder-page-tab.compact-width, library-page-tab.compact-width, favorites-page-tab.compact-width) > self.label-space;
                         HorizontalLayout { padding: 3px * Theme.ui-scale; spacing: 3px * Theme.ui-scale;
-                            folder-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/folder.svg"); label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; active: root.library-sidebar-page == 0; clicked => { if !root.background-blocked { root.library-sidebar-page = 0; if root.favorites-only || root.design-theme-id!="" { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } } }
-                            library-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/collection.svg"); label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; active: root.library-sidebar-page == 2; clicked => { if !root.background-blocked { root.library-sidebar-page = 2; if root.favorites-only || root.design-theme-id!="" { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } } }
-                            favorites-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/star.svg"); label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "收藏页" : "Favorites page"; active: root.library-sidebar-page == 1; clicked => { if !root.background-blocked { root.library-sidebar-page = 1; if root.favorites-category == 0 { root.theme-load(""); } } } }
+                            folder-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/folder.svg"); label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; active: root.library-sidebar-page == 0; clicked => { if !root.background-blocked { root.library-sidebar-page = 0; if !root.timbre-visible && (root.favorites-only || root.design-theme-id!="") { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } } }
+                            library-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/collection.svg"); label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; active: root.library-sidebar-page == 2; clicked => { if !root.background-blocked { root.library-sidebar-page = 2; if !root.timbre-visible && (root.favorites-only || root.design-theme-id!="") { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } } }
+                            favorites-page-tab := SidebarPageTab { compact: sidebar-tabs.compact; icon-only: sidebar-tabs.icon-only; icon: @image-url("icons/star.svg"); label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "收藏页" : "Favorites page"; active: root.library-sidebar-page == 1; clicked => { if !root.background-blocked { root.leave-sound-tab(); if root.timbre-visible { return; } root.library-sidebar-page = 1; if root.favorites-category == 0 { root.theme-load(""); } } } }
                         }
                     }
                     if root.library-sidebar-page != 1: HorizontalLayout { spacing: 4px * Theme.ui-scale; height: 32px * Theme.ui-scale;
@@ -4896,12 +4910,19 @@ main-scroll := ScrollView {
                     Rectangle { height: root.short-layout ? 30px * Theme.ui-scale : 34px * Theme.ui-scale; background: Theme.trough; border-radius: 8px * Theme.ui-scale;
                         accessible-role: tab-list; accessible-label: root.chinese ? "侧栏页面" : "Side panel pages";
                         HorizontalLayout { padding: 3px * Theme.ui-scale; spacing: 3px * Theme.ui-scale;
-                            SegmentTab { horizontal-stretch: 1; preferred-width: 0px; icon: @image-url("icons/filter.svg"); active: root.filters-visible; count: root.filter-count; label: root.chinese ? "筛选" : "Filters"; action-label: root.chinese ? "筛选页" : "Filters page"; clicked => { root.filters-visible = true; } }
+                            SegmentTab { horizontal-stretch: 1; preferred-width: 0px; icon: @image-url("icons/filter.svg"); active: root.filters-visible; count: root.timbre-visible ? root.match-filter-count : root.filter-count; label: root.chinese ? "筛选" : "Filters"; action-label: root.chinese ? "筛选页" : "Filters page"; clicked => { root.filters-visible = true; } }
                             SegmentTab { horizontal-stretch: 1; preferred-width: 0px; icon: @image-url("icons/details.svg"); active: !root.filters-visible; label: root.chinese ? "详情" : "Details"; action-label: root.chinese ? "声音详情页" : "Sound details page"; clicked => { root.filters-visible = false; } }
                         }
                     }
                     // Form rows: one label column, controls aligned to its right edge.
-                    if root.filters-visible: filters-scroll := ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width; viewport-y: root.task-filter-viewport-y; changed viewport-y => { if !Theme.modern-style { root.task-filter-viewport-y = self.viewport-y; } }
+                    if root.timbre-visible && root.filters-visible: MatchFilters {
+                        vertical-stretch: 1; min-height: 0px;
+                        chinese: root.chinese; busy: root.timbre-busy;
+                        draft <=> root.match-filter-draft;
+                        error: root.match-filter-error;
+                        apply(reset) => { root.match-filter-applied(reset); }
+                    }
+                    if root.filters-visible && !root.timbre-visible: filters-scroll := ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width; viewport-y: root.task-filter-viewport-y; changed viewport-y => { if !Theme.modern-style { root.task-filter-viewport-y = self.viewport-y; } }
                         property <int> restore-revision: root.task-sidebar-restore-revision;
                         changed restore-revision => { if !Theme.modern-style { self.viewport-y = clamp(root.task-filter-viewport-y, min(0px, self.visible-height - self.viewport-height), 0px); } }
                         VerticalLayout { spacing: 14px * Theme.ui-scale; padding-right: 4px * Theme.ui-scale; alignment: start;
@@ -4984,7 +5005,7 @@ main-scroll := ScrollView {
                             }
                         }
                     }
-                    if root.filters-visible: HorizontalLayout { height: 30px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
+                    if root.filters-visible && !root.timbre-visible: HorizontalLayout { height: 30px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
                         Rectangle { horizontal-stretch: 1; }
                         Action { text-module: 3; width: 58px * Theme.ui-scale; label: root.chinese ? "重置" : "Reset"; clicked => { root.reset-filters(); } }
                         Action { text-module: 3; width: 64px * Theme.ui-scale; primary: true; label: root.chinese ? "应用" : "Apply"; clicked => { root.apply-filters(); } }
@@ -5159,7 +5180,7 @@ main-scroll := ScrollView {
             }
             output-settings => { root.open-global-settings(0); }
             can-locate: root.can-locate-playing; locate => { root.locate-playing-requested(); }
-            retry => { if root.selected-row >= 0 { root.audition-requested(root.selected-row); } else { root.start-requested(); } }
+            retry => { if !root.timbre-visible && root.selected-row >= 0 { root.audition-requested(root.selected-row); } else { root.start-requested(); } }
             relink => { root.file-action-requested(root.selected-id, 20); }
         }
         } // audition workspace
@@ -5183,8 +5204,8 @@ main-scroll := ScrollView {
                 SearchHistoryNavigation {
                     y: (parent.height - self.height) / 2;
                     chinese: root.chinese;
-                    can-back: !root.ai-visible && root.search-history-ready && root.search-history-can-back;
-                    can-forward: !root.ai-visible && root.search-history-ready && root.search-history-can-forward;
+                    can-back: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-back;
+                    can-forward: !root.timbre-visible && !root.ai-visible && root.search-history-ready && root.search-history-can-forward;
                     navigate(direction) => { root.search-history-requested(direction); }
                 }
                 studio-search-group := Rectangle { width: root.search-group-width; height: 34px * Theme.ui-scale; y: (parent.height - self.height) / 2;
@@ -5206,7 +5227,7 @@ main-scroll := ScrollView {
                 }
                 SimilarSoundsAction {
                     y: (parent.height - self.height) / 2; chinese: root.chinese;
-                    enabled: !root.background-blocked && !root.ai-visible;
+                    enabled: !root.background-blocked;
                     active: root.timbre-visible;
                     clicked => { if root.timbre-visible { root.leave-sound-tab(); } else { root.timbre-action(0,0); } }
                 }
@@ -5274,9 +5295,9 @@ main-scroll := ScrollView {
                         Image { width: 18px * Theme.ui-scale; source: @image-url("icons/folder.svg"); colorize: Theme.accent; image-fit: contain; accessible-role: none; }
                         Text { text: root.chinese ? "音效库" : "Library"; color: Theme.text(1, 0, Theme.ink); font-size: Theme.font(14); font-weight: 600; vertical-alignment: center; }
                     }
-                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/folder.svg"); active: root.library-sidebar-page == 0; enabled: !root.background-blocked; label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; clicked => { root.library-sidebar-page = 0; if root.favorites-only || root.design-theme-id!="" { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } }
-                    studio-library-page-tab := StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/collection.svg"); active: root.library-sidebar-page == 2; enabled: !root.background-blocked; label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; clicked => { root.library-sidebar-page = 2; if root.favorites-only || root.design-theme-id!="" { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } }
-                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.library-sidebar-page == 1; enabled: !root.background-blocked; label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "我的收藏" : "My favorites"; clicked => { root.library-sidebar-page = 1; root.favorites-category = 0; root.theme-load(""); } }
+                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/folder.svg"); active: root.library-sidebar-page == 0; enabled: !root.background-blocked; label: root.chinese ? "目录" : "Folders"; action-label: root.chinese ? "目录页" : "Folders page"; clicked => { root.library-sidebar-page = 0; if !root.timbre-visible && (root.favorites-only || root.design-theme-id!="") { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } }
+                    studio-library-page-tab := StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/collection.svg"); active: root.library-sidebar-page == 2; enabled: !root.background-blocked; label: root.chinese ? "音效库" : "Libraries"; action-label: root.chinese ? "音效库页" : "Libraries page"; clicked => { root.library-sidebar-page = 2; if !root.timbre-visible && (root.favorites-only || root.design-theme-id!="") { root.design-theme-id=""; root.favorites-only = false; root.filter-requested(); } } }
+                    StudioAction { text-module: 1; height: 34px * Theme.ui-scale; navigation: true; icon: @image-url("icons/star.svg"); active: root.library-sidebar-page == 1; enabled: !root.background-blocked; label: root.chinese ? "收藏" : "Favorites"; action-label: root.chinese ? "我的收藏" : "My favorites"; clicked => { root.leave-sound-tab(); if root.timbre-visible { return; } root.library-sidebar-page = 1; root.favorites-category = 0; root.theme-load(""); } }
                     if root.library-sidebar-page != 1: HorizontalLayout { spacing: 4px * Theme.ui-scale; height: 34px * Theme.ui-scale;
                         StudioAction { text-module: 1; horizontal-stretch: 1; active: root.browsing-matches ? root.timbre-filter == "" : root.all-sounds-active; enabled: !root.background-blocked; label: root.browsing-matches ? (root.chinese ? "全部匹配 · " : "All matches · ") + root.timbre-total : (root.chinese ? "全部声音" : "All sounds"); clicked => { root.browse-all(); } }
                         // Share the toolbar row so progress never moves the folder viewport.
@@ -5496,7 +5517,7 @@ main-scroll := ScrollView {
                                     editable: !root.search-workspace-read-only && !(root.ai-batch-searching && root.task-restoring);
                                     favorite-enabled: !root.background-blocked && !root.search-workspace-read-only;
                                     favorite-toggled => { root.search-task-favorite-toggled(task.id); }
-                                    selected => { root.leave-sound-tab(); root.search-task-selected(task.id); }
+                                    selected => { root.leave-sound-tab(); if !root.timbre-visible { root.search-task-selected(task.id); } }
                                     closed => { root.search-task-closed(task.id); }
                                     rename-requested => { root.begin-search-task-rename(task.id, task.name, false); }
                                     context-requested(position) => {
@@ -5513,7 +5534,7 @@ main-scroll := ScrollView {
                         }
                         if root.timbre-tab-open: TimbreTab {
                             width: root.sound-tab-width; height: (Theme.modern-style || root.short-layout ? 32px : 36px) * Theme.ui-scale;
-                            active: root.timbre-visible; enabled: !root.background-blocked && !root.ai-visible; chinese: root.chinese;
+                            active: root.timbre-visible; enabled: !root.background-blocked; chinese: root.chinese;
                             count: root.timbre-total; busy: root.timbre-busy;
                             selected => { if !root.timbre-visible { root.timbre-action(0, 0); } }
                             closed => { root.timbre-action(1, 0); }
@@ -5521,7 +5542,7 @@ main-scroll := ScrollView {
                         StudioAction { text-module: 1; width: 36px * Theme.ui-scale; height: (root.short-layout ? 30px : 32px) * Theme.ui-scale; subtle: true;
                             label: "+"; action-label: root.chinese ? "新建搜索任务" : "New search task";
                             enabled: !root.background-blocked && !root.search-workspace-read-only && root.search-tasks.length < root.max-search-tasks;
-                            clicked => { root.leave-sound-tab(); root.search-task-created(); }
+                            clicked => { root.leave-sound-tab(); if !root.timbre-visible { root.search-task-created(); } }
                             Tooltip { text: @markdown("\{root.search-tasks.length}/\{root.max-search-tasks}"); }
                         }
                     }
@@ -5842,7 +5863,14 @@ main-scroll := ScrollView {
                     }
                     Rectangle { height: 1px; background: Theme.border; }
                     // Form rows: one label column, controls aligned to its right edge.
-                    if root.filters-visible: studio-filters-scroll := ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width; viewport-y: root.task-filter-viewport-y; changed viewport-y => { if Theme.modern-style { root.task-filter-viewport-y = self.viewport-y; } }
+                    if root.timbre-visible && root.filters-visible: MatchFilters {
+                        vertical-stretch: 1; min-height: 0px;
+                        chinese: root.chinese; busy: root.timbre-busy;
+                        draft <=> root.match-filter-draft;
+                        error: root.match-filter-error;
+                        apply(reset) => { root.match-filter-applied(reset); }
+                    }
+                    if root.filters-visible && !root.timbre-visible: studio-filters-scroll := ScrollView { vertical-stretch: 1; min-height: 0px; viewport-width: self.visible-width; viewport-y: root.task-filter-viewport-y; changed viewport-y => { if Theme.modern-style { root.task-filter-viewport-y = self.viewport-y; } }
                         property <int> restore-revision: root.task-sidebar-restore-revision;
                         changed restore-revision => { if Theme.modern-style { self.viewport-y = clamp(root.task-filter-viewport-y, min(0px, self.visible-height - self.viewport-height), 0px); } }
                         VerticalLayout { spacing: 14px * Theme.ui-scale; padding-right: 4px * Theme.ui-scale; alignment: start;
@@ -5925,7 +5953,7 @@ main-scroll := ScrollView {
                             }
                         }
                     }
-                    if root.filters-visible: HorizontalLayout { height: 30px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
+                    if root.filters-visible && !root.timbre-visible: HorizontalLayout { height: 30px * Theme.ui-scale; spacing: 6px * Theme.ui-scale;
                         Rectangle { horizontal-stretch: 1; }
                         StudioAction { text-module: 3; width: 58px * Theme.ui-scale; label: root.chinese ? "重置" : "Reset"; clicked => { root.reset-filters(); } }
                         StudioAction { text-module: 3; width: 64px * Theme.ui-scale; primary: true; label: root.chinese ? "应用" : "Apply"; clicked => { root.apply-filters(); } }
@@ -6096,7 +6124,7 @@ main-scroll := ScrollView {
             }
             output-settings => { root.open-global-settings(0); }
             can-locate: root.can-locate-playing; locate => { root.locate-playing-requested(); }
-            retry => { if root.selected-row >= 0 { root.audition-requested(root.selected-row); } else { root.start-requested(); } }
+            retry => { if !root.timbre-visible && root.selected-row >= 0 { root.audition-requested(root.selected-row); } else { root.start-requested(); } }
             relink => { root.file-action-requested(root.selected-id, 20); }
         }
         } // audition workspace
@@ -6113,6 +6141,7 @@ main-scroll := ScrollView {
         label-id: root.hovered-label-id; labels: root.hovered-label-text;
         lookup(id) => { root.favorite-labels-requested(id); }
         favorite(id, px, py) => { root.theme-picker("single", id, px, py); }
+        list-y <=> root.match-list-y; filtered: root.match-filter-count > 0;
         result-filter: root.timbre-filter; reset-filter => { root.timbre-browse(0, ""); }
         overview: root.timbre-overview; scopes: root.timbre-scopes;
         can-manage: root.sidebar-index-allowed && root.sidebar-index-enabled;
@@ -6134,6 +6163,7 @@ main-scroll := ScrollView {
         scoped <=> root.timbre-scoped;
         album-scope <=> root.timbre-album-scope;
         fixed-scope: root.sidebar-index-target != "";
+        scope-changed: root.match-scope-changed;
         album: self.fixed-scope ? (root.timbre-album-scope ? root.sidebar-index-target : "") : root.album-filter-id != "" && !root.album-filter-unavailable ? root.album-filter : "";
         only <=> root.timbre-only;
         hybrid:root.timbre-hybrid;
@@ -6232,7 +6262,7 @@ main-scroll := ScrollView {
             MenuItem { title: root.chinese ? "已听波形变色" : "Tint played waveforms"; enabled: !root.background-blocked && root.list-waveforms-visible; checkable: true; checked <=> root.tint-played-waveforms; icon: root.tint-played-waveforms ? @image-url("icons/menu-switch-on.svg") : @image-url("icons/menu-switch-off.svg"); activated => { root.table-layout-changed(); } }
             MenuItem { title: root.chinese ? "重置当前库的已听状态" : "Reset played colors for this library"; enabled: !root.background-blocked && !root.library-busy && root.has-session-plays; activated => { root.clear-session-plays(); } }
             MenuSeparator { }
-            MenuItem { title: root.chinese ? "全选" : "Select all"; icon: @image-url("icons/menu-select-all.svg"); enabled: !root.background-blocked && root.rows.length > 0; activated => { root.check-current-page(); } }
+            MenuItem { title: root.chinese ? "全选" : "Select all"; icon: @image-url("icons/menu-select-all.svg"); enabled: !root.timbre-visible && !root.background-blocked && root.rows.length > 0; activated => { root.check-current-page(); } }
             MenuSeparator { }
             for descending in [false, true]: MenuItem {
                 private property <bool> current-direction: root.sort-index != 0 && root.sort-descending == descending;
@@ -6252,10 +6282,10 @@ main-scroll := ScrollView {
     }
     selection-menu := ContextMenuArea { x: 0px; y: 0px; width: 0px; height: 0px;
         Menu {
-            MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.theme-writable; activated => { root.theme-picker("selection","",root.context-anchor.x,root.context-anchor.y); } }
-            MenuItem { title: root.chinese ? "批量标注" : "Batch edit"; enabled: root.checked-count > 1 && !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.open-batch(); } }
-            MenuItem { title: root.chinese ? "清除选择" : "Clear selection"; enabled: !root.background-blocked; activated => { root.check-page-requested(false); } }
-            MenuItem { title: (root.chinese ? "移除已勾选的 " + root.checked-count + " 项（保留源音频文件）…" : "Remove " + root.checked-count + " checked records (keep source files)…") + root.removal-suffix; enabled: !root.background-blocked && root.removal-allowed; activated => { root.library-action(11); } }
+            MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: !root.timbre-visible && root.theme-writable; activated => { root.theme-picker("selection","",root.context-anchor.x,root.context-anchor.y); } }
+            MenuItem { title: root.chinese ? "批量标注" : "Batch edit"; enabled: !root.timbre-visible && root.checked-count > 1 && !root.background-blocked && !root.remote-writes-blocked && !root.metadata-writes-blocked; activated => { root.open-batch(); } }
+            MenuItem { title: root.chinese ? "清除选择" : "Clear selection"; enabled: !root.timbre-visible && !root.background-blocked; activated => { root.check-page-requested(false); } }
+            MenuItem { title: (root.chinese ? "移除已勾选的 " + root.checked-count + " 项（保留源音频文件）…" : "Remove " + root.checked-count + " checked records (keep source files)…") + root.removal-suffix; enabled: !root.timbre-visible && !root.background-blocked && root.removal-allowed; activated => { root.library-action(11); } }
         }
     }
     file-menu := ContextMenuArea { x: 0px; y: 0px; width: 0px; height: 0px;
@@ -6263,7 +6293,7 @@ main-scroll := ScrollView {
             MenuItem { title: root.context-file.name; enabled: false; }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "试听" : "Audition"; enabled: !root.context-file.missing; activated => { root.file-action(0); } }
-            MenuItem { title: root.chinese ? "找近似声音" : "Find similar sounds"; enabled: !root.context-file.missing && !root.background-blocked && !root.ai-visible; activated => { root.file-action(30); } }
+            MenuItem { title: root.chinese ? "找近似声音" : "Find similar sounds"; enabled: !root.context-file.missing && !root.background-blocked; activated => { root.file-action(30); } }
             MenuItem { title: root.chinese ? "查看 / 编辑 Metadata" : "View / edit Metadata"; activated => { root.show-details-page(); root.file-action(1); } }
             MenuSeparator { }
             MenuItem { title: root.chinese ? "加入收藏标签…" : "Add to favorite label…"; enabled: root.theme-writable; activated => { root.theme-picker("single",root.context-file.id,root.context-anchor.x,root.context-anchor.y); } }
@@ -6338,9 +6368,9 @@ main-scroll := ScrollView {
                 activated => { root.sidebar-index-request(false, root.context-folder.id, root.context-folder.path); }
             }
             MenuSeparator { }
-            MenuItem { title: (root.chinese ? "增量扫描此文件夹…" : "Incremental scan this folder…") + root.ro-suffix; enabled: !root.scanning && !root.remote-mode; activated => { root.prepare-scan(0, root.context-folder.path); } }
-            MenuItem { title: (root.chinese ? "全量扫描此文件夹…" : "Full scan this folder…") + root.ro-suffix; enabled: !root.scanning && !root.remote-mode; activated => { root.prepare-scan(1, root.context-folder.path); } }
-            MenuItem { title: (root.chinese ? "从素材库移除目录…" : "Remove folder from library…") + root.removal-suffix; enabled: root.removal-allowed; activated => { root.folder-action-requested(root.context-folder.id, root.context-folder.path, 1); } }
+            MenuItem { title: (root.chinese ? "增量扫描此文件夹…" : "Incremental scan this folder…") + root.ro-suffix; enabled: !root.timbre-visible && !root.scanning && !root.remote-mode; activated => { root.prepare-scan(0, root.context-folder.path); } }
+            MenuItem { title: (root.chinese ? "全量扫描此文件夹…" : "Full scan this folder…") + root.ro-suffix; enabled: !root.timbre-visible && !root.scanning && !root.remote-mode; activated => { root.prepare-scan(1, root.context-folder.path); } }
+            MenuItem { title: (root.chinese ? "从素材库移除目录…" : "Remove folder from library…") + root.removal-suffix; enabled: !root.timbre-visible && root.removal-allowed; activated => { root.folder-action-requested(root.context-folder.id, root.context-folder.path, 1); } }
             MenuItem { title: (root.chinese ? "添加文件夹…" : "Add folder…") + root.ro-suffix; enabled: !root.scanning && !root.remote-mode; activated => { root.prepare-scan(0, ""); } }
         }
     }
@@ -8550,11 +8580,6 @@ main-scroll := ScrollView {
                                                 }
                                             }
                                         }
-                                        if root.sm-active && root.remote-mode: TimbreManager {
-                                            chinese: root.chinese; locations: true; remote: root.remote-mode;
-                                            data: root.index-inventory; loading: root.inventory-loading;
-                                            requested(action) => { root.index-management(action); }
-                                        }
                                         SettingsCard {
                                             SettingsSectionHeader {
                                                 text-module: 7;
@@ -8609,20 +8634,26 @@ main-scroll := ScrollView {
                                                 title: root.chinese ? "记录维护" : "Record maintenance";
                                                 description: root.chinese ? "只删除服务器音效库里的记录（含标签、备注等标注），服务器上的 WAV 文件不会改动；重新扫描会以新的 id 把它们加回。扫描进行中不能移除。" : "Only removes records (with their tags and notes) from the server library; WAV files on the server are untouched, and a rescan adds them back with new ids. Not possible while a scan runs.";
                                             }
-                                            SettingsHint { text-module: 7; font-size: Theme.font(10.5); text: (root.chinese ? "主列表已选 " + root.checked-count + " 个记录 · 目录：" : "Main list: " + root.checked-count + " records selected · Folder: ") + (root.selected-folder-path != "" ? root.selected-folder-path : (root.chinese ? "未在目录树中选择" : "none selected in the folder tree")); }
+                                            if !root.timbre-visible: SettingsHint { text-module: 7; font-size: Theme.font(10.5); text: (root.chinese ? "主列表已选 " + root.checked-count + " 个记录 · 目录：" : "Main list: " + root.checked-count + " records selected · Folder: ") + (root.selected-folder-path != "" ? root.selected-folder-path : (root.chinese ? "未在目录树中选择" : "none selected in the folder tree")); }
                                             if root.sm-confirm == 0: HorizontalLayout { spacing: 6px * Theme.ui-scale;
-                                                SettingsAction { text-module: 7; enabled: root.sm-manageable && !root.sm-scan-active && !root.sm-manage-busy && !root.sm-root-form && !root.library-busy && root.checked-count > 0; label: root.chinese ? "移除已勾选的 " + root.checked-count + " 项…" : "Remove " + root.checked-count + " checked records…"; clicked => { root.sm-scan-form = false; root.sm-confirm = 1; } }
-                                                SettingsAction { text-module: 7; enabled: root.sm-manageable && !root.sm-scan-active && !root.sm-manage-busy && !root.sm-root-form && !root.library-busy && root.selected-folder-path != ""; label: root.chinese ? "删除目录记录…" : "Remove folder records…"; clicked => { root.sm-scan-form = false; root.sm-confirm = 2; } }
+                                                SettingsAction { text-module: 7; enabled: !root.timbre-visible && root.sm-manageable && !root.sm-scan-active && !root.sm-manage-busy && !root.sm-root-form && !root.library-busy && root.checked-count > 0; label: root.chinese ? "移除已勾选的 " + root.checked-count + " 项…" : "Remove " + root.checked-count + " checked records…"; clicked => { root.sm-scan-form = false; root.sm-confirm = 1; } }
+                                                SettingsAction { text-module: 7; enabled: !root.timbre-visible && root.sm-manageable && !root.sm-scan-active && !root.sm-manage-busy && !root.sm-root-form && !root.library-busy && root.selected-folder-path != ""; label: root.chinese ? "删除目录记录…" : "Remove folder records…"; clicked => { root.sm-scan-form = false; root.sm-confirm = 2; } }
                                                 Rectangle { horizontal-stretch: 1; }
                                             }
                                             if root.sm-confirm == 1 || root.sm-confirm == 2: SettingsDangerConfirm { text-module: 7;
                                                 message: root.sm-confirm == 1 ? (root.chinese ? "从服务器音效库移除已勾选的 " + root.checked-count + " 项记录？只删除库记录及其标注，服务器上的源音频文件不会改动；重新扫描会以新的 id 把它们加回（标注不会恢复）。" : "Remove the " + root.checked-count + " checked records from the server library? Only the library records and their annotations are removed; source audio files on the server are untouched, and a rescan adds them back with new ids (annotations are not restored).") : (root.chinese ? "删除目录「" + root.selected-folder-path + "」及其子目录在服务器音效库中的全部记录？只删除库记录及其标注，服务器上的目录和 WAV 文件不会改动；重新扫描会以新的 id 把它们加回（标注不会恢复）。" : "Remove all records of the folder \"" + root.selected-folder-path + "\" and its subfolders from the server library? Only the library records and their annotations are removed; folders and WAV files on the server are untouched, and a rescan adds them back with new ids (annotations are not restored).");
                                                 HorizontalLayout { spacing: 6px * Theme.ui-scale;
-                                                    SettingsAction { text-module: 7; danger: true; enabled: root.sm-manageable && !root.sm-scan-active && !root.library-busy; label: root.sm-confirm == 1 ? (root.chinese ? "确认移除" : "Remove records") : (root.chinese ? "确认删除" : "Remove folder records"); clicked => { if root.sm-confirm == 1 { root.sm-remove-records-requested(); } else { root.sm-remove-folder-requested(); } root.sm-confirm = 0; } }
+                                                    SettingsAction { text-module: 7; danger: true; enabled: !root.timbre-visible && root.sm-manageable && !root.sm-scan-active && !root.library-busy; label: root.sm-confirm == 1 ? (root.chinese ? "确认移除" : "Remove records") : (root.chinese ? "确认删除" : "Remove folder records"); clicked => { if root.sm-confirm == 1 { root.sm-remove-records-requested(); } else { root.sm-remove-folder-requested(); } root.sm-confirm = 0; } }
                                                     SettingsAction { text-module: 7; label: root.chinese ? "取消" : "Cancel"; clicked => { root.sm-confirm = 0; } }
                                                     Rectangle { horizontal-stretch: 1; }
                                                 }
                                             }
+                                        }
+                                        // Inventory can expand as counts arrive. Keep scan and record actions above it.
+                                        if root.sm-active && root.remote-mode: TimbreManager {
+                                            chinese: root.chinese; locations: true; remote: root.remote-mode;
+                                            data: root.index-inventory; loading: root.inventory-loading;
+                                            requested(action) => { root.index-management(action); }
                                         }
                                         SettingsCard {
                                             HorizontalLayout { spacing: 6px * Theme.ui-scale; alignment: start;

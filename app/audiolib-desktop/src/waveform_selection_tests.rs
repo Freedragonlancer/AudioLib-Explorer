@@ -1108,8 +1108,23 @@ fn child_timbre_search() {
         "{}",
         f.ui.get_timbre_message()
     );
+    let prior_stars = f.ui.get_timbre_stars();
+    let prior_links = f.ui.get_timbre_links();
     f.ui.invoke_timbre_rotate(0.8, 0.3);
     let stars = f.ui.get_timbre_stars();
+    assert_eq!(stars, prior_stars);
+    assert_eq!(prior_links, f.ui.get_timbre_links());
+    assert_eq!(prior_links.row_count(), n);
+    for star in stars.iter() {
+        for edge in prior_links.row_data(star.row as usize).unwrap().iter() {
+            assert_eq!((edge.x1, edge.y1), (star.px, star.py));
+            assert!(
+                stars.iter().any(
+                    |other| other.row != star.row && (edge.x2, edge.y2) == (other.px, other.py)
+                )
+            );
+        }
+    }
     let first = (0..n)
         .filter_map(|i| stars.row_data(i))
         .find(|s| s.row == 0)
@@ -1131,6 +1146,14 @@ fn child_timbre_search() {
         audio.frames,
         first.range.end_frame - first.range.start_frame
     );
+    assert_eq!(f.c.audio.status().playback_range, Some(first.range));
+    let playing = f.c.audio.status();
+    f.ui.invoke_timbre_action(39, 0);
+    f.ui.invoke_timbre_action(0, 0);
+    assert_eq!(f.ui.get_selected_name(), "variations.wav");
+    assert_eq!(f.ui.get_timbre_selected(), 0);
+    assert_eq!(f.c.audio.status().generation, playing.generation);
+    assert_eq!(f.c.audio.status().play_session_id, playing.play_session_id);
     assert_eq!(f.c.audio.status().playback_range, Some(first.range));
     f.ui.invoke_timbre_action(22, 0);
     let c = f.c.clone();
@@ -1323,6 +1346,24 @@ fn child_joint_timbre_build() {
     );
     assert_eq!(f.ui.get_timbre_fraction(), 1.);
     assert_eq!(f.ui.get_style_fraction(), 1.);
+    // Leave an incomplete custom DSP preset, then switch to Style with a folder filter.
+    f.ui.set_timbre_mode(5);
+    f.ui.set_timbre_overall_weight(0.);
+    f.ui.set_timbre_colour_weight(0.);
+    f.ui.set_timbre_movement_weight(0.);
+    f.ui.set_timbre_envelope_weight(0.);
+    f.ui.set_timbre_pitch_weight(0.);
+    f.ui.invoke_timbre_action(30, 1);
+    f.ui.invoke_timbre_drop(folder.join("test-0.wav").display().to_string().into());
+    f.ui.invoke_timbre_action(6, 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_timbre_busy());
+    assert_eq!(
+        f.ui.get_timbre_rows().row_count(),
+        4,
+        "{}",
+        f.ui.get_timbre_message()
+    );
     f.c.reset_timbre();
 }
 
@@ -1419,6 +1460,84 @@ fn child_assisted_timbre() {
         f.ui.get_timbre_rows().row_data(0).unwrap().name,
         "water.wav"
     );
+    let ctx = || {
+        f.c.ipc(serde_json::json!({"command":"agent","action":"context"}))["data"].clone()
+    };
+    let before = ctx();
+    assert_eq!(before["active_view"], "similarity");
+    assert_eq!(before["similarity"]["query"]["scope"]["album_id"], album);
+    assert_eq!(before["similarity"]["query"]["keyword"], "water");
+    assert_eq!(before["similarity"]["visible_count"], 3);
+    assert!(!before["similarity"].to_string().contains("tone.wav"));
+    f.ui.invoke_timbre_browse(3, album.to_string().into());
+    f.ui.set_match_filter_draft(crate::MatchFilterInput {
+        channels: 2,
+        ..Default::default()
+    });
+    f.ui.invoke_match_filter_applied(false);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    assert_eq!(f.ui.get_timbre_total(), 3);
+    let scoped = ctx();
+    assert_eq!(scoped["similarity"]["result_scope"]["album_id"], album);
+    assert_eq!(scoped["similarity"]["filters"]["channels"], 2);
+    assert_eq!(scoped["request"], before["request"]);
+    f.ui.set_match_filter_draft(crate::MatchFilterInput {
+        minimum: "2".into(),
+        maximum: "1".into(),
+        ..Default::default()
+    });
+    f.ui.invoke_match_filter_applied(false);
+    assert!(!f.ui.get_match_filter_error().is_empty());
+    assert_eq!(ctx()["similarity"]["filters"]["channels"], 2);
+    f.ui.invoke_match_filter_applied(true);
+    f.ui.invoke_timbre_browse(0, "".into());
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 3);
+    let original_ids =
+        f.ui.get_timbre_rows()
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
+    let first_id =
+        f.ui.get_timbre_rows()
+            .row_data(0)
+            .unwrap()
+            .id
+            .parse()
+            .unwrap();
+    f.ui.set_match_filter_draft(crate::MatchFilterInput {
+        favorites: true,
+        ..Default::default()
+    });
+    f.ui.invoke_match_filter_applied(false);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    f.c.publish_favorite_row(&f.ui, first_id, true);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 1);
+    f.c.publish_favorite_row(&f.ui, first_id, false);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    let batch = original_ids
+        .iter()
+        .map(|id| (id.parse::<i64>().unwrap(), true))
+        .collect();
+    f.c.publish_match_favorites(&f.ui, &batch);
+    let applied = f.ui.get_timbre_rows();
+    assert_eq!(
+        applied.iter().map(|row| row.id).collect::<Vec<_>>(),
+        original_ids
+    );
+    assert!(applied.iter().all(|row| row.favorite));
+    f.c.publish_match_favorites(&f.ui, &batch);
+    assert_eq!(applied, f.ui.get_timbre_rows());
+    let removed = original_ids
+        .iter()
+        .map(|id| (id.parse::<i64>().unwrap(), false))
+        .collect();
+    f.c.publish_match_favorites(&f.ui, &removed);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    f.ui.invoke_match_filter_applied(true);
+    assert_eq!(
+        f.ui.get_timbre_rows().row_data(0).unwrap().name,
+        "water.wav"
+    );
     f.ui.set_timbre_selected(0);
     f.ui.invoke_timbre_action(2, 0);
     f.ui.invoke_reference_edit(2, 0);
@@ -1437,6 +1556,52 @@ fn child_assisted_timbre() {
     assert_eq!(f.ui.get_timbre_rows().row_count(), 2);
     f.ui.invoke_timbre_action(37, 0);
     assert!(f.ui.get_timbre_feedback().is_empty());
+    // A valid but different album cannot silently retarget the search or build.
+    f.ui.invoke_timbre_action(39, 0);
+    f.ui.set_album_filter_id((album + 1).to_string().into());
+    f.ui.invoke_timbre_action(0, 0);
+    assert!(f.ui.get_match_scope_changed());
+    f.ui.invoke_timbre_action(6, 0);
+    assert!(!f.ui.get_timbre_busy());
+    f.ui.invoke_timbre_action(11, 0);
+    assert!(!f.ui.get_index_command_pending());
+    f.ui.invoke_timbre_action(39, 0);
+    f.ui.set_album_filter_id(album.to_string().into());
+    f.ui.set_album_filter_unavailable(true);
+    f.ui.invoke_timbre_action(0, 0);
+    assert!(f.ui.get_timbre_album_scope() && f.ui.get_timbre_only());
+    f.ui.invoke_timbre_action(6, 0);
+    assert!(!f.ui.get_timbre_busy());
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 2);
+    f.ui.invoke_timbre_action(11, 0);
+    assert!(!f.ui.get_index_command_pending());
+    f.ui.set_timbre_album_scope(false);
+    f.ui.set_timbre_scoped(true);
+    f.ui.set_selected_folder_id("".into());
+    f.ui.invoke_timbre_action(39, 0);
+    f.ui.invoke_timbre_action(0, 0);
+    f.ui.invoke_timbre_action(6, 0);
+    assert!(f.ui.get_timbre_scoped() && !f.ui.get_timbre_busy());
+    // A hidden favorite refresh must not start a projection or lose the drop
+    // which reopens the tab. The old results are discarded by that drop.
+    f.ui.set_match_filter_draft(crate::MatchFilterInput {
+        favorites: true,
+        ..Default::default()
+    });
+    f.ui.invoke_match_filter_applied(false);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
+    f.ui.invoke_timbre_action(31, 0);
+    assert!(f.ui.get_timbre_map());
+    f.ui.invoke_timbre_action(39, 0);
+    f.c.publish_match_favorites(&f.ui, &batch);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 2);
+    assert!(!f.ui.get_timbre_busy());
+    let incoming = f.root.join("next-reference.wav");
+    std::fs::write(&incoming, &signal).unwrap();
+    let references = f.ui.get_timbre_references().row_count();
+    f.ui.invoke_timbre_drop(incoming.display().to_string().into());
+    assert_eq!(f.ui.get_timbre_references().row_count(), references + 1);
+    assert_eq!(f.ui.get_timbre_rows().row_count(), 0);
     f.ui.invoke_timbre_action(1, 0);
     f.ui.invoke_prepare_scan(0, dir.display().to_string().into());
     assert!(!f.ui.get_scan_dsp() && !f.ui.get_scan_style());

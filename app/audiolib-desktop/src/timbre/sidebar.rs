@@ -324,7 +324,10 @@ impl Controller {
             {
                 return;
             }
-            c.timbre_open(&ui);
+            if !c.timbre_open(&ui) {
+                return;
+            }
+            ui.set_match_scope_changed(false);
             // Bind retries to the confirmed row across tab switches. A new explicit
             // right-click search replaces this scope without changing running jobs.
             ui.set_timbre_scoped(!choice.album);
@@ -533,7 +536,7 @@ impl Controller {
     // A context click does not necessarily change the audition selection. Use the row's
     // cached, stamped record so a late selection callback cannot replace the reference.
     pub(in crate::controller) fn find_similar_row(self: &Arc<Self>, ui: &AppWindow, id: i64) {
-        if ui.get_background_blocked() || ui.get_ai_visible() || ui.get_timbre_busy() {
+        if ui.get_background_blocked() || ui.get_timbre_busy() {
             return;
         }
         let Some(file) = self
@@ -547,7 +550,9 @@ impl Controller {
             ));
             return;
         };
-        self.timbre_open(ui);
+        if !self.timbre_open(ui) {
+            return;
+        }
         {
             let mut state = self.timbre.state.lock().unwrap();
             if state.pinned.take().is_some() {
@@ -578,6 +583,7 @@ impl Controller {
                 epoch,
             ) != 0;
         ui.set_timbre_album_scope(album);
+        ui.set_match_scope_changed(false);
         ui.set_timbre_scoped(folder);
         ui.set_timbre_only(false);
         ui.set_timbre_keyword("".into());
