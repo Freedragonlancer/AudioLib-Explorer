@@ -734,6 +734,8 @@ fn child_server_history_routes_provider() {
                 assert_eq!(c.plays.lock().unwrap()[0].library_id, local_id);
                 ui.set_history_kind(0);
                 c.load_history(0);
+                assert_eq!(ui.get_history_rows().row_count(), 0);
+                assert!(c.plays.lock().unwrap().is_empty());
                 observed.set(6);
             }
             6 if c.scans.lock().unwrap().len() == 1 => {
@@ -904,6 +906,7 @@ fn child_nullable_history_location() {
     let window = ui.as_weak();
     let stage = Rc::new(Cell::new(0));
     let observed = stage.clone();
+    let previous = std::cell::RefCell::new(None);
     let expected_time = chrono::DateTime::parse_from_rfc3339(&expected.played_at)
         .unwrap()
         .with_timezone(&chrono::Local)
@@ -920,23 +923,35 @@ fn child_nullable_history_location() {
                     .unwrap()
                     .starts_with(&expected_time)
             );
-            ui.invoke_history_selected(0);
+            let models = (ui.get_history_rows(), ui.get_history_missing());
+            // The publication restores the page label after the async read.
+            ui.set_history_page("pending".into());
+            c.load_history(0);
+            assert_eq!(ui.get_history_rows(), models.0);
+            assert_eq!(ui.get_history_missing(), models.1);
+            previous.replace(Some(models));
             observed.set(1);
-        } else if observed.get() == 1
+        } else if observed.get() == 1 && ui.get_history_page() == "1" {
+            let models = previous.take().unwrap();
+            assert_eq!(ui.get_history_rows(), models.0);
+            assert_eq!(ui.get_history_missing(), models.1);
+            ui.invoke_history_selected(0);
+            observed.set(2);
+        } else if observed.get() == 2
             && c.selected
                 .lock()
                 .unwrap()
                 .as_ref()
                 .is_some_and(|selected| selected.id == file.id)
         {
-            observed.set(2);
+            observed.set(3);
             return true;
         }
         false
     });
     controller.shutdown();
     ui.hide().unwrap();
-    assert_eq!(stage.get(), 2);
+    assert_eq!(stage.get(), 3);
 }
 
 #[test]

@@ -5932,6 +5932,15 @@ fn index_manager_routes_only_active_source_actions_and_keeps_the_waveform_footer
     assert_eq!(rate.borrow().as_str(), "40");
     ui.set_sm_page(1);
     frame();
+    // The inventory follows scan and record actions. Reach it through the server scroll view.
+    if !has_label(&ui, "音效库专辑 7") {
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(660., 425.),
+            delta_x: 0.,
+            delta_y: -260.,
+        });
+        frame();
+    }
     save_snapshot(&ui, "index-locations.png");
     click_label(&ui, "音效库专辑 7");
     ui.set_sm_selected(0);
