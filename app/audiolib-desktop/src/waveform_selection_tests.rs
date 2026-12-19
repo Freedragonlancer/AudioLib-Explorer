@@ -900,6 +900,45 @@ fn child_timbre_sidebar() {
     assert_eq!(f.ui.get_timbre_scopes().row_count(), 0);
     f.ui.invoke_manage_timbre_scope(scope, true);
     assert!(f.ui.get_sidebar_index_prompt().is_empty());
+    f.ui.invoke_index_scope_action(3, "".into());
+    assert!(f.ui.get_sidebar_index_prompt().is_empty());
+    f.ui.invoke_index_scope_action(4, "".into());
+    assert!(f.ui.get_index_all_warning());
+    f.ui.invoke_sidebar_index_answer(0);
+    assert!(!f.ui.get_index_command_pending());
+    for kind in [1, 2] {
+        f.ui.invoke_index_scope_action(kind, "".into());
+        let weak = f.ui.as_weak();
+        wait_for(&f.ui, move || {
+            weak.unwrap().get_index_candidates().row_count() > 0
+        });
+        f.ui.invoke_add_index_scope(0);
+        assert!(!f.ui.get_index_command_pending());
+    }
+    f.ui.invoke_index_scope_action(0, "".into());
+    assert_eq!(f.ui.get_timbre_scopes().row_count(), 2);
+    f.ui.invoke_index_scope_action(3, "".into());
+    assert!(!f.ui.get_sidebar_index_prompt().is_empty());
+    assert!(!f.ui.get_index_all_warning());
+    f.ui.invoke_sidebar_index_answer(1);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || {
+        let ui = weak.unwrap();
+        !ui.get_index_command_pending() && !ui.get_timbre_indexing()
+    });
+    let progress = db
+        .timbre(None)
+        .unwrap()
+        .control(audiolib_core::timbre::Action::Status)
+        .unwrap();
+    assert_eq!(
+        (progress.scope_count, progress.checked, progress.updated),
+        (2, 3, 0)
+    );
+    let rows = f.ui.get_timbre_scopes().iter().collect::<Vec<_>>();
+    for row in rows {
+        f.ui.invoke_manage_timbre_scope(row, false);
+    }
     f.ui.invoke_timbre_action(1, 0);
     assert_eq!(state(), 0);
     assert_eq!(

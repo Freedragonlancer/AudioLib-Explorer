@@ -2,12 +2,13 @@
 //! Blocking HTTP client for the AudioLib server API (`<server_url>/api/v1`).
 use crate::abort::Timeouts;
 use crate::error::{RemoteError, Result};
+use audiolib_audio::timbre::style::wire;
 use audiolib_core::{AudioFile, style as style_api};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// TCP connect budget for every request; a LAN server answers far faster.
@@ -233,6 +234,17 @@ pub fn api_base_url(server_url: &str) -> Result<String> {
         .map_err(|error| RemoteError::Validation(error.to_string()))
 }
 
+// Bound claim latency and memory on slow links. Grow only after a full, fast reply.
+fn next_style_limit(limit: usize, bytes: usize, latency: Duration, count: usize) -> usize {
+    if latency >= Duration::from_secs(3) || bytes > 1024 * 1024 {
+        (limit / 2).max(4)
+    } else if count == limit && latency < Duration::from_millis(900) && bytes <= 512 * 1024 {
+        (limit * 2).min(style_api::MAX_WIRE_BATCH)
+    } else {
+        limit
+    }
+}
+
 /// Blocking API client. The bearer token is held privately and never formatted.
 #[derive(Clone)]
 pub struct RemoteClient {
@@ -245,6 +257,8 @@ pub struct RemoteClient {
     pub(crate) writes: Timeouts,
     pub(crate) expected_library_id: Option<String>,
     library_changed: Arc<AtomicBool>,
+    // 0 first probe, usize::MAX legacy, otherwise the negotiated next batch size.
+    style_batch: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for RemoteClient {
@@ -444,6 +458,13 @@ impl RemoteClient {
             writes: agent(WRITE_RESPONSE_TIMEOUT, JSON_BODY_TIMEOUT),
             expected_library_id: None,
             library_changed: Arc::new(AtomicBool::new(false)),
+            style_batch: Arc::new(AtomicUsize::new(
+                if std::env::var("AUDIOLIB_STYLE_TRANSPORT").as_deref() == Ok("json") {
+                    usize::MAX
+                } else {
+                    0
+                },
+            )),
         })
     }
 
@@ -600,6 +621,46 @@ impl RemoteClient {
             },
             None,
         )
+    }
+    /// Start one deduplicated plan. Old servers reject the unknown field before any work.
+    pub fn timbre_build_scopes(
+        &self,
+        scopes: &[audiolib_core::similarity::Scope],
+    ) -> Result<audiolib_core::timbre::Progress> {
+        self.style_library_id()?;
+        if scopes.is_empty()
+            || scopes.len() > 256
+            || scopes
+                .iter()
+                .any(|s| !s.selected() || s.validate().is_err())
+        {
+            return Err(RemoteError::Validation(
+                "Invalid combined index selection".into(),
+            ));
+        }
+        if scopes.len() == 1 {
+            return self.timbre_build_selected(scopes[0], None);
+        }
+        // Check the actual status JSON rather than deserializing a missing field as zero.
+        // This also prevents an older implementation ignoring "scopes" and starting a full job.
+        let status: serde_json::Value = self.json("/timbre/status", true)?;
+        if status["scope_count"].as_u64().is_none() {
+            return Err(RemoteError::Validation("Upgrade the server for combined indexing, or resume one scope at a time / 请升级服务器以统一建库，或逐个范围续建".into()));
+        }
+        let p: audiolib_core::timbre::Progress = self.write(
+            "POST",
+            "/timbre/jobs",
+            Some(&serde_json::json!({"action":"build","scopes":scopes})),
+        )?;
+        if p.scope_count != scopes.len()
+            || p.folder_id != scopes[0].folder_id
+            || p.album_id != scopes[0].album_id
+        {
+            return Err(RemoteError::Protocol(
+                "Unexpected combined build selection".into(),
+            ));
+        }
+        Ok(p)
     }
     /// A scan ID selects only the completed scan's directory. Never send a filesystem path.
     pub fn timbre_build_selected(
@@ -822,6 +883,60 @@ impl RemoteClient {
         }
         Ok(status)
     }
+    pub(crate) fn binary_style(&self) -> bool {
+        matches!(
+            self.style_batch.load(Ordering::Relaxed),
+            1..=style_api::MAX_WIRE_BATCH
+        )
+    }
+    // Use one non-replayed POST: a timeout can mean that the server committed a lease.
+    fn style_post(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        limit: Option<usize>,
+    ) -> Result<(bool, Vec<u8>)> {
+        let url = format!("{}{path}", self.api);
+        let mut req = self
+            .writes
+            .post(&url)
+            .header(LIBRARY_ID_HEADER, &self.style_library_id()?)
+            .header(
+                audiolib_core::compatibility::CLIENT_COMPATIBILITY_HEADER,
+                &crate::compatibility::client_header()?,
+            );
+        if !self.token.is_empty() {
+            req = req.header("Authorization", &format!("Bearer {}", self.token));
+        }
+        req = if let Some(n) = limit {
+            req.header("Content-Type", "application/json")
+                .header("Accept", wire::MEDIA)
+                .header(wire::LIMIT, &n.to_string())
+        } else {
+            req.header("Content-Type", wire::MEDIA)
+        };
+        let response = req
+            .send(bytes)
+            .map_err(|e| RemoteError::from_transport(e, &url))?;
+        let mut response = self.checked(response, &format!("POST {path}"))?;
+        let binary = response
+            .headers()
+            .get("content-type")
+            .is_some_and(|v| v == wire::MEDIA);
+        let max = if limit.is_none() {
+            1024
+        } else {
+            wire::MAX_BODY
+        };
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(max as u64)
+            .read_to_vec()
+            .map_err(|e| RemoteError::from_transport(e, &url))?;
+        Ok((binary, body))
+    }
+
     /// Lease CPU-prepared inputs for inference on this machine.
     pub fn style_claim(&self, after: i64) -> Result<style_api::Batch> {
         self.style_claim_in(after, None)
@@ -833,32 +948,64 @@ impl RemoteClient {
             after,
             job: job.map(str::to_owned),
         };
-        let batch: style_api::Batch = self.write(
-            "POST",
-            "/timbre/style/claim",
-            Some(&serde_json::json!(request)),
-        )?;
+        let previous = self.style_batch.load(Ordering::Relaxed);
+        let limit = if previous == 0 || previous == usize::MAX {
+            style_api::BATCH
+        } else {
+            previous
+        };
+        let path = "/timbre/style/claim";
+        let (batch, binary, n, elapsed): (style_api::Batch, _, _, _) = if previous == usize::MAX {
+            (
+                self.write("POST", path, Some(&serde_json::json!(request)))?,
+                false,
+                0,
+                Duration::ZERO,
+            )
+        } else {
+            let body =
+                serde_json::to_vec(&request).map_err(|e| RemoteError::Protocol(e.to_string()))?;
+            let start = std::time::Instant::now();
+            let (binary, bytes) = self.style_post(path, &body, Some(limit))?;
+            let batch = if binary {
+                wire::unpack_batch(&bytes).map_err(|e| RemoteError::Protocol(e.to_string()))?
+            } else {
+                serde_json::from_slice(&bytes).map_err(|e| RemoteError::Protocol(e.to_string()))?
+            };
+            (batch, binary, bytes.len(), start.elapsed())
+        };
+        let max = if binary { limit } else { style_api::BATCH };
         if batch.next < after
             || batch.token.len() != 36
-            || batch.spectra.len() > style_api::BATCH
+            || batch.spectra.len() > max
             || batch.spectra.iter().any(|s| s.len() > 100_000)
-            || batch.skipped > style_api::BATCH as u32
+            || batch.skipped > max as u32
             || batch.quiet > batch.skipped
-            || batch.skipped as usize + batch.spectra.len() > style_api::BATCH
+            || batch.skipped as usize + batch.spectra.len() > max
             || batch.done != (batch.spectra.is_empty() && batch.skipped == 0)
             || (!batch.done && batch.spectra.is_empty() && batch.next == after)
         {
             return Err(RemoteError::Protocol("Invalid Style 128 batch".into()));
         }
+        let next = if binary {
+            next_style_limit(limit, n, elapsed, batch.spectra.len())
+        } else {
+            usize::MAX
+        };
+        self.style_batch.store(next, Ordering::Relaxed);
         Ok(batch)
     }
     /// Upload only the ticket and quantized vectors. An empty upload abandons the ticket.
     pub fn style_submit(&self, job: &style_api::Submit) -> Result<usize> {
-        let n: usize = self.write(
-            "POST",
-            "/timbre/style/submit",
-            Some(&serde_json::json!(job)),
-        )?;
+        let path = "/timbre/style/submit";
+        let n: usize = if self.binary_style() {
+            let bytes =
+                wire::pack_submit(job).map_err(|e| RemoteError::Validation(e.to_string()))?;
+            let (_, reply) = self.style_post(path, &bytes, None)?;
+            serde_json::from_slice(&reply).map_err(|e| RemoteError::Protocol(e.to_string()))?
+        } else {
+            self.write("POST", path, Some(&serde_json::json!(job)))?
+        };
         if n != job.vectors.len() {
             return Err(RemoteError::Protocol("Invalid Style 128 receipt".into()));
         }
@@ -1914,6 +2061,18 @@ impl<R: Read> Read for Counted<R> {
 mod tests {
     use super::*;
     use crate::test_server::{TestResponse, TestServer};
+
+    #[test]
+    fn style_adaptation_grows_only_full_fast_batches_and_caps_slow_links() {
+        let fast = Duration::from_millis(50);
+        assert_eq!(next_style_limit(8, 200000, fast, 8), 16);
+        assert_eq!(next_style_limit(16, 200000, fast, 16), 32);
+        assert_eq!(next_style_limit(32, 200000, fast, 32), 32);
+        assert_eq!(next_style_limit(8, 200000, fast, 3), 8);
+        assert_eq!(next_style_limit(16, 1200000, fast, 16), 8);
+        assert_eq!(next_style_limit(8, 200000, Duration::from_secs(4), 8), 4);
+        assert_eq!(next_style_limit(4, 200000, Duration::from_secs(4), 4), 4);
+    }
 
     #[test]
     fn cancelling_a_waiting_call_closes_its_connection() {

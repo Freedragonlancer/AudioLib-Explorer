@@ -1786,6 +1786,13 @@ export component AppWindow inherits Window {
     }
     in property <[TimbreScope]> timbre-scopes;
     callback manage-timbre-scope(TimbreScope, bool);
+    callback index-scope-action(int,string);
+    callback add-index-scope(int);
+    in property <int> index-picker;
+    in property <string> index-picker-note;
+    in property <[TimbreScope]> index-candidates;
+    in property <bool> index-all-warning;
+    in property <bool> index-style-warning;
     in-out property <string> timbre-message;
     in property <[TimbreReference]> timbre-references;
     in property <[int]> timbre-result-roles;
@@ -4157,6 +4164,7 @@ export component AppWindow inherits Window {
                 if event.text == Key.Escape {root.reference-edit(0,0);}
                 return accept;
             }
+            if root.index-picker != 0 && root.timbre-visible && event.text == Key.Escape {root.index-scope-action(0,"");return accept;}
             if root.sidebar-index-prompt != "" && event.text == Key.Escape {root.sidebar-index-answer(0);return accept;}
             if root.timbre-visible && !root.background-blocked && event.text == Key.Escape { root.leave-sound-tab(); return accept; }
             if root.ai-visible && (!root.background-blocked || root.ai-batch-restoring) && event.text == Key.Escape { root.ai-action(1,0); return accept; }
@@ -6108,6 +6116,8 @@ main-scroll := ScrollView {
         can-manage: root.sidebar-index-allowed && root.sidebar-index-enabled;
         shortcuts-enabled: root.sidebar-index-enabled;
         manage(scope, retry) => { root.manage-timbre-scope(scope, retry); }
+        scope-action(kind) => { root.index-scope-action(kind,""); }
+        allow-build: root.sidebar-index-allowed;
         settings => { if root.menu-ready { root.open-global-settings(2); } }
         chinese: root.chinese; busy: root.timbre-busy; style-mode: root.timbre-style;
         show-map: root.timbre-map; stars: root.timbre-stars; links: root.timbre-links;
@@ -9172,6 +9182,58 @@ main-scroll := ScrollView {
         selection: root.selected-name != ""; waveform: root.wave-selection-active; result: root.timbre-selected >= 0;
         edit(action,row) => { root.reference-edit(action,row); }
     }
+    if root.index-picker != 0 && root.timbre-visible && !root.closing: Rectangle {
+        background: #0009;
+        TouchArea { clicked => { root.index-scope-action(0,""); } }
+        Rectangle {
+            x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
+            width: min(parent.width - 32px, 696px * Theme.ui-scale);
+            height: min(parent.height - 40px, 492px * Theme.ui-scale);
+            background: Theme.panel; border-radius: 9px * Theme.ui-scale;
+            border-width: 1px; border-color: Theme.strong-border;
+            TouchArea {}
+            VerticalLayout {
+                padding: 16px * Theme.ui-scale; spacing: 10px * Theme.ui-scale;
+                HorizontalLayout {
+                    Text { horizontal-stretch: 1; font-size: Theme.font(16); font-weight: 600; color: Theme.ink;
+                        text: root.index-picker == 1 ? (root.chinese ? "添加索引路径" : "Add an indexed folder") : (root.chinese ? "添加音效库专辑" : "Add an album"); }
+                    Action {label: root.chinese ? "完成" : "Done";width: 76px * Theme.ui-scale; clicked => {root.index-scope-action(0,"");}}
+                }
+                HorizontalLayout {
+                    spacing: 6px * Theme.ui-scale;
+                    filter := LineEdit { horizontal-stretch: 1; height: 30px * Theme.ui-scale;
+                        input-label: root.chinese ? "筛选索引范围" : "Filter index scopes";
+                        placeholder-text: root.chinese ? "输入部分路径或专辑名，按回车筛选" : "Filter by path or album name and press Enter";
+                        accepted => {root.index-scope-action(root.index-picker,self.text);}
+                    }
+                    Action {label:root.chinese ? "筛选" : "Filter";width:76px * Theme.ui-scale;clicked=>{root.index-scope-action(root.index-picker,filter.text);}}
+                }
+                if root.index-picker-note != "": Text {text:root.index-picker-note;color:Theme.dim;font-size:Theme.font(11);wrap:word-wrap;}
+                ListView {
+                    vertical-stretch:1;
+                    for item[i] in root.index-candidates: Rectangle {
+                        height: 38px * Theme.ui-scale;
+                        background: mod(i,2)==0 ? Theme.trough : Theme.panel;
+                        HorizontalLayout {
+                            alignment:stretch; padding-left: 8px * Theme.ui-scale; padding-right: 6px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
+                            Rectangle {
+                                min-width:0px; horizontal-stretch:1;
+                                Text {text:item.identity;overflow:elide;color:Theme.ink;vertical-alignment:center;font-size:Theme.font(12);}
+                                TouchArea { Tooltip { text:@markdown("\{item.identity}"); } }
+                            }
+                            Action {width:84px * Theme.ui-scale;
+                                property <bool> covered: root.sidebar-index-state(!item.folder,item.scope-id,item.identity,root.sidebar-index-epoch) != 0;
+                                enabled:!self.covered && root.sidebar-index-allowed;
+                                label:self.covered ? (root.chinese ? "已覆盖" : "Covered") : (root.chinese ? "添加" : "Add");
+                                clicked=>{root.add-index-scope(i);}
+                            }
+                        }
+                    }
+                }
+                Text {text:root.chinese ? "添加仅保存范围，点击「统一建库 / 续建」后开始处理。" : "Adding a scope does not start indexing. Choose Build / resume selected to begin.";color:Theme.dim;font-size:Theme.font(11);wrap:word-wrap;}
+            }
+        }
+    }
     if root.sidebar-index-prompt != "" && !root.closing: Rectangle {
         background: #0008;
         TouchArea { clicked => { root.sidebar-index-answer(0); } }
@@ -9183,18 +9245,19 @@ main-scroll := ScrollView {
             TouchArea {}
             choice := VerticalLayout {
                 padding: 20px * Theme.ui-scale; spacing: 14px * Theme.ui-scale;
-                Text { text: root.chinese ? "启用音色特征索引" : "Enable timbre indexing"; color: Theme.ink; font-size: Theme.font(18); font-weight: 600; }
+                Text { text: root.index-all-warning ? (root.chinese ? "确认全库索引" : "Confirm full library indexing") : root.chinese ? "启用音色特征索引" : "Enable timbre indexing"; color: Theme.ink; font-size: Theme.font(18); font-weight: 600; }
                 Text { text: root.sidebar-index-prompt; color: Theme.accent; font-size: Theme.font(13); wrap: word-wrap; }
                 Text {
-                    text: root.chinese ? "只对以上范围建库。首次读取原音可能耗时数小时。联合建库还会在本机运行 Style 128 模型。"
+                    text: root.index-all-warning ? (root.chinese ? "这将读取所有可访问的音频，可能耗费数小时甚至数天，并大量占用磁盘、网络和计算资源。仅需部分素材时，请取消并选择指定范围。" : "This reads every accessible sound and can take hours or days, with heavy disk, network and compute use. Cancel to select a smaller scope.")
+                        : root.chinese ? "只对以上范围建库。首次读取原音可能耗时数小时。联合建库还会在本机运行 Style 128 模型。"
                         : "Only this scope will be indexed. Reading audio for the first time may take hours. Building both also runs the Style 128 model on this computer.";
                     color: Theme.dim; font-size: Theme.font(13); wrap: word-wrap;
                 }
                 HorizontalLayout {
                     alignment: end; spacing: 8px * Theme.ui-scale;
                     Action { width: 85px * Theme.ui-scale; label: root.chinese ? "取消" : "Cancel"; clicked => { root.sidebar-index-answer(0); } }
-                    Action { width: 106px * Theme.ui-scale; label: root.chinese ? "仅建 DSP" : "DSP only"; clicked => { root.sidebar-index-answer(1); } }
-                    Action { width: 145px * Theme.ui-scale; primary: true; label: root.chinese ? "联合建库" : "Build both"; clicked => { root.sidebar-index-answer(2); } }
+                    if !root.index-style-warning: Action { width: 106px * Theme.ui-scale; label: root.chinese ? "仅建 DSP" : "DSP only"; clicked => { root.sidebar-index-answer(1); } }
+                    Action { width: 145px * Theme.ui-scale; primary: true; label: root.index-style-warning ? (root.chinese ? "补建 Style" : "Build Style") : root.chinese ? "联合建库" : "Build both"; clicked => { root.sidebar-index-answer(2); } }
                 }
             }
         }

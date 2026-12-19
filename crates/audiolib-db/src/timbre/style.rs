@@ -276,14 +276,19 @@ struct Task {
 }
 
 impl Index {
-    fn reserve_style(&self, after: i64, job: Option<&str>) -> Result<(String, Vec<Task>, i64)> {
+    fn reserve_style(
+        &self,
+        after: i64,
+        job: Option<&str>,
+        limit: usize,
+    ) -> Result<(String, Vec<Task>, i64)> {
         let mut c = self.style_connection()?;
         let (first, last) = self.bind_selection(&c, job)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         let token = uuid::Uuid::new_v4().to_string();
-        let mut left = BATCH;
+        let mut left = limit;
         let mut cursor = after;
         let mut tasks = vec![];
         let mut stmt=tx.prepare("SELECT s.id,s.stamp,s.mtime,s.frames,s.heads,coalesce(length(e.data),0),coalesce(e.quiet,X'')
@@ -296,7 +301,7 @@ impl Index {
                 after.max(first.saturating_sub(1)),
                 WIDTH as i64,
                 now(),
-                BATCH as i64,
+                limit as i64,
                 last
             ])
             .map_err(db_error)?;
@@ -402,13 +407,26 @@ impl Index {
         open: impl Fn(&Source) -> Result<File> + Sync,
         cancel: &AtomicBool,
     ) -> Result<api::Batch> {
-        if after < 0 {
+        self.style_claim_bounded(db, after, job, None, open, cancel)
+    }
+    /// A negotiated batch still uses the original lease, identity and cancellation checks.
+    pub fn style_claim_bounded(
+        &self,
+        db: &dyn DataProvider,
+        after: i64,
+        job: Option<&str>,
+        binary_limit: Option<usize>,
+        open: impl Fn(&Source) -> Result<File> + Sync,
+        cancel: &AtomicBool,
+    ) -> Result<api::Batch> {
+        let limit = binary_limit.unwrap_or(BATCH);
+        if after < 0 || !(1..=api::MAX_WIRE_BATCH).contains(&limit) {
             return Err(invalid());
         }
         check(cancel)?;
         loop {
             check(cancel)?;
-            let (token, tasks, mut next) = self.reserve_style(after, job)?;
+            let (token, tasks, mut next) = self.reserve_style(after, job, limit)?;
             let done = tasks.is_empty();
             // With a split file, this cursor can advance only after the current ticket is submitted.
             let prefetch = tasks.last().is_some_and(|t| next >= t.id);
@@ -437,9 +455,14 @@ impl Index {
                         if let Some(wav) = job
                             .and_then(|j| self.handoff().take(j, task.id, &task.stamp, task.mtime))
                         {
-                            wav.spectra(&task.ranges, cancel)
+                            wav.spectra_with_codec(&task.ranges, cancel, binary_limit.is_some())
                         } else {
-                            audiolib_audio::timbre::style::spectra(file, &task.ranges, cancel)
+                            audiolib_audio::timbre::style::spectra_with_codec(
+                                file,
+                                &task.ranges,
+                                cancel,
+                                binary_limit.is_some(),
+                            )
                         }
                     }))
                 },
@@ -545,7 +568,8 @@ impl Index {
         open: impl Fn(&Source) -> Result<File> + Sync,
     ) -> Result<usize> {
         api::check_model(&input.model)?;
-        if uuid::Uuid::parse_str(&input.token).is_err() || input.vectors.len() > BATCH {
+        if uuid::Uuid::parse_str(&input.token).is_err() || input.vectors.len() > api::MAX_WIRE_BATCH
+        {
             return Err(invalid());
         }
         if input.vectors.is_empty() {
