@@ -961,7 +961,11 @@ impl Controller {
             let coverage = self.window_coverage.lock().unwrap();
             (records.clone(), coverage.clone())
         };
-        let selected = self.selected.lock().unwrap().as_ref().map(audio_ref);
+        let text_view = self.background_text_view();
+        let selected = match &text_view {
+            Some(view) => view.file.as_ref().map(audio_ref),
+            None => self.selected.lock().unwrap().as_ref().map(audio_ref),
+        };
         let checked = self.multi_selection.lock().unwrap().clone();
         let anchor = *self.selection_anchor.lock().unwrap();
         let mut raw = BTreeMap::new();
@@ -983,7 +987,9 @@ impl Controller {
             return;
         }
         let row_height = ui.get_task_result_row_height().max(1.0);
-        let scroll_y = ui.get_task_result_scroll_y();
+        let scroll_y = text_view
+            .as_ref()
+            .map_or_else(|| ui.get_task_result_scroll_y(), |v| v.y);
         let view = SearchTaskView {
             result_paging_policy: Some(paging_policy_key(&self.audio_table.lock().unwrap())),
             offset: request.offset,
@@ -994,9 +1000,13 @@ impl Controller {
                     .as_ref()
                     .map_or(&[], |task| task.view.expanded_folders.as_slice()),
             ),
-            folder_scroll_y: ui.get_task_folder_scroll_y(),
+            folder_scroll_y: text_view
+                .as_ref()
+                .map_or_else(|| ui.get_task_folder_scroll_y(), |v| v.folder_y),
             list_scroll_y: scroll_y,
-            list_scroll_x: ui.get_task_result_scroll_x(),
+            list_scroll_x: text_view
+                .as_ref()
+                .map_or_else(|| ui.get_task_result_scroll_x(), |v| v.x),
             list_top_row: (-scroll_y / row_height).max(0.0).floor() as usize,
             list_row_offset: (-scroll_y).max(0.0) % row_height / row_height,
             selected_audio: selected,
@@ -1025,11 +1035,19 @@ impl Controller {
             bit_filter: ui.get_bit_filter(),
             channel_filter: ui.get_channel_filter(),
             visibility_index: ui.get_visibility_index(),
-            sidebar_page: ui.get_library_sidebar_page(),
+            sidebar_page: text_view
+                .as_ref()
+                .map_or_else(|| ui.get_library_sidebar_page(), |v| v.page),
             favorites_category: ui.get_favorites_category(),
-            filters_visible: ui.get_filters_visible(),
-            filter_scroll_y: ui.get_task_filter_scroll_y(),
-            inspector_scroll_y: ui.get_task_inspector_scroll_y(),
+            filters_visible: text_view
+                .as_ref()
+                .map_or_else(|| ui.get_filters_visible(), |v| v.filters),
+            filter_scroll_y: text_view
+                .as_ref()
+                .map_or_else(|| ui.get_task_filter_scroll_y(), |v| v.filter_y),
+            inspector_scroll_y: text_view
+                .as_ref()
+                .map_or_else(|| ui.get_task_inspector_scroll_y(), |v| v.inspector_y),
         };
         let album_binding = self.capture_task_album_binding(&request, previous.as_ref(), &records);
         let displayed_range = self
@@ -1357,7 +1375,9 @@ impl Controller {
 
     pub(super) fn switch_search_task(self: &Arc<Self>, id: &str) {
         let was_ai_batch = if let Some(ui) = self.ui.upgrade() {
-            self.leave_match_tab(&ui);
+            if !self.leave_match_tab(&ui) {
+                return;
+            }
             let was_ai_batch = ui.get_ai_batch_searching();
             self.cancel_ai_task_batch(&ui);
             was_ai_batch
@@ -2038,7 +2058,9 @@ impl Controller {
 
     fn restore_search_task(self: &Arc<Self>, id: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
-        self.leave_match_tab(&ui);
+        if !self.leave_match_tab(&ui) {
+            return;
+        }
         let Some((task, cache, epoch)) = self.prepare_search_task_restore(&ui, id) else {
             return;
         };
@@ -2277,7 +2299,7 @@ impl Controller {
         }
     }
 
-    fn restore_task_audio_selection(&self, file: &AudioFile) {
+    pub(super) fn restore_task_audio_selection(&self, file: &AudioFile) {
         let loaded = self.task_selection_is_loaded(file, &self.audio.status());
         let mut pending = self.audio_reload.lock().unwrap();
         if !loaded {

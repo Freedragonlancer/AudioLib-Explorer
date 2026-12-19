@@ -1807,6 +1807,9 @@ impl Controller {
                 return;
             }
             if let Some(ui) = c.ui.upgrade() {
+                if ui.get_timbre_visible() {
+                    return;
+                }
                 c.change_checked(&ui, |selected| {
                     if checked {
                         selected.extend(c.records.lock().unwrap().iter().map(|file| file.id));
@@ -1827,14 +1830,15 @@ impl Controller {
         ui.on_history_clear_requested(move || c.propose_history_clear());
         let c = self.clone();
         ui.on_search_requested(move |immediate| {
-            if let Some(ui) = c.ui.upgrade() {
-                c.leave_match_tab(&ui);
+            if let Some(ui) = c.ui.upgrade()
+                && c.leave_match_tab(&ui)
+            {
                 c.request_search(&ui, immediate, true);
             }
         });
         let c = self.clone();
         ui.on_search_scope_changed(move || {
-            if let Some(ui) = c.ui.upgrade() {
+            if let Some(ui) = c.ui.upgrade().filter(|ui| !ui.get_timbre_visible()) {
                 c.persist_search_scope(&ui);
                 c.refresh_path_search_availability(&ui);
                 c.request_search(&ui, true, true);
@@ -1863,13 +1867,13 @@ impl Controller {
         });
         let c = self.clone();
         ui.on_filter_requested(move || {
-            if let Some(ui) = c.ui.upgrade() {
+            if let Some(ui) = c.ui.upgrade().filter(|ui| !ui.get_timbre_visible()) {
                 c.request_navigation_search(&ui, true, true);
             }
         });
         let c = self.clone();
         ui.on_apply_filters(move || {
-            if let Some(ui) = c.ui.upgrade() {
+            if let Some(ui) = c.ui.upgrade().filter(|ui| !ui.get_timbre_visible()) {
                 if crate::tag_chips::commit_draft(&ui) {
                     c.request_navigation_search(&ui, true, true);
                 } else {
@@ -1887,14 +1891,14 @@ impl Controller {
         });
         let c = self.clone();
         ui.on_tag_term_toggled(move |index| {
-            if let Some(ui) = c.ui.upgrade() {
+            if let Some(ui) = c.ui.upgrade().filter(|ui| !ui.get_timbre_visible()) {
                 crate::tag_chips::toggle(&ui, index);
                 c.request_navigation_search(&ui, true, true);
             }
         });
         let c = self.clone();
         ui.on_tag_term_removed(move |index| {
-            if let Some(ui) = c.ui.upgrade() {
+            if let Some(ui) = c.ui.upgrade().filter(|ui| !ui.get_timbre_visible()) {
                 crate::tag_chips::remove(&ui, index);
                 c.request_navigation_search(&ui, true, true);
             }
@@ -1919,7 +1923,7 @@ impl Controller {
         });
         let c = self.clone();
         ui.on_reset_filters(move || {
-            if let Some(ui) = c.ui.upgrade() {
+            if let Some(ui) = c.ui.upgrade().filter(|ui| !ui.get_timbre_visible()) {
                 ui.set_visibility_index(0);
                 ui.set_sample_filter(0);
                 ui.set_bit_filter(0);
@@ -2075,7 +2079,10 @@ impl Controller {
                 }
                 return;
             }
-            if action != 1 || !c.available() || (c.remote_read_only() && c.refuse_server_removal())
+            if action != 1
+                || !c.available()
+                || c.ui.upgrade().is_none_or(|ui| ui.get_timbre_visible())
+                || (c.remote_read_only() && c.refuse_server_removal())
             {
                 return;
             }
@@ -2409,7 +2416,9 @@ impl Controller {
         if !self.available() {
             return;
         }
-        let Some(ui) = self.ui.upgrade() else { return };
+        let Some(ui) = self.ui.upgrade().filter(|ui| !ui.get_timbre_visible()) else {
+            return;
+        };
         let mut ids = self
             .multi_selection
             .lock()
@@ -2467,7 +2476,9 @@ impl Controller {
     }
 
     fn library_action(self: &Arc<Self>, action: i32) {
-        if !self.available() {
+        if !self.available()
+            || (action == 11 && self.ui.upgrade().is_none_or(|ui| ui.get_timbre_visible()))
+        {
             return;
         }
         if action == 0 {
@@ -2703,6 +2714,29 @@ impl Controller {
                     }
                     LibraryOperation::RemoveFolder(id) if self.remote_read_only() => {
                         self.server_removal_confirmation(None, *id)
+                    }
+                    LibraryOperation::RemoveFolder(id) => {
+                        let path = self
+                            .tree
+                            .lock()
+                            .unwrap()
+                            .known
+                            .get(id)
+                            .map(|f| f.path.clone())
+                            .or_else(|| {
+                                ui.get_local_scan_roots()
+                                    .iter()
+                                    .find(|r| r.id.parse::<i64>().ok() == Some(*id))
+                                    .map(|r| r.path.to_string())
+                            });
+                        let Some(path) = path else {
+                            ui.set_status(self.localized(
+                                "目录已变化，请刷新后重试",
+                                "Folder changed. Refresh and retry.",
+                            ));
+                            return;
+                        };
+                        format!("{}\n{path}", operation.confirmation(ui.get_chinese()))
                     }
                     _ => operation.confirmation(self.chinese.load(Ordering::Acquire)),
                 };
@@ -4981,6 +5015,7 @@ impl Controller {
     /// Annotation saves do not affect the unfiltered result order or folder counts.
     /// Refresh dependent searches, otherwise publish the confirmed row in place.
     fn publish_metadata_update(self: &Arc<Self>, ui: &AppWindow, saved: &AudioFile) {
+        self.update_match_file(ui, saved.id, |file| file.clone_from(saved));
         let request = self.request.lock().unwrap().clone();
         let pending_page = self
             .search_publication
@@ -5937,7 +5972,9 @@ impl Controller {
         if !self.available() {
             return;
         }
-        let Some(ui) = self.ui.upgrade() else { return };
+        let Some(ui) = self.ui.upgrade().filter(|ui| !ui.get_timbre_visible()) else {
+            return;
+        };
         let (folder_id, album_id) = match index {
             SidebarIndex::All => (None, None),
             SidebarIndex::Folder(id) => (Some(id), None),
@@ -6303,7 +6340,9 @@ impl Controller {
             }
         }
         // Explicit selection may reveal its row; range publication only reindexes it.
-        ui.set_preserve_result_scroll(false);
+        if !ui.get_timbre_visible() {
+            ui.set_preserve_result_scroll(false);
+        }
         let generation = self.selection_generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.clear_remote_audition_status();
         self.invalidate_waveform();
@@ -6465,8 +6504,10 @@ impl Controller {
             // A page can publish while this selection waits for Metadata. Locate
             // the completed identity in the current page instead of retaining its
             // old row index or the previous inspector's highlight.
-            let selected_row = c2.result_row_index(displayed.id);
-            ui.set_selected_row(selected_row.map_or(-1, |index| index as i32));
+            if !ui.get_timbre_visible() {
+                let selected_row = c2.result_row_index(displayed.id);
+                ui.set_selected_row(selected_row.map_or(-1, |index| index as i32));
+            }
             ui.set_metadata_dirty(dirty);
             ui.set_audio_ready(false);
             // Client-local covers are available even when the source WAV is missing.
@@ -8693,8 +8734,10 @@ impl Controller {
             return;
         }
         if matches!(action, 0 | 1) {
-            let index = self.result_row_index(id);
-            ui.set_selected_row(index.map_or(-1, |index| index as i32));
+            if !ui.get_timbre_visible() {
+                let index = self.result_row_index(id);
+                ui.set_selected_row(index.map_or(-1, |index| index as i32));
+            }
             self.select_id(id, action == 0);
             return;
         }
@@ -8784,7 +8827,7 @@ impl Controller {
     }
 
     /// A failed favorite write must not leave the row showing a value that was not stored.
-    fn revert_unconfirmed_favorite(&self, ui: &AppWindow, id: i64, attempted: bool) {
+    fn revert_unconfirmed_favorite(self: &Arc<Self>, ui: &AppWindow, id: i64, attempted: bool) {
         let still_attempted = self
             .records
             .lock()

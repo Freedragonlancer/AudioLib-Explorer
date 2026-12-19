@@ -1,5 +1,13 @@
 # Rust 验证报告
 
+## 搜索视图切换与 Agent 桌面上下文（2026-12-19）
+
+基于 `6163a88`，Windows x64、Rust 1.97.1 MSVC，使用已校验的 ASIO SDK。格式、桌面端和 CLI 全目标严格 Clippy、CLI 的 `discovery_validation_and_skill` 均通过。桌面定向回归通过 25 项，另用本机 Style 128 模型在 CPU 上通过联合建库暂停与恢复测试。
+
+- 覆盖文本任务与以声搜声往返、AI 推荐应用、隐藏勾选与目录操作、Metadata 归属、切换后试听区间及播放会话、按收藏实时过滤、无效时长、结果目录和检索范围分离、已选专辑变化以及 Agent 上下文。复核默认主题中文 1500×960、英文 1080×700 和 Studio 英文 1280×850 的实际渲染与点击。
+- 用隔离的四条合成 WAV 验证 Windows 命名管道。路径索引确认弹窗打开时 `timbre send` 返回 `BUSY`。准备测试库目录索引后，`desktop context` 从 `text` 切到 `similarity`，DSP 返回四行、四个文件，`desktop show` 后恢复 `text`，查询词为 `tone`，保持同一来源。上下文的相似检索部分不含参考音路径。
+- 使用开发版二进制和隔离测试库通过 `validate-review-fixes.ps1 -CleanCheckout`、`validate-library-management.ps1` 与 `validate-playback-ipc.ps1 -CleanCheckout`。未使用真实旧库或测量硬件播放延迟。数据库召回、音频引擎、模型和服务器契约未变，继续沿用下节对应基线，未重复平台或性能验收。
+
 ## 以声搜声与 Agent 接口复核（2026-12-19）
 
 基于 `b565920`，Windows x64、Rust 1.97.1 MSVC、Ryzen 7 9800X3D。客户端使用已校验 SDK 的 ASIO 构建，服务器使用 `--no-default-features`。开发验证使用临时库和合成 WAV。沿用下文 P0 / P1 的特征版本 4、REAPER 选区和播放基线。本轮未改特征提取、音频后端、管道、业务库和派生库格式。

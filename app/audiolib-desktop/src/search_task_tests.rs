@@ -481,6 +481,109 @@ fn workspace_failures_block_library_switch(fixture: &Fixture) {
 }
 
 #[test]
+fn timbre_tab_guards_text_edits_and_preserves_the_text_selection() {
+    isolated("child_sound_workspace");
+}
+
+#[test]
+#[ignore = "isolated sound and text workspaces"]
+fn child_sound_workspace() {
+    let f = fixture();
+    let ui = &f.ui;
+    let c = &f.controller;
+    choose_gore(&f);
+    let saved = c.records.lock().unwrap()[0].clone();
+    let wind = f
+        .provider
+        .search(&SearchRequest {
+            query: "wind".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .results
+        .remove(0);
+    *c.selected.lock().unwrap() = Some(saved.clone());
+    present_file(ui, &saved);
+    ui.set_selected_row(0);
+    ui.set_library_sidebar_page(1);
+    ui.set_filters_visible(true);
+    ui.set_tag_draft("unfinished".into());
+    c.change_checked(ui, |checked| checked.insert(saved.id));
+    let folder = ui.get_selected_folder_id();
+    let path = ui.get_selected_folder_path();
+    let old = c.request.lock().unwrap().clone();
+    ui.invoke_timbre_action(0, 0);
+    assert!(ui.get_timbre_visible());
+    assert_eq!(ui.get_library_sidebar_page(), 0);
+    ui.invoke_check_current_page();
+    ui.invoke_check_page_requested(true);
+    ui.invoke_check_page_requested(false);
+    ui.invoke_folder_action_requested(folder.clone(), path.clone(), 1);
+    ui.invoke_library_action(11);
+    ui.set_batch_notes_enabled(true);
+    ui.set_batch_notes("must never be saved".into());
+    ui.invoke_batch_requested();
+    ui.invoke_theme_apply(
+        1,
+        "selection".into(),
+        "".into(),
+        "Default".into(),
+        "".into(),
+        false,
+    );
+    assert!(!ui.get_confirmation_visible() && !ui.get_library_busy());
+    assert!(c.pending_operation.lock().unwrap().is_none());
+    assert_eq!(
+        *c.multi_selection.lock().unwrap(),
+        HashSet::from([saved.id])
+    );
+    ui.invoke_apply_filters();
+    ui.invoke_reset_filters();
+    ui.invoke_all_library_requested();
+    assert_eq!(ui.get_selected_folder_id(), folder);
+    assert_eq!(ui.get_tag_draft(), "unfinished");
+    assert_eq!(
+        serde_json::to_value(&*c.request.lock().unwrap()).unwrap(),
+        serde_json::to_value(old).unwrap()
+    );
+    // An off-page inspector must never be captured into the active text task.
+    *c.selected.lock().unwrap() = Some(wind.clone());
+    present_file(ui, &wind);
+    ui.set_timbre_selected(0);
+    ui.set_edit_notes("sound draft".into());
+    ui.set_metadata_dirty(true);
+    c.capture_search_task(ui);
+    {
+        let state = c.task_workspace.lock().unwrap();
+        let view = &state.workspace.session.tasks[0].view;
+        assert_eq!(view.selected_audio.as_ref().unwrap().id, saved.id);
+        assert!(view.filters_visible);
+        assert_eq!(view.sidebar_page, 1);
+    }
+    ui.invoke_timbre_action(39, 0);
+    assert_eq!(ui.get_selected_id(), saved.id.to_string());
+    assert!(ui.get_filters_visible());
+    assert_eq!(ui.get_library_sidebar_page(), 1);
+    let barrier = c.metadata.lock().unwrap().sequence;
+    c.wait_metadata(barrier, true).unwrap();
+    assert_eq!(f.provider.get_audio(wind.id).unwrap().notes, "sound draft");
+    assert_eq!(f.provider.get_audio(saved.id).unwrap().notes, saved.notes);
+    ui.invoke_timbre_action(0, 0);
+    assert_eq!(ui.get_selected_id(), wind.id.to_string());
+    ui.invoke_ai_action(0, 0);
+    assert!(ui.get_ai_visible() && !ui.get_timbre_visible());
+    assert_eq!(ui.get_selected_id(), saved.id.to_string());
+    ui.invoke_timbre_action(0, 0);
+    assert!(!ui.get_ai_visible() && ui.get_timbre_visible());
+    ui.invoke_timbre_action(1, 0);
+    assert_eq!(ui.get_selected_id(), saved.id.to_string());
+    ui.invoke_folder_action_requested(folder, path.clone(), 1);
+    assert!(ui.get_confirmation_visible() && ui.get_confirmation_text().contains(path.as_str()));
+    assert!(f.provider.get_audio(saved.id).is_ok());
+    finish(&f);
+}
+
+#[test]
 fn task_switch_preserves_search_drafts_navigation_and_selection_without_loading_audio() {
     isolated("child_task_state_isolation");
 }

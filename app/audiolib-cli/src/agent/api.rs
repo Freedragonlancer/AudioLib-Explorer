@@ -375,6 +375,24 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             required.push("action");
             f["action"] =
                 json!({"type":"string","enum":["status","context","select","show","job","cancel"]});
+            f["action"]["description"] = json!(
+                "Use context to identify the visible view. show creates text tasks using the text task conditions. select switches to the text task."
+            );
+            let scope = json!({"type":"object","properties":{
+                "folder_id":{"type":["integer","null"]},"album_id":{"type":["integer","null"]}}});
+            out["properties"] = json!({
+                "active_view":{"enum":["text","ai","similarity"],"description":"Visible view in a context reply. Absent on older desktops."},
+                "request":{"type":"object","description":"Last admitted text task request, including when hidden."},
+                "similarity":{"type":["object","null"],"description":"Present only in the similarity view. No reference paths or audio.",
+                    "properties":{
+                        "channel":{"enum":["dsp384","style128","auto"]},
+                        "busy":{"type":"boolean"},
+                        "query":{"type":["object","null"],"description":"Snapshot that produced the matches or is in flight. Null before a search.",
+                            "properties":{"scope":scope,"keyword":{"type":"string"},"prefer":{"type":"boolean"},"channel":{"enum":["dsp384","style128","auto"]},"options":{"type":"object"}}},
+                        "result_scope":scope,"filters":{"type":"object","description":"Applied within retrieved matches only."},
+                        "visible_count":{"type":"integer"},"total_files":{"type":"integer"}
+                    }}
+            });
             f["ref"] = s.clone();
             f["query"] = json!({"type":"array","items":keyword,"minItems":1,"maxItems":8});
             f["job_id"] = s.clone();

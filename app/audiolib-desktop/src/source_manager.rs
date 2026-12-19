@@ -2299,7 +2299,11 @@ impl Controller {
     /// 「移除所选记录…」: ids from the main list's multi-selection (server mode).
     fn remove_server_records(self: &Arc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if !self.remote_read_only() || ui.get_sm_scan_active() || !self.available() {
+        if ui.get_timbre_visible()
+            || !self.remote_read_only()
+            || ui.get_sm_scan_active()
+            || !self.available()
+        {
             return;
         }
         let chinese = self.chinese.load(Ordering::Acquire);
@@ -2335,7 +2339,11 @@ impl Controller {
     /// 「删除目录记录…」: the folder selected in the main tree (server mode).
     fn remove_server_folder(self: &Arc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if !self.remote_read_only() || ui.get_sm_scan_active() || !self.available() {
+        if ui.get_timbre_visible()
+            || !self.remote_read_only()
+            || ui.get_sm_scan_active()
+            || !self.available()
+        {
             return;
         }
         let chinese = self.chinese.load(Ordering::Acquire);

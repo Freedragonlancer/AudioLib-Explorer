@@ -24,6 +24,8 @@
 
 ## 相似音频工具
 
+用户要求沿用桌面条件时先读[桌面上下文](desktop-control.md)。`data.active_view=similarity` 时，`data.similarity.query` 表示召回条件，`result_scope`、`filters` 是返回结果上的二次筛选。`data.request` 属于文本任务。缺少视图标识时不要猜测前台范围。
+
 先用 `agent capabilities` 确认 `audio_tools`，再从 `agent audio_tools` 的 `data.tools[]` 读取 `name`、`inputSchema` 和 `annotations.readOnlyHint`。实际调用用 `AudioLibCli agent <name> --input -`，一次传一个 UTF-8 JSON 对象。旧版只提供 `agent timbre search` 时先读 `agent describe timbre`，无法保留范围或角色就说明限制。始终使用可信的 CLI、同一数据目录和 `agent libraries` 返回的同一 `source`。核对 `success`、顶层 `warnings` 及结果中的 `data.source_key`。
 
 ### 先确认范围
