@@ -8,6 +8,8 @@
 
 **AI Agent** 可通过 CLI 查询音效库、分析波形、获取 WAV 原件或按帧截取的片段。配合 [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) 等端到端音频模型，可搭建覆盖选材、剪辑、分层混音和质检的[工程化声音制作管线](#ai-agent-与声音制作管线)。
 
+**[v1.7.4 更新](doc/Rust_Release_1.7.4.md)** 将多个目录和专辑合并为一个建库任务，重叠文件只计算一次。新版客户端和服务器可协商压缩传输，减少远程 Style 建库流量。
+
 **[v1.7.3 更新](doc/Rust_Release_1.7.3.md)** 为 Style 128 选择自动、CUDA 或 CPU，查看本机速度和共享索引进度。Windows x64 可按需安装或复用 GPU 运行库。
 
 **[v1.7.2 更新](doc/Rust_Release_1.7.2.md)** 批量拖入参考音，快速标记正负参考，使用 Agent 批量试听。客户端可直接下载公开版 Style 128。原 DSP 索引可复用，使用新版模型请主动补建 Style。
