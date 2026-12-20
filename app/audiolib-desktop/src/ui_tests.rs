@@ -1341,22 +1341,29 @@ fn sound_tab_shares_favorite_picker_and_keeps_the_text_workspace() {
                 origin.x + matched.size().width / 3.,
                 origin.y + matched.size().height / 2.,
             );
-            let button = slint::platform::PointerEventButton::Right;
-            ui.window()
-                .dispatch_event(WindowEvent::PointerPressed { position, button });
-            ui.window()
-                .dispatch_event(WindowEvent::PointerReleased { position, button });
-            let item = ElementHandle::find_by_accessible_label(&ui, "加入收藏标签…")
-                .next()
-                .unwrap();
-            let offset = item.absolute_position();
-            click_at(
-                &ui,
-                slint::LogicalPosition::new(
-                    position.x + offset.x + item.size().width / 2.,
-                    position.y + offset.y + item.size().height / 2.,
-                ),
-            );
+            let locate = Rc::new(RefCell::new(String::new()));
+            let observed = locate.clone();
+            ui.on_timbre_locate_path(move |id| *observed.borrow_mut() = id.to_string());
+            for label in ["新页签定位路径", "加入收藏标签…"] {
+                let button = slint::platform::PointerEventButton::Right;
+                ui.window()
+                    .dispatch_event(WindowEvent::PointerPressed { position, button });
+                ui.window()
+                    .dispatch_event(WindowEvent::PointerReleased { position, button });
+                let item = ElementHandle::find_by_accessible_label(&ui, label)
+                    .next()
+                    .unwrap();
+                let offset = item.absolute_position();
+                click_at(
+                    &ui,
+                    slint::LogicalPosition::new(
+                        position.x + offset.x + item.size().width / 2.,
+                        position.y + offset.y + item.size().height / 2.,
+                    ),
+                );
+                assert_eq!(locate.borrow().as_str(), "701");
+                paint();
+            }
             assert_eq!(&*opened.borrow(), &["700", "701"]);
             assert_eq!(ui.get_timbre_selected(), -1);
             ui.set_theme_stage(0);

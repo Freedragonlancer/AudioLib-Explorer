@@ -882,18 +882,31 @@ fn child_timbre_sidebar() {
         f.ui.get_timbre_message()
     );
     let located_id = f.ui.get_timbre_rows().row_data(0).unwrap().id;
-    let folder_path = folder.path.clone();
     let task_count = f.ui.get_search_tasks().row_count();
     f.ui.invoke_timbre_locate_path(located_id.clone());
     let weak = f.ui.as_weak();
-    let expected_folder_path = folder_path.clone();
     wait_for(&f.ui, move || {
         let ui = weak.unwrap();
         ui.get_search_tasks().row_count() > task_count
             && ui.get_selected_id() == located_id
-            && ui.get_selected_folder_path() == expected_folder_path
+            && ui.get_selected_row() >= 0
+            && !ui.get_searching()
+            && !ui.get_task_restoring()
+            && ui.get_selected_folder() >= 0
+            && !ui.get_folder_counts_pending()
     });
-    assert_eq!(f.ui.get_selected_folder_path(), folder_path);
+    assert_eq!(f.ui.get_selected_folder_path(), folder.path);
+    assert!(!f.ui.get_timbre_visible() && f.ui.get_timbre_tab_open());
+    let located_path = f.ui.get_selected_path().to_string();
+    f.ui.invoke_audition_requested(f.ui.get_selected_row());
+    let c = f.c.clone();
+    wait_for(&f.ui, move || {
+        c.audio.status().file_path.as_deref() == Some(std::path::Path::new(&located_path))
+    });
+    f.ui.invoke_stop_requested();
+    // Reference preview belongs to the sound tab. A hidden tab must not hijack playback.
+    f.ui.invoke_timbre_action(0, 0);
+    assert!(f.ui.get_timbre_visible());
     let count = f.ui.get_timbre_total();
     assert!(count > 0);
     let target = files[1].file_path.clone();
@@ -1019,6 +1032,136 @@ fn child_timbre_sidebar() {
     f.ui.invoke_sidebar_index_answer(1);
     assert!(!f.ui.get_timbre_visible());
     assert!(!f.ui.get_index_command_pending());
+}
+
+#[test]
+fn timbre_locate_reveals_nested_folder_and_later_pages() {
+    isolated("child_timbre_locate");
+}
+
+#[test]
+#[ignore = "isolated sound tab navigation"]
+fn child_timbre_locate() {
+    let f = fixture();
+    let db = f.c.provider();
+    let sounds = f.root.join("sounds");
+    let dir = sounds.join("Z-Pack").join("Fire").join("Spells");
+    std::fs::create_dir_all(&dir).unwrap();
+    let signal = wav(
+        &(0..16000)
+            .map(|i| (5000. * (i as f32 * 0.15).sin()) as i16)
+            .collect::<Vec<_>>(),
+        16000,
+    );
+    let target = dir.join("Magic.wav");
+    let reference = f.root.join("reference.wav");
+    for path in [&target, &reference] {
+        std::fs::write(path, &signal).unwrap();
+    }
+    let scan = || {
+        ScanService::new(db.clone())
+            .scan(
+                &sounds,
+                &ScanOptions::default(),
+                &ScanCancellation::default(),
+                |_| {},
+            )
+            .unwrap()
+    };
+    scan();
+    db.timbre(None)
+        .unwrap()
+        .build(
+            db.as_ref(),
+            |s| Ok(std::fs::File::open(&s.path)?),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    // Keep the acoustic index tiny while making the target land below the fold in both panes.
+    let clip = wav(&[0; 128], 16000);
+    for n in 0..275 {
+        std::fs::write(dir.join(format!("A-{n:03}.wav")), &clip).unwrap();
+    }
+    for n in 0..32 {
+        let sibling = sounds.join(format!("A-{n:02}"));
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::write(sibling.join("Magic.wav"), &clip).unwrap();
+    }
+    scan();
+    let folder = db.find_folder_by_path(&dir).unwrap().unwrap();
+    let file = db.find_audio_by_path(&target).unwrap().unwrap();
+    f.ui.window().set_size(slint::LogicalSize::new(1300., 800.));
+    f.ui.invoke_timbre_drop(reference.display().to_string().into());
+    f.ui.invoke_timbre_action(6, 0);
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || !weak.unwrap().get_timbre_busy());
+    let id = slint::SharedString::from(file.id.to_string());
+    assert!(
+        f.ui.get_timbre_rows().iter().any(|r| r.id == id),
+        "{}",
+        f.ui.get_timbre_message()
+    );
+    let count = f.ui.get_search_tasks().row_count();
+    for (i, paged) in [true, false].into_iter().enumerate() {
+        {
+            let mut table = f.c.audio_table.lock().unwrap();
+            table.pagination_enabled = paged;
+            table.page_size = 100;
+            table.order_by = SortOrder::Filename;
+            table.descending = false;
+        }
+        f.ui.set_pagination_enabled(paged);
+        f.ui.invoke_timbre_locate_path(id.clone());
+        let weak = f.ui.as_weak();
+        // As in the paging tests, the system-time backend does not draw. Measure
+        // both virtual lists on publication so the viewport restore can complete.
+        let measured = std::cell::Cell::new((0, 0));
+        let start = Instant::now();
+        wait_for(&f.ui, move || {
+            let ui = weak.unwrap();
+            let counts = (ui.get_rows().row_count(), ui.get_folders().row_count());
+            if !ui.get_timbre_visible() && measured.replace(counts) != counts {
+                for key in ["AppWindow::result-list", "AppWindow::folder-list"] {
+                    let _ = i_slint_backend_testing::ElementHandle::find_by_element_id(&ui, key)
+                        .next()
+                        .map(|list| list.size());
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(11),
+                "paged={paged} counts={counts:?} selected=({}, {}) restoring={} tree-ready={} pending={} status={}",
+                ui.get_selected_row(),
+                ui.get_selected_folder(),
+                ui.get_task_restoring(),
+                ui.get_can_locate_folder(),
+                ui.get_locate_match_task(),
+                ui.get_status()
+            );
+            !ui.get_timbre_visible()
+                && !ui.get_searching()
+                && !ui.get_task_restoring()
+                && !ui.get_folder_counts_pending()
+                && ui.get_selected_folder() >= 0
+                && ui.get_selected_row() >= 0
+                && ui.get_locate_match_task().is_empty()
+        });
+        assert_eq!(f.ui.get_search_tasks().row_count(), count + i + 1);
+        assert_eq!(f.ui.get_selected_folder_path(), folder.path);
+        assert_eq!(f.ui.get_selected_id(), id);
+        assert_eq!(f.ui.get_selected_row(), 75);
+        assert_eq!(f.c.request.lock().unwrap().offset, 200);
+        assert_eq!(f.ui.get_rows().row_data(75).unwrap().id, id);
+        assert!(f.ui.get_task_result_scroll_y() < 0.);
+        assert!(f.ui.get_task_folder_scroll_y() < 0.);
+        assert!(
+            f.ui.get_folders()
+                .iter()
+                .any(|r| r.name == "Fire" && r.expanded)
+        );
+        f.ui.invoke_timbre_action(0, 0);
+        assert!(f.ui.get_timbre_visible());
+        assert!(f.ui.get_timbre_rows().iter().any(|r| r.id == id));
+    }
 }
 
 #[test]

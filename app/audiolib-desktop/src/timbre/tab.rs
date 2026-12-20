@@ -251,26 +251,32 @@ impl Controller {
         let c = self.clone();
         ui.on_timbre_locate_path(move |id| {
             let Ok(id) = id.parse::<i64>() else { return };
-            let Some((file, folder)) = ({
-                let state = c.timbre.state.lock().unwrap();
-                let file = state
-                    .browser
-                    .entries
-                    .iter()
-                    .find(|entry| entry.file.id == id)
-                    .map(|entry| entry.file.clone());
-                file.and_then(|file| {
-                    file.folder_id.and_then(|folder_id| {
-                        c.provider()
-                            .get_folder(folder_id)
-                            .ok()
-                            .map(|folder| (file, folder))
-                    })
-                })
-            }) else {
+            let Some(ui) = c.ui.upgrade() else { return };
+            if !c.available()
+                || !ui.get_timbre_visible()
+                || ui.get_timbre_busy()
+                || ui.get_background_blocked()
+                || ui.get_search_workspace_loading()
+            {
                 return;
-            };
-            c.create_search_task_for_file(folder, file);
+            }
+            let db = c.provider();
+            let state = c.timbre.state.lock().unwrap();
+            if !state.provider.ptr_eq(&Arc::downgrade(&db))
+                || !state.results.iter().any(|hit| hit.id == id)
+            {
+                return;
+            }
+            let file = state
+                .browser
+                .entries
+                .iter()
+                .find(|e| e.file.id == id && !e.file.missing)
+                .map(|e| e.file.clone());
+            drop(state);
+            if let Some(file) = file {
+                c.create_search_task_for_file(file);
+            }
         });
         let c = self.clone();
         ui.on_match_filter_applied(move |reset| {
