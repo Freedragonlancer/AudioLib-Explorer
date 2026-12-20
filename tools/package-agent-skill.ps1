@@ -1,9 +1,11 @@
 # tools/package-agent-skill.ps1
-# Build a standalone agent skill from the tagged Git blobs, never the installed skill.
+# Both tagged delivery and private Beta previews use these exact Git and privacy rules.
 #Requires -Version 7.3
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Release')]
 param(
     [Parameter(Mandatory)][string]$Tag,
+    [Parameter(ParameterSetName='Preview',Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$CandidateCommit,
+    [Parameter(ParameterSetName='Preview',Mandatory)][Parameter(ParameterSetName='Release')]
     [string]$OutputDirectory = 'dist/latest'
 )
 $ErrorActionPreference = 'Stop'
@@ -13,7 +15,12 @@ $root = Split-Path $PSScriptRoot -Parent
 $name = "AudioLibExplorer-$Tag-cli-skill.zip"
 $assets = & (Join-Path $PSScriptRoot 'verify-release-assets.ps1') -Tag $Tag -ListExpectedAssets
 if ($assets -cnotcontains $name) { throw 'This release does not ship the standalone CLI Skill.' }
-$commit = & git -C $root rev-parse --verify "refs/tags/$Tag^{commit}"
+if ($PSCmdlet.ParameterSetName -eq 'Preview') {
+    $commit = $CandidateCommit
+    $name = 'skill-preview.zip'
+} else {
+    $commit = & git -C $root rev-parse --verify "refs/tags/$Tag^{commit}"
+}
 if ($commit -cne (& git -C $root rev-parse HEAD)) { throw 'Switch to the release commit first.' }
 
 $skill = 'audiolib-explorer'
@@ -41,7 +48,7 @@ $files = @('SKILL.md', 'agents/openai.yaml', 'references/asset-export.md',
 # Pin individual regular files. This excludes local-cli.json, untracked data and links.
 $entries = @(& git -C $root ls-tree -r $tree -- @files)
 if ($entries.Count -ne $files.Count -or @($entries -cnotmatch '^100644 blob ').Count) {
-    throw 'The tagged CLI Skill must contain all required regular files.'
+    throw 'The CLI Skill must contain all required regular files.'
 }
 $directory = [IO.Path]::GetFullPath($OutputDirectory, $root)
 $null = [IO.Directory]::CreateDirectory($directory)
@@ -60,9 +67,9 @@ try {
         foreach ($file in $files) {
             $entry = $zip.GetEntry("$skill/$file")
             if (!$entry -or !$entry.Length) { throw "Missing or empty Skill file $file." }
-            $reader = [IO.StreamReader]::new($entry.Open(), [Text.UTF8Encoding]::new($false,$true))
+            $reader = [IO.StreamReader]::new($entry.Open(), [Text.UTF8Encoding]::new($false,$true),$false)
             try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
-            if ($text -match '(?i)(?<![a-z0-9_])[a-z]:[\\/]|\\\\[^\s\\]+\\|/(?:Users|home|Volumes)/|"cli_path"\s*:') {
+            if ($text -match '(?i)(?<![a-z0-9_])[a-z]:[\\/]|\\\\[^\s\\]+\\|/(?:Users|home|Volumes)/|"(?:(?:dsp|synth)_)?cli_path"\s*:') {
                 throw "Found a machine-specific path or binding in $file."
             }
         }

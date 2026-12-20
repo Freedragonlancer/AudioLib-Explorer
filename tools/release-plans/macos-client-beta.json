@@ -6,7 +6,9 @@
   "environment_tools": ["rustc", "cargo"],
   "stages": [
     {"id": "preflight", "script": "tools/check-release.ps1", "parameters": {"Tag": "${Tag}"}},
+    {"id": "skill-privacy", "needs": ["preflight"], "reuse": "never", "script": "tools/beta-agent-skill.ps1", "parameters": {"Tag": "${Tag}", "CandidateCommit": "${Commit}", "RunDirectory": "${RunDirectory}"}, "input_files": ["tools/package-agent-skill.ps1", "tools/verify-release-assets.ps1"], "outputs": ["${RunDirectory}/skill-preview.zip", "${RunDirectory}/skill-preview.json"]},
     {"id": "license-preflight", "reuse": "never", "script": "tools/check-release-licenses.ps1", "parameters": {"Profile": "MacosClient"}},
-    {"id": "build", "needs": ["preflight", "license-preflight"], "script": "tools/build-macos-client-pipeline.ps1", "parameters": {"ExpectedCommit": "${Commit}", "ReportPath": "${RunDirectory}/build.json"}, "outputs": ["${RunDirectory}/build.json", "${TargetDirectory}/aarch64-apple-darwin/release/AudioLibExplorer", "${TargetDirectory}/aarch64-apple-darwin/release/AudioLibCli"]}
+    {"id": "build", "needs": ["skill-privacy", "license-preflight"], "script": "tools/build-macos-client-pipeline.ps1", "parameters": {"ExpectedCommit": "${Commit}", "ReportPath": "${RunDirectory}/build.json"}, "outputs": ["${RunDirectory}/build.json", "${TargetDirectory}/aarch64-apple-darwin/release/AudioLibExplorer", "${TargetDirectory}/aarch64-apple-darwin/release/AudioLibCli"]},
+    {"id": "skill-export", "needs": ["skill-privacy", "build"], "script": "tools/beta-agent-skill.ps1", "parameters": {"Tag": "${Tag}", "CandidateCommit": "${Commit}", "RunDirectory": "${RunDirectory}", "CliPath": "${TargetDirectory}/aarch64-apple-darwin/release/AudioLibCli"}, "outputs": ["${RunDirectory}/skill-export.json"]}
   ]
 }
