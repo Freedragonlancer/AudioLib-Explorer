@@ -7,6 +7,8 @@
 
 从 1.7.7 升级无需迁移业务库或重建已有音色索引。
 
+[下载 1.7.8](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.8) · [1.7.8 发布记录](Rust_Release_1.7.8.md)
+
 # 1.7.7 全范围搜索提速与以声搜声交互修复
 
 程序 1.7.7 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
