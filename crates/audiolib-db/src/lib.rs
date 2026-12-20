@@ -2166,6 +2166,51 @@ impl SqliteProvider {
         }))
     }
 
+    fn search_sort(
+        &self,
+        order_by: SortOrder,
+        reverse: bool,
+        has_query: bool,
+    ) -> (&'static str, &'static str) {
+        let order = match order_by {
+            SortOrder::Relevance if has_query => "bm25(audio_search)",
+            SortOrder::Relevance | SortOrder::Filename => "af.filename COLLATE NOCASE",
+            SortOrder::Duration => "af.duration",
+            SortOrder::SampleRate => "af.sample_rate",
+            SortOrder::Modified => "af.modified_at",
+            SortOrder::Channels => "af.channels",
+            // Library and source tags share Unicode trimming and ICU folding. Blank
+            // annotations use the precomputed source key without parsing source JSON.
+            SortOrder::Tags if self.derived_tags.load(Ordering::Acquire) => {
+                "COALESCE(audiolib_user_tags_key(af.user_tags),af.source_tags_text) COLLATE NOCASE"
+            }
+            SortOrder::Tags => {
+                "COALESCE(audiolib_user_tags_key(af.user_tags),audiolib_source_tags_key(af.metadata_json)) COLLATE NOCASE"
+            }
+        };
+        let descending = reverse && order_by != SortOrder::Relevance;
+        (order, if descending { "DESC" } else { "ASC" })
+    }
+
+    /// Zero-based position in a fresh direct-folder browse. Read only keys, never the
+    /// preceding pages of metadata. Use the same collation and tie-break as search.
+    pub fn folder_audio_position(
+        &self,
+        folder: i64,
+        audio: i64,
+        order_by: SortOrder,
+        descending: bool,
+    ) -> Result<Option<usize>> {
+        let (order, direction) = self.search_sort(order_by, descending, false);
+        self.reader()?.query_row(
+            &format!("SELECT position FROM (
+                SELECT af.id, row_number() OVER (ORDER BY {order} {direction}, af.id ASC) - 1 AS position
+                FROM audio_files af WHERE af.folder_id=?1 AND af.missing=0
+            ) WHERE id=?2"),
+            params![folder, audio], |row| row.get::<_, u32>(0).map(|n| n as usize)
+        ).optional().map_err(db_error)
+    }
+
     fn search_impl_uncached(
         &self,
         request: &SearchRequest,
@@ -2319,23 +2364,7 @@ impl SqliteProvider {
             } else {
                 search_sorted::page_sql(&tx, request, no_missing, total)?
             };
-        let order = match request.order_by {
-            SortOrder::Relevance if has_query => "bm25(audio_search)",
-            SortOrder::Relevance | SortOrder::Filename => "af.filename COLLATE NOCASE",
-            SortOrder::Duration => "af.duration",
-            SortOrder::SampleRate => "af.sample_rate",
-            SortOrder::Modified => "af.modified_at",
-            SortOrder::Channels => "af.channels",
-            // Library and source tags share Unicode trimming and ICU folding. Blank
-            // annotations use the precomputed source key without parsing source JSON.
-            SortOrder::Tags if self.derived_tags.load(Ordering::Acquire) => {
-                "COALESCE(audiolib_user_tags_key(af.user_tags),af.source_tags_text) COLLATE NOCASE"
-            }
-            SortOrder::Tags => {
-                "COALESCE(audiolib_user_tags_key(af.user_tags),audiolib_source_tags_key(af.metadata_json)) COLLATE NOCASE"
-            }
-        };
-        let descending = request.descending && request.order_by != SortOrder::Relevance;
+        let (order, direction) = self.search_sort(request.order_by, request.descending, has_query);
         values.push(Value::Integer(request.limit as i64));
         values
             .push(Value::Integer(i64::try_from(request.offset).map_err(
@@ -2359,7 +2388,6 @@ impl SqliteProvider {
         } else {
             // Sort only IDs and the selected key. Fetch the wide Metadata DTOs after
             // pagination for filtered FTS, folder browsing, and alternative sort orders.
-            let direction = if descending { "DESC" } else { "ASC" };
             let from = match (&exclusion, &inclusion) {
                 (Some(exclusion), _) => exclusion.page_from(&tx, request, total)?.unwrap_or(&from),
                 (None, Some(inclusion)) => {
@@ -4139,6 +4167,56 @@ mod search_folder_plan_tests {
             assert_eq!(statistics, 0);
         }
         (directory, provider)
+    }
+
+    #[test]
+    fn folder_audio_position_matches_sorted_pages_with_ties() {
+        let (_root, db) = fixture(false);
+        let conn = Connection::open(db.database_path()).unwrap();
+        schema::register_tokenizer(&conn, load_tokenizer()).unwrap();
+        conn.execute("UPDATE audio_files SET missing=1 WHERE id=?1", [4])
+            .unwrap();
+        conn.execute("UPDATE audio_files SET duration=2.0, channels=2, sample_rate=44100, user_tags='Other' WHERE id=?1",[253]).unwrap();
+        for order_by in [
+            SortOrder::Relevance,
+            SortOrder::Filename,
+            SortOrder::Duration,
+            SortOrder::SampleRate,
+            SortOrder::Modified,
+            SortOrder::Channels,
+            SortOrder::Tags,
+        ] {
+            for descending in [false, true] {
+                let request = SearchRequest {
+                    folder_id: Some(1),
+                    include_subfolders: false,
+                    order_by,
+                    descending,
+                    limit: 100,
+                    offset: 200,
+                    ..Default::default()
+                };
+                let page = db.search(&request).unwrap();
+                assert_eq!(page.results.len(), 55);
+                for idx in [0, 52, 54] {
+                    assert_eq!(
+                        db.folder_audio_position(1, page.results[idx].id, order_by, descending)
+                            .unwrap(),
+                        Some(200 + idx)
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            db.folder_audio_position(1, 4, SortOrder::Filename, false)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            db.folder_audio_position(2, 1, SortOrder::Filename, false)
+                .unwrap(),
+            None
+        );
     }
 
     fn filtered_request() -> SearchRequest {

@@ -1298,7 +1298,103 @@ impl Controller {
         self.create_scoped_task(None)
     }
 
+    /// Resolve the clicked match on the snapshot worker. Do not read SQLite while
+    /// holding the match state lock or while drawing the context menu.
+    pub(super) fn create_search_task_for_file(self: &Arc<Self>, file: AudioFile) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !self.workspace_mutations_allowed(&ui) {
+            return;
+        }
+        let provider = self.provider();
+        let app = self.clone();
+        let prefs = self.audio_table.lock().unwrap().clone();
+        let page_size = self.result_page_size();
+        let generation = self.timbre.sequence.load(Ordering::Acquire);
+        let missing = self
+            .localized(
+                "素材或所属目录已不可用，请刷新后重试",
+                "Sound or folder unavailable. Refresh and try again.",
+            )
+            .to_string();
+        std::thread::spawn(move || {
+            let locate = || -> Result<_, String> {
+                let folder_id = file.folder_id.ok_or_else(|| missing.clone())?;
+                let current = provider.get_audio(file.id).map_err(|e| e.to_string())?;
+                if current.missing
+                    || current.folder_id != Some(folder_id)
+                    || !audiolib_db::indexed_paths_equal(&file.file_path, &current.file_path)
+                {
+                    return Err(missing.clone());
+                }
+                let folder = provider.get_folder(folder_id).map_err(|e| e.to_string())?;
+                let mut parents = Vec::new();
+                let mut next = folder.parent_id;
+                let mut seen = HashSet::from([folder_id]);
+                while let Some(id) = next {
+                    if !seen.insert(id) || parents.len() >= 64 {
+                        return Err(missing.clone());
+                    }
+                    let parent = provider.get_folder(id).map_err(|e| e.to_string())?;
+                    parents.push(folder_ref(&parent));
+                    next = parent.parent_id;
+                }
+                let position = provider
+                    .folder_audio_position(folder_id, file.id, prefs.order_by, prefs.descending)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| missing.clone())?;
+                let view = SearchTaskView {
+                    expanded_folders: parents,
+                    result_paging_policy: Some(paging_policy_key(&prefs)),
+                    offset: position / page_size * page_size,
+                    list_top_row: (position % page_size).saturating_sub(2),
+                    selected_audio: Some(audio_ref(&current)),
+                    selection_anchor: Some(audio_ref(&current)),
+                    ..Default::default()
+                };
+                Ok((folder_ref(&folder), view))
+            };
+            let result = locate();
+            let c = app.clone();
+            post(app.ui.clone(), move |ui| {
+                if !c.available()
+                    || !ui.get_timbre_visible()
+                    || ui.get_timbre_busy()
+                    || ui.get_background_blocked()
+                    || !Arc::ptr_eq(&provider, &c.provider())
+                    || generation != c.timbre.sequence.load(Ordering::Acquire)
+                {
+                    return;
+                }
+                let active = c.audio_table.lock().unwrap().clone();
+                if (
+                    active.order_by,
+                    active.descending,
+                    paging_policy_key(&active),
+                ) != (prefs.order_by, prefs.descending, paging_policy_key(&prefs))
+                {
+                    ui.set_status(c.localized(
+                        "排序或分页设置已变更，请重新定位",
+                        "Sort or paging changed. Locate again.",
+                    ));
+                    return;
+                }
+                match result {
+                    Ok(location) => c.create_scoped_task_with_file(None, Some(location)),
+                    Err(message) => ui.set_status(message.into()),
+                }
+            });
+        });
+    }
+
     pub(super) fn create_scoped_task(self: &Arc<Self>, theme: Option<(String, String)>) {
+        self.create_scoped_task_with_file(theme, None);
+    }
+
+    fn create_scoped_task_with_file(
+        self: &Arc<Self>,
+        theme: Option<(String, String)>,
+        location: Option<(SearchFolderRef, SearchTaskView)>,
+    ) {
         if !self.available() {
             return;
         }
@@ -1358,6 +1454,12 @@ impl Controller {
             scope,
             self.chinese.load(Ordering::Acquire),
         );
+        let reveal = location.is_some();
+        if let Some((folder, view)) = location {
+            task.definition.folder = Some(folder);
+            task.definition.include_subfolders = false;
+            task.view = view;
+        }
         if let Some((id, name)) = theme {
             task.view.sidebar_page = 1;
             task.definition.filters.favorites_only = id.is_empty();
@@ -1371,6 +1473,9 @@ impl Controller {
         drop(prefs);
         drop(state);
         self.restore_search_task(&id);
+        if reveal && !ui.get_timbre_visible() {
+            ui.set_locate_match_task(id.into());
+        }
     }
 
     pub(super) fn switch_search_task(self: &Arc<Self>, id: &str) {
@@ -1920,6 +2025,7 @@ impl Controller {
             .store(true, Ordering::Release);
         self.search_generation.fetch_add(1, Ordering::AcqRel);
         ui.set_albums(ModelRc::new(VecModel::<crate::AlbumRow>::default()));
+        ui.set_locate_match_task("".into());
         self.tree_generation.fetch_add(1, Ordering::AcqRel);
         // Load admission uses this same mutex. An older selection cannot pass its
         // generation check and enqueue Load after the task switch has cancelled it.

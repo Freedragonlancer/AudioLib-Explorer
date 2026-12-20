@@ -30,7 +30,7 @@ pub(super) struct Runtime {
     state: Mutex<Session>,
     sidebar: Mutex<sidebar::Sidebar>,
     control: Mutex<()>,
-    sequence: AtomicU64,
+    pub(super) sequence: AtomicU64,
     overview_generation: AtomicU64,
     inventory_generation: AtomicU64,
     deployment: Mutex<Option<Arc<AtomicBool>>>,
