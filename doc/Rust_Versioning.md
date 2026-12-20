@@ -1,10 +1,12 @@
 # AudioLib Explorer 版本规范
 
-当前正式版为 **[1.7.7](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.7)**，于 2026-12-19 21:33:06 UTC（北京时间 2026-12-20 05:33:06）发布。本次升 PATCH，优化全范围搜索、以声搜声、界面刷新和 Agent 工具。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。正式提交与校验和见 [1.7.7 发布记录](Rust_Release_1.7.7.md)。
+当前正式版为 **[1.7.8](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.8)**，于 2026-12-20 07:52:35 UTC 发布。本次升 PATCH，修复以声搜声结果定位路径，精简 CLI 技能，并把技能包验收前移到 Beta。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。见 [1.7.8 发布记录](Rust_Release_1.7.8.md)。
+
+上一正式版为 **[1.7.7](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.7)**，于 2026-12-19 21:33:06 UTC（北京时间 2026-12-20 05:33:06）发布。本次升 PATCH，优化全范围搜索、以声搜声、界面刷新和 Agent 工具。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。正式提交与校验和见 [1.7.7 发布记录](Rust_Release_1.7.7.md)。
 
 1.7.6 仅保留 [Git 标签](https://github.com/Freedragonlancer/AudioLib-Explorer/tree/v1.7.6)，未创建 GitHub Release。1.7.7 同时对上一个公开版本 1.7.5 和保留标签 1.7.6 进行了版本检查。
 
-上一正式版为 **[1.7.5](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.5)**，于 2026-12-19 05:27:47 UTC（北京时间 13:27:47）发布。本次升 PATCH，更新索引目录树和专辑标签筛选。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。正式提交与校验和见 [1.7.5 发布记录](Rust_Release_1.7.5.md)。
+历史正式版为 **[1.7.5](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.5)**，于 2026-12-19 05:27:47 UTC（北京时间 13:27:47）发布。本次升 PATCH，更新索引目录树和专辑标签筛选。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。正式提交与校验和见 [1.7.5 发布记录](Rust_Release_1.7.5.md)。
 
 历史正式版为 **[1.7.4](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.4)**，于 2026-12-19 02:52:29 UTC（北京时间 10:52:29）发布。本次升 PATCH，更新多范围去重建库与 Style 传输。API v1、本地写 schema 8、服务端写 schema 9、快照兼容 3..=9。正式提交与校验和见 [1.7.4 发布记录](Rust_Release_1.7.4.md)。
 
