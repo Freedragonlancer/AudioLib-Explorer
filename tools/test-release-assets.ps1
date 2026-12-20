@@ -250,6 +250,82 @@ try {
     $expected = (Get-FileHash $built.archive).Hash.ToLowerInvariant() + '  AudioLibExplorer-v1.2.0-cli-skill.zip'
     if ((Get-Content -LiteralPath "$($built.archive).sha256" -Raw).Trim() -cne $expected) { throw 'Wrong CLI Skill checksum.' }
     $script:assertionCount++
+    # Beta uses the same allowlist and privacy rules without a tag. Exercise the
+    # actual comparison against an isolated CLI double, including raw EOL drift.
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'beta-agent-skill.ps1'),(Join-Path $PSScriptRoot 'build-cache.ps1') -Destination $tools
+    $beta = Join-Path $tools 'beta-agent-skill.ps1'
+    $run = Join-Path $repo '.rust-validation/release-pipeline/skill check'
+    $cli = Join-Path $testRoot 'Mock CLI.ps1'
+    $mock = Join-Path $testRoot 'mock'
+    foreach ($file in $fixtureFiles) {
+        $path = Join-Path $mock $file
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+        [IO.File]::WriteAllText($path, "public $file")
+    }
+    & git -C $repo config core.autocrlf false
+    [IO.File]::WriteAllText("$skill/SKILL.md", "public`nSkill`n")
+    & git -C $repo -c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgSign=false commit -qam 'Beta without a tag'
+    $candidate = & git -C $repo rev-parse HEAD
+    $params = @{Tag='v1.2.1';CandidateCommit=$candidate;RunDirectory=$run}
+    [IO.File]::WriteAllText($cli,@'
+if (($args -join ' ') -cne 'agent skill export --to skills' -or $pwd.Path -notmatch 'skill-[a-f0-9]{32}$' -or
+    $env:AUDIOLIB_DATA_DIR -cne (Join-Path $pwd.Path 'data')) { throw 'Lost isolated unbound export.' }
+$dest = Join-Path $pwd.Path 'skills/audiolib-explorer'
+$null = [IO.Directory]::CreateDirectory($dest)
+Copy-Item -Path (Join-Path $PSScriptRoot 'mock/*') -Destination $dest -Recurse -Force
+$mode = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'mode'))
+$body = switch ($mode) {
+    'missing' { [IO.File]::Delete("$dest/references/cli-api.md") }
+    'extra' { [IO.File]::WriteAllText("$dest/audio-process/local-cli.json",'{}') }
+    'case' { [IO.File]::Move("$dest/SKILL.md","$dest/renamed"); [IO.File]::Move("$dest/renamed","$dest/skill.md") }
+    'space' { "public `nSkill`n" }
+    'case-text' { "public`nskill`n" }
+    'bom' { [char]0xfeff + "public`nSkill`n" }
+    'cr' { "public`rSkill`n" }
+    'newline' { "public`nSkill" }
+    default { "public`r`nSkill`r`n" }
+}
+if ($null -ne $body) { [IO.File]::WriteAllText("$dest/SKILL.md",$body) }
+@{success=$true;api_version=1;data=@{bound=($mode -eq 'bound');files=__COUNT__}} | ConvertTo-Json -Compress
+'@.Replace('__COUNT__',[string]$fixtureFiles.Count))
+    [IO.File]::WriteAllText("$mock/SKILL.md","public`r`nSkill`r`n")
+    [IO.File]::WriteAllText("$testRoot/mode",'pass')
+    $savedLocation = $pwd.Path
+    $savedDataDir = $env:AUDIOLIB_DATA_DIR
+    & $beta @params
+    & $beta @params -CliPath $cli
+    $proof = Get-Content "$run/skill-export.json" -Raw | ConvertFrom-Json
+    $different = @($proof.members | Where-Object { $_.zip_sha256 -cne $_.export_sha256 })
+    if ($proof.commit -cne $candidate -or $proof.files -ne $fixtureFiles.Count -or
+        $proof.cli_sha256 -ne (Get-FileHash $cli).Hash -or $proof.zip_sha256 -ne (Get-FileHash "$run/skill-preview.zip").Hash -or
+        $different.Count -ne 1 -or $different[0].path -cne 'audiolib-explorer/SKILL.md') { throw 'Wrong Beta export receipt.' }
+    $script:assertionCount++
+    foreach ($mode in 'missing','extra','case','space','case-text','bom','cr','newline','bound') {
+        [IO.File]::WriteAllText("$testRoot/mode",$mode)
+        $reason = switch ($mode) {
+            { $_ -in 'missing','case' } { 'Missing or misnamed' }
+            'extra' { 'Unexpected Skill export file set' }
+            'bound' { 'unbound CLI Skill' }
+            default { 'Skill export differs' }
+        }
+        Rejected "Beta export $mode" { & $beta @params -CliPath $cli } $reason
+        if ((Test-Path "$run/skill-export.json") -or $pwd.Path -cne $savedLocation -or $env:AUDIOLIB_DATA_DIR -cne $savedDataDir -or
+            @(Get-ChildItem $run -Directory).Count) { throw 'Failed export left stale evidence or leaked its sandbox.' }
+    }
+    [IO.File]::AppendAllText("$run/skill-preview.zip",'tampered')
+    Rejected 'changed preview' { & $beta @params -CliPath $cli } 'Invalid Skill preview digest'
+    & $beta @params
+    [IO.File]::WriteAllText("$testRoot/mode",'pass')
+    & $beta @params -CliPath $cli
+    foreach ($bad in 'D:/Ref/door.wav','\\host\share\test','/Users/example/library','{"cli_path":"private"}','{"dsp_cli_path":"private"}','{"synth_cli_path":"private"}') {
+        [IO.File]::WriteAllText("$skill/SKILL.md",$bad)
+        & git -C $repo -c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgSign=false commit -qam 'Private Beta example'
+        $params.CandidateCommit = & git -C $repo rev-parse HEAD
+        if ($bad -eq 'D:/Ref/door.wav') { Rejected 'stale candidate receipt' { & $beta @params -CliPath $cli } 'Stale Skill preview' }
+        Rejected 'Beta privacy before tag' { & $beta @params } 'machine-specific path'
+        if (Test-Path "$run/skill-preview.json") { throw 'Stale preview proof survived a failed privacy check.' }
+    }
+
     [IO.File]::WriteAllText("$skill/SKILL.md", 'private path /home/example/library')
     & git -C $repo -c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgSign=false commit -qam 'Machine path'
     & git -C $repo -c tag.gpgSign=false tag v1.2.1

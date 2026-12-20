@@ -202,9 +202,10 @@ try {
     if (!$steps.Count) { throw 'A release plan must contain stages.' }
     if ($ChecksFile) {
         $checks = @(Get-Content -LiteralPath (Resolve-PathValue $ChecksFile) -Raw | ConvertFrom-Json -AsHashtable)
-        # Reject an invalid release identity before spending time on Rust checks.
-        if ($steps[0].id -eq 'preflight') { $steps = @($steps[0]) + $checks + @($steps | Select-Object -Skip 1) }
-        else { $steps = $checks + $steps }
+        # Both release identity and Beta Skill privacy must pass before any Rust checks.
+        $prefix = 0
+        while ($prefix -lt $steps.Count -and $steps[$prefix].id -in @('preflight','skill-privacy')) { $prefix++ }
+        $steps = @($steps | Select-Object -First $prefix) + $checks + @($steps | Select-Object -Skip $prefix)
     }
     $hasRustStages = @($steps | Where-Object { Test-RustBuildStage $_ }).Count -gt 0
     $cleanupRequested = $CleanBuildArtifacts -and ($hasRustStages -or $forceCleanup)

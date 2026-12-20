@@ -256,7 +256,7 @@ $selection | ConvertTo-Json -Compress | Set-Content -LiteralPath target/compiler
     New-Item -ItemType Directory -Path (Join-Path $taskRoot 'target') -Force | Out-Null
     $taskStub=@'
 param($Tag,$Profile,[switch]$WithoutAsio,[switch]$SkipBuild,[switch]$SkipArchive,$BinaryDirectory,$Source,$Destination='local_release',$VersionManifest='Cargo.toml',[string[]]$Package,[switch]$Asio,
-    $ExpectedCommit,$ReportPath,$BuildReport,[switch]$ValidateRuntime,$SigningIdentity,$OutputDirectory,[switch]$RecordCargoFingerprint,
+    $CandidateCommit,$RunDirectory,$CliPath,$ExpectedCommit,$ReportPath,$BuildReport,[switch]$ValidateRuntime,$SigningIdentity,$OutputDirectory,[switch]$RecordCargoFingerprint,
     $Target,[switch]$BuildValidationFixture,$Action,$Mode,$MaxGiB,$Root,$TargetDirectory)
 $ErrorActionPreference='Stop'
 $fixtureRoot=[IO.Path]::GetFullPath((Get-Location).ProviderPath)
@@ -277,6 +277,20 @@ $scriptName=[IO.Path]::GetFileName($MyInvocation.MyCommand.Path)
   cargo_fingerprint_logging=[bool]$RecordCargoFingerprint;max_gib=$MaxGiB} | ConvertTo-Json -Compress | Add-Content -LiteralPath (Join-Path $fixtureTarget 'profile-calls.jsonl')
 # Model what each real tool produces, independently of the plan's declarations.
 switch -Exact ($scriptName) {
+    'beta-agent-skill.ps1' {
+        if ($CandidateCommit -cne (& git -C $fixtureRoot rev-parse HEAD) -or $Tag -cne 'v0.0.1') { throw 'Wrong Skill candidate.' }
+        if (!$CliPath) {
+            if (Test-Path -LiteralPath 'target/fail-privacy') { throw 'Synthetic Skill privacy failure.' }
+            Write-FixtureFile (Join-Path $RunDirectory 'skill-preview.zip') 'preview'
+            Write-FixtureFile (Join-Path $RunDirectory 'skill-preview.json') $CandidateCommit
+        } else {
+            $expected = if (Test-Path -LiteralPath target/macos-profile) { 'aarch64-apple-darwin/release/AudioLibCli' } else { 'x86_64-pc-windows-msvc/release/AudioLibCli.exe' }
+            if ([IO.Path]::GetFullPath($CliPath) -cne [IO.Path]::GetFullPath($expected,$fixtureTarget) -or !(Test-Path -LiteralPath $CliPath) -or
+                !(Test-Path -LiteralPath (Join-Path $RunDirectory 'skill-preview.zip'))) { throw 'Wrong Beta CLI or preview.' }
+            if (Test-Path -LiteralPath 'target/fail-export') { throw 'Synthetic Skill export failure.' }
+            Write-FixtureFile (Join-Path $RunDirectory 'skill-export.json') $CandidateCommit
+        }
+    }
     'check-release-licenses.ps1' {
         $requiredProfile = if (Test-Path -LiteralPath (Join-Path $fixtureTarget 'macos-profile')) { 'MacosClient' } else { 'WindowsClient' }
         if ($Profile -cne $requiredProfile -and !($requiredProfile -ceq 'MacosClient' -and $Profile -ceq 'Server' -and $Target -ceq 'aarch64-apple-darwin')) {
@@ -484,6 +498,35 @@ switch -Exact ($scriptName) {
         [IO.File]::ReadAllText((Join-Path $taskSelectedInstall 'user-file.keep')) -cne 'preserve original installation data'){throw 'Local manifest identity did not invalidate only installation or original data changed.'}
     Write-Host 'PASS: local delivery routes fixed installation and selected manifest; only installation reruns on routing/manifest changes.'
 
+    $taskPlan=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'release-plans/windows-client-beta.json') -Raw | ConvertFrom-Json -AsHashtable
+    if ($taskPlan.require_tag -or $taskPlan.host -cne 'windows') { throw 'Windows Beta must run natively before tagging.' }
+    $taskPlan.host='any'; $taskPlan.environment_tools=@()
+    foreach ($file in 'beta-agent-skill.ps1','package-agent-skill.ps1','verify-release-assets.ps1') {
+        [IO.File]::WriteAllText((Join-Path $taskRoot "tools/$file"),$taskStub)
+    }
+    $taskPlan | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $taskPlanPath -Encoding utf8
+    Invoke-FixtureGit @('add','.'); Invoke-FixtureGit @('commit','-qm','Beta CLI Skill route')
+    $taskRun=Join-Path $taskRoot '.rust-validation/release-pipeline/windows-client-beta'
+    foreach ($failure in 'privacy','export') {
+        $marker=Join-Path $taskRoot "target/fail-$failure"
+        [IO.File]::WriteAllText($marker,'fail')
+        $null=Invoke-Pipeline 'Run' 1 @('-ChecksFile',$taskChecksPath)
+        $taskFailedState=Read-State
+        $expected='preflight,skill-privacy'
+        if ($failure -eq 'export') { $expected+=',source-checks,license-preflight,build,skill-export' }
+        if (($taskFailedState.stages.Keys -join ',') -cne $expected -or $taskFailedState.stages["skill-$failure"].status -cne 'failed') {
+            throw "Beta did not stop at skill-$failure."
+        }
+        Remove-Item -LiteralPath $marker
+    }
+    $null=Invoke-Pipeline 'Run' 0 @('-ChecksFile',$taskChecksPath)
+    $taskResumedState=Read-State
+    if (($taskResumedState.stages.Keys -join ',') -cne 'preflight,skill-privacy,source-checks,license-preflight,build,skill-export,package,accept' -or
+        $taskResumedState.stages.build.status -cne 'reused' -or $taskResumedState.stages.'skill-export'.status -cne 'passed') {
+        throw 'Expected Beta export recovery on the existing CLI without stable installation.'
+    }
+    Write-Host 'PASS: Windows Beta privacy precedes source checks, failed export blocks packaging and retry reuses the CLI.'
+
     $taskAcceptStub=@'
 param([string]$Tag,[string]$Target,[string]$ReportPath,[switch]$UseReleaseFixture)
 $ErrorActionPreference='Stop'
@@ -578,7 +621,7 @@ $proof | ConvertTo-Json -Compress
     $null = Invoke-Pipeline
     $taskBetaState = Read-State
     $taskBetaProof = Get-Content -LiteralPath $taskBetaProofPath -Raw | ConvertFrom-Json
-    if (($taskBetaState.stages.Keys -join ',') -cne 'preflight,license-preflight,build' -or
+    if (($taskBetaState.stages.Keys -join ',') -cne 'preflight,skill-privacy,license-preflight,build,skill-export' -or
         $taskBetaState.stages.build.status -cne 'passed' -or $taskBetaProof.commit -cne $taskBetaCommit -or $taskBetaProof.warmed -or
         [IO.File]::ReadAllText((Join-Path $taskMacTarget 'macos-warm-cache')) -cne $taskBetaCommit) {
         throw 'Beta route did not retain the cache and exact candidate build proof.'

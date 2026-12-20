@@ -1732,6 +1732,20 @@ export component AppWindow inherits Window {
     in-out property <bool> style-paused;
     in-out property <string> style-coverage;
     callback timbre-rotate(float,float);
+    callback timbre-locate-path(string);
+    // Wait for both the async tree and the task's two-pass viewport restore.
+    in-out property <string> locate-match-task;
+    private property <bool> match-location-ready: root.locate-match-task != ""
+        && root.active-search-task-index >= 0 && root.active-search-task-index < root.search-tasks.length
+        && root.search-tasks[root.active-search-task-index].id == root.locate-match-task
+        && root.can-locate-folder && root.selected-folder >= 0 && root.selected-row >= 0;
+    changed match-location-ready => {
+        if root.match-location-ready {
+            root.locate-match-task = "";
+            root.reveal-current-folder();
+            root.reveal-selected-row();
+        }
+    }
     // The acoustic tab is transient. Switching back never rewrites the saved search task.
     in-out property <bool> timbre-visible;
     in-out property <bool> timbre-tab-open;
@@ -1755,7 +1769,7 @@ export component AppWindow inherits Window {
     changed timbre-tab-open => { root.update-task-tabs-overflow(); }
     changed sound-tab-width => { root.update-task-tabs-overflow(); }
     changed timbre-visible => {
-        if root.timbre-visible { root.timbre-tab-open = true; }
+        if root.timbre-visible { root.locate-match-task = ""; root.timbre-tab-open = true; }
         else { root.reveal-search-task(root.active-search-task-index); }
     }
     function leave-sound-tab() {
@@ -6147,6 +6161,7 @@ main-scroll := ScrollView {
         can-manage: root.sidebar-index-allowed && root.sidebar-index-enabled;
         shortcuts-enabled: root.sidebar-index-enabled;
         manage(scope, retry) => { root.manage-timbre-scope(scope, retry); }
+        locate-path(id) => { root.timbre-locate-path(id); }
         scope-action(kind) => { root.index-scope-action(kind,""); }
         allow-build: root.sidebar-index-allowed;
         settings => { if root.menu-ready { root.open-global-settings(2); } }
