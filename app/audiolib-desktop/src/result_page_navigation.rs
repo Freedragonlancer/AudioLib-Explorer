@@ -253,6 +253,10 @@ impl ResultPageNavigation {
     /// positions. A cold restored range has no known ordinal until its prefix
     /// has been traversed back to the beginning.
     pub(super) fn explicit_page_label(&self, total_pages: Option<u64>) -> String {
+        let total_pages = total_pages.filter(|pages| {
+            self.page_number
+                .is_none_or(|page| page as u64 <= (*pages).max(1))
+        });
         format!(
             "{}/{}",
             self.page_number
@@ -361,6 +365,8 @@ mod tests {
             navigation.prepare_query(&mut request, false);
             navigation.published(&request, &page);
         }
+        assert_eq!(navigation.explicit_page_label(Some(2)), "4/?");
+        assert_eq!(navigation.explicit_page_label(Some(5)), "4/5");
         assert!(!navigation.locate_playing(&mut request, "city/rain.wav"));
         assert!(navigation.locate_playing(&mut request, "forest/rain.wav"));
         navigation.prepare_query(&mut request, false);

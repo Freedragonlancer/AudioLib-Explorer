@@ -133,15 +133,31 @@ fn row_updates_preserve_unrelated_tags_and_loaded_waveforms() {
     assert_eq!(count, model.rendered_count());
     assert_eq!(baseline.row_data(199).unwrap(), last);
     assert!(!baseline.row_data(180).unwrap().played);
-    model.set_waveform(199, 200, cell);
+    model.set_waveform(199, 200, cell.clone());
     assert_eq!(baseline.row_data(199).unwrap().wave, last.wave);
-    model.update_scale(2.0);
+    model.set_waveform(198, 199, cell);
+    let rendered = model.rendered_count();
+    let change_scale = |scale_factor| {
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor });
+        slint::platform::update_timers_and_animations();
+    };
+    change_scale(2.0);
+    assert_eq!(model.rendered_count(), rendered);
+    assert_eq!(
+        baseline.row_data(198).unwrap().wave.size().width,
+        2 * last.wave.size().width
+    );
     assert_eq!(
         baseline.row_data(199).unwrap().wave.size().width,
         2 * last.wave.size().width
     );
     assert_eq!(ui.get_rows(), baseline);
-    model.update_scale(1.0);
+    change_scale(1.0);
+    assert_eq!(
+        baseline.row_data(199).unwrap().wave.size(),
+        last.wave.size()
+    );
     ui.invoke_check_page_requested(false);
     let labels: Vec<_> = baseline.iter().map(|row| row.tag_preview).collect();
     controller.publish_result_records(&ui, files.clone(), false);
@@ -235,6 +251,9 @@ fn gui_refresh_profile() {
     let controller = Controller::new(&ui, provider, engine.handle(), config, playback);
     ui.on_result_window_changed(|_, _| {});
     ui.window().set_size(slint::PhysicalSize::new(1600, 900));
+    if let Ok(theme) = std::env::var("AUDIOLIB_GUI_BENCHMARK_THEME") {
+        crate::theme::apply_theme(&ui, &theme);
+    }
     ui.show().unwrap();
     let files = (1..=2000)
         .map(|id| {
@@ -281,8 +300,12 @@ fn gui_refresh_profile() {
         total.sort_unstable();
         damage.sort_unstable();
         println!(
-            "{name} publish_us={} frame_us={} p95_us={} pixels={}",
-            publish[24], total[24], total[47], damage[24]
+            "{name} publish_us={} frame_us={} p95_us={} pixels={} over_60hz={}",
+            publish[24],
+            total[24],
+            total[47],
+            damage[24],
+            total.iter().filter(|&&us| us > 16_667).count()
         );
     };
     for count in [200, 1000] {
@@ -303,6 +326,7 @@ fn gui_refresh_profile() {
         ui.invoke_restore_result_window_viewport(-(i as f32) * ui.get_task_result_row_height());
     });
     assert!(ui.get_task_result_scroll_y() < -500.0);
+    controller.profile_match_refresh(&ui, &files, &mut measure);
     controller.shutdown();
     ui.hide().unwrap();
     let data = audiolib_audio::WaveformData {

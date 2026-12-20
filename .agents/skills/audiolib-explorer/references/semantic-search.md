@@ -4,6 +4,8 @@
 
 ## 直接查文件
 
+先确认 `AudioLibCli agent capabilities` 的 `data.operations` 包含 `search`，用 `agent describe search` 核对范围。若旧版没有 Agent 搜索接口，查看 `AudioLibCli search --help`。仅在目标库和筛选条件均可保留时逐组执行，例如 `AudioLibCli search "ice crack" --limit 12`。没有 `--scope` 的旧版只查主字段。权限或索引错误需直接说明。
+
 ```text
 AudioLibCli agent search --query "ice crack" --query "ice break" --limit 12
 ```

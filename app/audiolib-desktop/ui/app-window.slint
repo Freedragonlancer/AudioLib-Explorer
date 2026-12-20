@@ -1727,7 +1727,7 @@ export component AppWindow inherits Window {
     in-out property <bool> timbre-style;
     in-out property <bool> timbre-map;
     in-out property <[TimbreStar]> timbre-stars;
-    in-out property <[TimbreLink]> timbre-links;
+    in-out property <[[TimbreLink]]> timbre-links;
     in-out property <bool> style-indexing;
     in-out property <bool> style-paused;
     in-out property <string> style-coverage;
@@ -2422,6 +2422,10 @@ export component AppWindow inherits Window {
     in-out property <int> list-font-px: 13;
     callback list-font-requested(int);
     callback result-window-changed(int, int);
+    // A cached list may receive no worker replies when the window changes screens.
+    private property <length> list-physical-pixel: 1phx;
+    changed list-physical-pixel => { root.list-scale-changed(); }
+    callback list-scale-changed();
     // In a narrow results pane keep filename and duration together before the preview.
     private property <length> table-name-x: root.table-state-size + (root.wide-layout && !Theme.modern-style ? root.table-wave-size : 0px);
     private property <length> table-duration-x: root.table-name-x + root.table-name-size + (root.wide-layout && Theme.modern-style ? root.table-wave-size : 0px);
@@ -8578,11 +8582,6 @@ main-scroll := ScrollView {
                                                 }
                                             }
                                         }
-                                        if root.sm-active && root.remote-mode: TimbreManager {
-                                            chinese: root.chinese; locations: true; remote: root.remote-mode;
-                                            data: root.index-inventory; loading: root.inventory-loading;
-                                            requested(action) => { root.index-management(action); }
-                                        }
                                         SettingsCard {
                                             SettingsSectionHeader {
                                                 text-module: 7;
@@ -8651,6 +8650,12 @@ main-scroll := ScrollView {
                                                     Rectangle { horizontal-stretch: 1; }
                                                 }
                                             }
+                                        }
+                                        // Inventory can expand as counts arrive. Keep scan and record actions above it.
+                                        if root.sm-active && root.remote-mode: TimbreManager {
+                                            chinese: root.chinese; locations: true; remote: root.remote-mode;
+                                            data: root.index-inventory; loading: root.inventory-loading;
+                                            requested(action) => { root.index-management(action); }
                                         }
                                         SettingsCard {
                                             HorizontalLayout { spacing: 6px * Theme.ui-scale; alignment: start;

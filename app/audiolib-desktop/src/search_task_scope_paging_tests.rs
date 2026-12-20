@@ -1169,6 +1169,16 @@ fn child_lower_bound_path_pages() {
     assert!(ui.get_can_previous());
     assert!(!ui.get_can_next());
 
+    // Complete the actual directory index after the empty page was displayed.
+    // The exact total is useful, but the unchanged viewport cannot be page 6/2.
+    let exhausted = controller.request.lock().unwrap().clone();
+    fixture.provider.search_folders(&exhausted).unwrap();
+    controller.complete_page_summary(ui, controller.search_generation.load(Ordering::Acquire));
+    assert_eq!(ui.get_page_label(), "6/?");
+    assert!(ui.get_result_summary().contains("of 251 sounds"));
+    assert_eq!(ui.get_rows().row_count(), 0);
+    assert!(ui.get_can_previous() && !ui.get_can_next());
+
     // A populated terminal page without a cursor has traversed the full prefix
     // and can still publish its exact global total.
     controller.request.lock().unwrap().offset = PAGE_SIZE;

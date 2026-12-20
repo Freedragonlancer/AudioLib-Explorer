@@ -143,6 +143,146 @@ impl FolderIndex {
     }
 }
 
+/// Keep canonical BM25 order and assign only the bounded ranking to direct
+/// folders. Unassigned files contribute to the total but have no folder facet.
+fn from_ranking(
+    provider: &SqliteProvider,
+    tx: &Connection,
+    revision: u64,
+    request: &SearchRequest,
+    ids: &[i64],
+    cancel: Option<&AtomicBool>,
+) -> Result<Option<FolderIndex>> {
+    if !path_scope_is_unfiltered(request) {
+        return Ok(None);
+    }
+    let Some(excluded) = dir_search::sparse_exclusions(tx, request.filters.visibility)? else {
+        return Ok(None);
+    };
+    let resolve = dir_search::folder_resolver(tx, &provider.dir_index)?;
+    let mut by_folder = HashMap::<i64, Vec<usize>>::new();
+    let mut visible = Vec::with_capacity(ids.len());
+    for (i, &id) in ids.iter().enumerate() {
+        if i.is_multiple_of(1024) {
+            check_cancel(cancel)?;
+        }
+        if excluded.contains(&id) {
+            continue;
+        }
+        if let Some(folder) = resolve(id) {
+            by_folder.entry(folder).or_default().push(visible.len());
+        }
+        visible.push(id);
+    }
+    // Only path candidates need a second query. Avoid building a membership
+    // bitmap or sending the complete BM25 ranking through JSON for the common
+    // case where no directory matches. Directory IDs are unique across terms.
+    let mut values = Vec::new();
+    let tail = directory_candidates(provider, request, &mut values, "1")?;
+    let mut stmt = tx
+        .prepare(&format!("{tail} ORDER BY tier,af.id"))
+        .map_err(db_error)?;
+    let mut rows = stmt.query(params_from_iter(&values)).map_err(db_error)?;
+    let mut main = None;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        check_cancel(cancel)?;
+        let set = match &main {
+            Some(set) => set,
+            None => {
+                let mut set =
+                    id_membership::IdMembership::for_ranked_ids(ids, || check_cancel(cancel))?;
+                for (i, &id) in ids.iter().enumerate() {
+                    if i.is_multiple_of(1024) {
+                        check_cancel(cancel)?;
+                    }
+                    set.insert(id);
+                }
+                main.insert(set)
+            }
+        };
+        let id = row.get(0).map_err(db_error)?;
+        if set.contains(&id) || excluded.contains(&id) {
+            continue;
+        }
+        if visible.len() == search_cache::MAX_RANKED_IDS {
+            return Ok(None);
+        }
+        by_folder
+            .entry(row.get(1).map_err(db_error)?)
+            .or_default()
+            .push(visible.len());
+        visible.push(id);
+    }
+    Ok(Some(FolderIndex {
+        revision,
+        request: request.clone(),
+        total: visible.len() as u64,
+        complete_membership: true,
+        by_folder,
+        ids: visible,
+    }))
+}
+
+/// A foreground handoff, a cached ranking and a direct request all require the
+/// exact same query and snapshot. Never hold either cache lock during scoring.
+fn main_ranking(
+    provider: &SqliteProvider,
+    tx: &Connection,
+    request: &SearchRequest,
+    revision: u64,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> Result<Option<Arc<Vec<i64>>>> {
+    if request.scope != SearchScope::All || request.order_by != SortOrder::Relevance {
+        return Ok(None);
+    }
+    let query = compile_query(&provider.tokenizer, &request.query)?;
+    let key = provider.cache_revision(tx, revision)?;
+    let pending = provider
+        .pending_main
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take_if(|p| p.revision == revision && p.query == query);
+    let cached = provider
+        .ranking_cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .peek(&key, &query);
+    if cached.is_some() {
+        return Ok(cached);
+    }
+    let scores = if let Some(pending) = pending {
+        pending.scores
+    } else if path_scope_is_unfiltered(request) {
+        // Facets can be requested before any page, including by headless callers.
+        let Some(rows) = search_rank_parallel::collect(
+            provider,
+            tx,
+            query.clone(),
+            search_rank_parallel::Snapshot {
+                revision,
+                cache_eligible: true,
+                cancel,
+            },
+        )?
+        else {
+            return Ok(None);
+        };
+        dir_search::MainScores::from(rows)
+    } else {
+        return Ok(None);
+    };
+    let ids = Arc::new(scores.ranked_ids());
+    check_cancel(cancel.map(Arc::as_ref))?;
+    if provider.observe_search_revision()? == revision {
+        provider
+            .ranking_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, query, ids.clone());
+    }
+    Ok(Some(ids))
+}
+
 pub(super) fn folders(
     provider: &SqliteProvider,
     request: &SearchRequest,
@@ -156,54 +296,41 @@ pub(super) fn folders(
     })
     .map_err(db_error)?;
     let revision = provider.observe_search_revision()?;
+    if !dir_search::ready(&tx)? {
+        // As for the page, an unprepared path index contributes no matches.
+        // Release the reader before re-entering the main-field reader pool.
+        if request.scope == SearchScope::Path {
+            return Ok(Vec::new());
+        }
+        drop(tx);
+        drop(reader);
+        let mut main = request.clone();
+        main.scope = SearchScope::Main;
+        main.cursor = None;
+        return provider.search_folders_impl(&main, cancel);
+    }
     let stable = before == revision;
     let cached = stable
         .then(|| membership(provider, request, revision))
         .flatten();
-    let mut counts = FolderCounter::default();
-    let mut candidate = None;
-    let direct = if let Some(index) = cached {
+    let ranking = if stable && cached.is_none() {
+        main_ranking(provider, &tx, request, revision, cancel.as_ref())?
+    } else {
+        None
+    };
+    let mut candidate = if let Some(ids) = &ranking {
+        from_ranking(provider, &tx, revision, request, ids, cancel.as_deref())?.map(Arc::new)
+    } else {
+        None
+    };
+    let direct = if let Some(index) = cached.as_ref().or(candidate.as_ref()) {
         index
             .by_folder
             .iter()
             .map(|(&id, hits)| (id, hits.len() as u64))
             .collect()
     } else {
-        let ranking = if stable
-            && request.scope == SearchScope::All
-            && request.order_by == SortOrder::Relevance
-        {
-            let query = compile_query(&provider.tokenizer, &request.query)?;
-            let key = provider.cache_revision(&tx, revision)?;
-            let pending = provider
-                .pending_main
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take_if(|p| p.revision == revision && p.query == query);
-            let cached = provider
-                .ranking_cache
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .peek(&key, &query);
-            if let Some(cached) = cached {
-                Some(cached)
-            } else if let Some(p) = pending {
-                let ids = Arc::new(p.scores.ranked_ids());
-                check_cancel(cancel.as_deref())?;
-                if provider.observe_search_revision()? == revision {
-                    provider
-                        .ranking_cache
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(key, query, ids.clone());
-                }
-                Some(ids)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let mut counts = FolderCounter::default();
         let (common, values) = matching_sql(
             provider,
             &tx,

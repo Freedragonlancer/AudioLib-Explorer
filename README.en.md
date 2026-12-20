@@ -8,6 +8,8 @@
 
 **AI agents** can use the CLI to search your library, analyze waveforms and retrieve original WAVs or frame-accurate clips. Pair it with an end-to-end audio model such as [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) to build a [sound design pipeline](#ai-agents-and-sound-design) from source selection through editing, layering and quality checks.
 
+**[What's new in v1.7.7](doc/Rust_Release_1.7.7.md)** Full-scope searches show results and folder counts faster. Similarity and text searches retain their own selections, filters and scroll positions. This release also fixes Waveform scaling, history refresh and paging.
+
 **[What's new in v1.7.5](doc/Rust_Release_1.7.5.md)** Browse and filter the folder tree when choosing what to index. The album picker groups matching tags, preserves each album ID and excludes names inferred from folders.
 
 **[What's new in v1.7.4](doc/Rust_Release_1.7.4.md)** Index multiple folders and albums in one job without processing overlapping files twice. Updated clients and servers negotiate compressed transfers to reduce network traffic during Style indexing.
