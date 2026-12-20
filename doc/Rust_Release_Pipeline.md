@@ -53,6 +53,7 @@ pwsh tools/release-pipeline.ps1 -PlanFile tools/release-plans/windows-local.json
 
 | 计划 | 平台与职责 |
 | --- | --- |
+| `tools/release-plans/windows-client-beta.json` | Windows Beta 技能包预检、构建、导出比对和 portable 目录验收，保留固定安装 |
 | `tools/release-plans/windows-client.json` | Windows x64 客户端，默认 ASIO，包含固定 `local_release/` 安装 |
 | `tools/release-plans/windows-local.json` | Windows 本地快速试用，不要求 Git 标签、不生成 ZIP，保留 portable 验收和固定安装 |
 | `tools/release-plans/server.json` | Windows x64 无播放服务端，显式构建验收 fixture 所需 benchmark |
@@ -63,6 +64,32 @@ pwsh tools/release-pipeline.ps1 -PlanFile tools/release-plans/windows-local.json
 | `tools/release-plans/release-assets.json` | 只读获取已发布资产元数据，核对精确资产集合和本地归档 SHA256；使用已有 GitHub 凭据 |
 
 Windows 客户端计划按打包器的实际常规输出记录 `dist/latest/AudioLibExplorer-latest-win-x64-portable.zip` 及其 `.sha256`；`-Tag` 写入包的版本身份，不改变这两个本地文件名。
+
+### Beta 技能包验收
+
+冻结候选并确认版本后，先启动 Windows Beta 计划。等 `skill-privacy` 通过再派发服务端构建、Mac 源码检查等耗时任务。计划内的 `-ChecksFile` 也排在这一步之后。首次运行使用干净的候选 checkout，`$tag` 为本轮工作区版本（如 `vX.Y.Z`），无需提前创建标签。
+
+```powershell
+$plan = 'tools/release-plans/windows-client-beta.json'
+pwsh -NoProfile -File tools/release-pipeline.ps1 -PlanFile $plan -Tag $tag '-CleanBuildArtifacts:$false'
+pwsh -NoProfile -File tools/release-pipeline.ps1 -PlanFile $plan -Tag $tag '-CleanBuildArtifacts:$false' -Action Run
+```
+
+如果要先单独预检，再并行启动各主机，可在核对过的候选上执行以下命令。独立预检使用自己的目录，各客户端计划仍各自检查实际 checkout。
+
+```powershell
+$commit = git rev-parse HEAD
+./tools/beta-agent-skill.ps1 -Tag $tag -CandidateCommit $commit -RunDirectory ".rust-validation/release-pipeline/$tag/skill-only"
+```
+
+Windows 和 [macOS Beta 客户端](#macos-beta-客户端预编译)各自执行两步。证据在对应计划的私有运行目录。
+
+1. `skill-privacy` 调用正式的 `package-agent-skill.ps1 -CandidateCommit`，按同一份白名单从候选 Git 树取普通文件，校验 ZIP 布局、UTF-8、机器路径和本机绑定。只保留 `skill-preview.zip` 和 `skill-preview.json`。失败日志标出问题文件。
+2. `skill-export` 直接运行本次构建输出的 CLI，在全新的工作目录和独立 `AUDIOLIB_DATA_DIR` 下执行 `agent skill export --to skills`，不绑定程序。按区分大小写的相对路径核对全部文件，拒绝链接、多项和缺项。内容仅将 CRLF 转成 LF，保留 BOM、单独的 CR、空格、大小写和末尾换行。成功后 `skill-export.json` 保存 CLI 哈希和每个文件两侧的原始 SHA256。临时目录在成功和失败时均清理。
+
+Windows 随后执行目录打包和 portable 验收。未打标签的正式版候选验收成功后用 `tools/install-beta.ps1 -Development` 安装到独立 Beta 目录并继续冒烟。带后缀的预发布包省略 `-Development`。`windows-local` 仍用于固定安装试用。
+
+晋级前核对两端计划状态和当前候选。每端的两份收据应匹配版本、候选提交、技能树、打包器和该端预演 ZIP 的 SHA256。失败、缺证或输入变化时在对应主机用原计划续跑。确认合并树与已验收树一致后再打标签。预演文件不得上传，正式包仍在最终标签上用 `tools/package-agent-skill.ps1 -Tag <tag>` 生成并核验。不同提交的 ZIP 时间戳可能不同。
 
 ### 固定安装目录与版本来源
 
@@ -286,7 +313,7 @@ pwsh -NoProfile -File tools/release-pipeline.ps1 \
   '-CleanBuildArtifacts:$false' -Action Run
 ```
 
-候选计划执行版本预检、本机客户端依赖许可证预检和原生构建，收据在 `.rust-validation/release-pipeline/<tag>/macos-client-beta/build.json`。
+候选计划依次执行版本与[技能包预检](#beta-技能包验收)、所选源码检查、依赖许可证预检、原生构建和技能包导出比对。`build.json` 和两份技能包收据位于 `.rust-validation/release-pipeline/<tag>/macos-client-beta/`。
 
 ### macOS 正式发布顺序
 
