@@ -10,7 +10,7 @@ acceptance is recorded separately. See the
 
 AudioLib Explorer can browse a library hosted by `server/audiolib-server` instead of the
 local working library. The client side is the `crates/audiolib-remote` crate (blocking
-HTTP client, snapshot sync, WebDAV mapping, audio cache, secrets) plus the desktop
+HTTP client, snapshot sync, server audio cache, secrets) plus the desktop
 "Data source" dialog and the `AudioLibCli remote` commands. The server contract itself is
 documented in [doc/api/README.md](api/README.md); this document describes client behaviour.
 
@@ -54,11 +54,6 @@ settings files load as local mode):
 "data_source": {
   "mode": "server",
   "server_url": "http://192.0.2.10:8790",
-  "webdav": {
-    "base_url": "https://nas.example/dav",
-    "username": "sound",
-    "root_urls": { "SFX": "https://nas.example/dav/SFX" }
-  },
   "poll_interval_secs": 60,
   "auto_sync": false
 }
@@ -73,7 +68,7 @@ settings files load as local mode):
   revision check interval; `auto_sync` downloads a new snapshot automatically instead of
   only showing a notice. Both are edited on the connection page of the 「音效库管理」
   window and apply to every server.
-- The access token and the WebDAV password are **not** stored in `settings.json`. They
+- Access tokens stay out of `settings.json`. They
   live in `<data dir>/remote/secrets.bin`, protected with Windows DPAPI for the current
   user (`ALXS-DPAPI-1` header; a plain fallback with owner-only permissions is used only
   on non-Windows hosts). Saving empty secrets deletes the file. Secrets are never logged,
@@ -114,8 +109,7 @@ settings files load as local mode):
 
 - `active` is `"local"` or a profile `id`. `mode`/`server_url` (and the top-level token)
   always mirror the active profile, or the last used one in local mode, so older clients
-  keep working. A profile may carry its own `webdav` block (same shape as
-  `data_source.webdav`); without it the global one applies.
+  keep working.
 - Migration: an older file (no `profiles`) becomes one profile on load (`"default"`,
   active in server mode, inactive in local mode with a saved URL); the original is copied
   once to `settings.json.pre-profiles`. When an older client later edits `mode`/`server_url`
@@ -195,8 +189,8 @@ the prefix may not contain `.`/`..` segments, whitespace, `?`, `#`, credentials 
 text. Each problem has its own Chinese and English message, and a hint line under the
 fields shows the API address that will be used (or the error) while typing.
 
-**TLS.** Every client agent (API, snapshot, streams, previews, waveforms, downloads and
-WebDAV) uses one `ureq` TLS configuration: rustls with ring and
+**TLS.** API calls, snapshots, streams, previews, waveforms and downloads
+use one `ureq` TLS configuration with rustls, ring and
 `RootCerts::PlatformVerifier` (`rustls-platform-verifier`), i.e. certificate chains and
 host names are verified by the operating system trust store (Windows certificate store,
 including enterprise roots and roots Windows fetches on demand). Only publicly trusted
@@ -224,23 +218,17 @@ enter it under *Data source settings → Access token*. The client never calls `
 tested address (e.g. a LAN test), the connection report shows "Server external address: …"
 and the dialog offers **Use external address**, which fills it into the URL field.
 
-## WebDAV URL per root
+## Server audio and cache access
 
-`GET /roots` returns `{name, server_path, webdav_url|null, file_count|null}` for each scan
-root. The client resolves an **effective URL** per root with this precedence:
+All library transfers use the selected AudioLib server. The client fetches snapshots,
+Waveform bundles, artwork, original files and previews from its API. Timbre searches
+use the server's DSP and Style indexes. Releasing the server's vector cache keeps the
+disk indexes intact. The client may reuse audio already in its own cache.
 
-1. **User override** — the URL the user entered for that root name
-   (`webdav.root_urls[name]`, edited in the Data source dialog, one row per root).
-2. **Server suggestion** — the root's `webdav_url` from `/roots`. The server value is only a
-   default suggestion; the client override always wins.
-3. **Global base URL** — `webdav.base_url + "/" + <root name>` (quick option when no
-   per-root rows exist or a root has neither of the above).
-
-An empty row, or a row equal to the server suggestion, is stored as "use the server
-default" (no override). A record path is mapped by the longest matching `server_path`
-prefix on a path-component boundary (exact case first, then ASCII case-insensitive); the
-remaining components are percent-encoded and appended to the effective URL. The test
-report shows each root's effective URL and its source (user / server / base URL).
+Scan roots supply display paths, counts and availability. The client uses the longest
+matching path prefix to identify a file's root for status messages. Playback and
+downloads use the record ID. Legacy WebDAV settings, saved passwords and suggested
+root URLs are ignored and omitted when those records are next saved.
 
 ## Sync and the snapshot cache
 
@@ -282,7 +270,7 @@ Layout under `<data dir>/remote/`:
 | `.transfers/<endpoint-sha256>/checkpoint.json` | Atomic transfer identity, encoding, lengths, durable offset and prefix SHA256; never contains credentials |
 | `.staging-locks/<library-key>.lock` | Retained OS lock shared by snapshot preparation and conservative housekeeping |
 | `placeholder/library.db` | Empty library in the current local schema shown before the first successful sync |
-| `secrets.bin` | DPAPI-protected token and WebDAV password |
+| `secrets.bin` | DPAPI-protected server tokens |
 
 Snapshots use unique file names instead of a fixed `library.db` because Windows cannot
 replace a SQLite file that a reader still has open. Only one snapshot stays on disk: the
@@ -389,7 +377,7 @@ A resumable server reply provides a strong representation-specific `ETag`,
 wire length. The client saves these with its durable prefix and hashes that prefix
 again before reuse. A transfer lease excludes another desktop/CLI writer for the same
 normalized API endpoint. Profiles with different endpoints never append to one
-another's partial file; neither tokens nor WebDAV credentials enter the checkpoint.
+another's partial file. Checkpoints contain no credentials.
 
 After a disconnect or 90 s with no network read progress, the client retries up to
 three times after 2, 5 and 10 s. It requests the same immutable snapshot using
@@ -576,9 +564,8 @@ snapshot are used without their sync-time status.
 
 Playback of a record under an offline root: the server answers `503 ROOT_OFFLINE` +
 `Retry-After: 5` after a bounded inline recheck (`RemoteError::RootOffline`, classified by
-`error_code`; an older server's `UNAVAILABLE` naming a root is still recognised). With a
-WebDAV URL configured for the root, playback falls back to it (and tries it first while
-`/roots` reports the root offline). Otherwise, before the first
+`error_code`. An older server's `UNAVAILABLE` naming a root is still recognised).
+Before the first
 response this is shown at once, with no retry loop: "Library root offline, cannot audition
 now: <server message> (cached sounds still play)". The poller is woken so the header
 refreshes. After the first response it counts as a transient error (3 bounded retries,
@@ -781,8 +768,8 @@ committed the operation; the desktop refreshes its snapshot rather than resendin
 Audition never writes to disk. `audiolib_remote::MemoryStream` fetches the selected
 record into a process-wide `MemoryCache` and the engine reads it through a registered
 byte source; the drag-out still copies the original from the download cache.
-Each new byte-source registration receives a distinct virtual path even when WebDAV and
-the server use the same raw route. A failed source-pair change can therefore restore the
+Each new byte-source registration receives a distinct virtual path even when two
+snapshots use the same raw route. A failed source-pair change can therefore restore the
 old registration; successful handoff removes only the superseded registration and keeps
 any shared cache entry alive.
 
@@ -808,7 +795,7 @@ any shared cache entry alive.
 3. **Memory cache** (`stream::MemoryCache`). One budget (default 512 MiB,
    `data_source.audition_memory_mb`, 32–8192), 256 KiB chunks, whole-entry LRU over
    entries nobody holds or reads. Key = library + record id + file size + route tag +
-   source (`server`/`webdav`) + snapshot filename. A newly synced snapshot invalidates
+   snapshot filename + selection version. A newly synced snapshot invalidates
    complete audio after a same-size WAV replacement; ordinary annotation/play updates
    retain the filename and can reuse audio. The current-stream shortcut also compares
    the actual StreamSource (URL/auth) and route. A file of at most 64 MiB is fetched whole at link speed;
@@ -851,9 +838,7 @@ any shared cache entry alive.
    disk; hint after 1.5 s); Stop or another selection cancels at once. `503 ROOT_OFFLINE`
    before the first response is reported immediately (no retry loop); after it,
    connection loss, timeouts and `503` are retried 3 times (0.5/1/2 s, at least
-   `Retry-After`). With a user-configured WebDAV URL for the root a failed server stream
-   falls back to WebDAV (original file); while `/roots` reports the root offline WebDAV is
-   tried first.
+   `Retry-After`). Every retry uses the server API.
    The bottom-right foreground wake hint (white in the dark theme) belongs to the
    current audition, so search completion and background sync cannot replace it.
    The adjacent accent-colored data-source label does not duplicate the server's
@@ -898,7 +883,7 @@ any shared cache entry alive.
    tail shorter than one preview frame leaves its source column empty.
 
 10. **Connections.** Every request (API, snapshot, waveform, audition streams, drag-out
-   downloads, WebDAV) goes through one process-wide keep-alive agent (HTTP/1.1; up to 4
+   downloads) goes through one process-wide keep-alive agent (HTTP/1.1; up to 4
    idle connections per server, kept 30 s and probed before reuse). A completed response
    returns its connection to the pool, so the next selection or waveform request skips the
    TCP + TLS handshake (~0.5 s to first byte through a remote reverse proxy at ~175 ms
@@ -1162,7 +1147,7 @@ on server notices open the active connection page.
 - Right, local: the library management content while local mode is active; in server mode
   an explanation that it needs local mode first.
 - Right, server: 「切换到此数据源」 when it is not active, and four pages: **连接设置**
-  (name, address, token, transcode, revision checks, disabled blank 「WebDAV 设置（功能未开发）」,
+  (name, address, token, transcode, revision checks,
   test, 还原 / 保存; a 401 focuses the token field with a hint), **目录与扫描**
   (roots with status, file count, missing count and last scan; management permission;
   active scan progress; latest 20 scans; for servers advertising `root_management`,
@@ -1191,8 +1176,7 @@ on server notices open the active connection page.
 2. Enter the server address (full URL such as `https://audiolib.example.com:8443` or
    `http://192.0.2.10:8790`, or domain + port) and the access token if the server
    requires one (not needed on the LAN; external addresses need a token generated on the
-   server's `/admin` page). WebDAV is a disabled placeholder; saving server settings
-   preserves existing WebDAV settings and credentials.
+   server's `/admin` page).
 3. **Test connection** shows √/×/!/– per step with latency. Steps:
    - **DNS / TCP**: resolved addresses and DNS/TCP latency; DNS failures and refused
      connections are named. On failure the remaining steps are skipped.
@@ -1211,9 +1195,6 @@ on server notices open the active connection page.
    - **Preview throughput #id** (optional): `GET /audio/{id}/preview?codec=pcm&sr=48000&bits=16`
      with `Range: bytes=0-524287` for the same record; reports time to first byte, Mbit/s
      and the `X-Preview-*` format. Never fails the test.
-   - **WebDAV <root>**: optional, because the server stream is the primary audio source.
-     A root without a WebDAV URL is `–` "no WebDAV URL configured; playback uses the server
-     stream"; a configured URL that fails is a warning (!), never an overall failure.
    The report is successful when every required step passes; the closing line then reads
    "All checks passed." or "Connection OK; N optional check(s) failed (!)". In JSON each
    step carries `ok`, `skipped` and `optional`.
@@ -1259,7 +1240,7 @@ handshake: `protocol`, `cipher_suite`, `server_name`, `subject`, `issuer`, `not_
 `chain_length`, `trust_store`) and `public_url` to the report.
 
 `remote test` fails (`REMOTE_TEST_FAILED`, exit code 1) only when a required step fails;
-failed optional steps (WebDAV, a sampled record missing on the server) are listed in the
+failed optional steps (such as a missing sample file) are listed in the
 envelope's `warnings` array and the command still succeeds.
 
 The CLI uses the same settings and secrets file as the desktop and never prints secrets.
@@ -1274,11 +1255,9 @@ and a production silent-read timeout, a new CLI process reusing the saved prefix
 preservation of an existing validated cache after an interrupted replacement,
 explicit `--restart` beginning at zero, and native desktop WM_CLOSE during a
 silent body followed by desktop restart/resume. The current production snapshot
-read-stall limit is **90 s** (`SNAPSHOT_READ_STALL_TIMEOUT`); the script still labels
-that case as 30 s and requires recovery within 28–60 s. Those assertions and wait
-budgets have not been updated, so this script does not currently establish passing
-acceptance of the 90-second behaviour. Update them before using it for that acceptance;
-this documentation correction does not claim a new script pass.
+read-stall limit is **90 s** (`SNAPSHOT_READ_STALL_TIMEOUT`). For the single
+injected stall, the validator requires recovery in at least 88 s and under 120 s,
+including the reconnect and publication of all 32 records.
 Requests must retain the strong ETag and snapshot ID. `-ServerBinary <path>` selects a separately built current server;
 `-SkipDesktop` runs only CLI cases and is reported as such. All settings, snapshots,
 source WAVs and server state live in a checked owned temporary tree, and normal
@@ -1296,7 +1275,7 @@ a fake-IP DNS proxy that resolves every name), handshake details and the connect
 `audiolib-core` tests cover address normalisation and its errors, and the per-profile
 transcode defaults and migration (address defaults, `audition_original` folded in,
 external siblings on, the dialog's untouched/clicked choice). Also: error mapping, header metadata, BUSY retry, Content-Length
-truncation, snapshot validation, URL precedence and mapping, secrets round trip, LRU
+truncation, snapshot validation, legacy URL isolation, secrets round trip, LRU
 eviction, the connection report, the route choice (transcoding off always streams the original
 whatever the throughput; on: pcm with `sr`/`bits` even on a fast link, flac below 2.5 Mbit/s and mono below 0.8, `ch=2`, the 415/503
 fallbacks), the throughput estimator, and in-memory streaming (partial data read through

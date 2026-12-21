@@ -5,19 +5,18 @@
 //!   roots, consistent snapshot download).
 //! * [`sync_library`] / [`RemoteCache`]: revision-checked local snapshot cache that the
 //!   desktop opens with the ordinary read-only `SqliteProvider`.
-//! * [`effective_roots`] / [`map_server_path`]: server scan-root path to WebDAV URL mapping
-//!   (user override, then server suggestion, then a global base URL).
-//! * [`MemoryStream`] / [`MemoryCache`]: in-memory audition streaming (server `/stream`,
-//!   `/preview` or WebDAV) with a `Read + Seek` reader for the decoder, windowed for large
+//! * [`root_for_path`]: associate an asset with its server scan root and availability.
+//! * [`MemoryStream`] / [`MemoryCache`]: in-memory audition streaming (server `/stream`
+//!   or `/preview`) with a `Read + Seek` reader for the decoder, windowed for large
 //!   files and kept in a bounded LRU keyed by record, version and route (no disk cache).
 //! * [`choose_route`] / [`bandwidth`]: the original `/stream`, or (when the server
 //!   profile transcodes auditions) a PCM/FLAC `/preview` chosen by the measured bandwidth.
 //! * [`test_connection`]: structured per-step connectivity report for the GUI and CLI
-//!   (DNS/TCP, TLS handshake, health, token, stream and preview samples, WebDAV).
+//!   (DNS/TCP, TLS handshake, health, token, stream and preview samples).
 //! * TLS (`tls` module): every `https://` request verifies the certificate against the OS
 //!   trust store ([`TRUST_STORE`]); failures are classified as [`TlsFailure`].
 //! * [`RevisionCheck`] / [`PollSchedule`]: background revision check decisions and backoff.
-//! * [`RemoteSecrets`]: API token and WebDAV password, DPAPI-protected on Windows and
+//! * [`RemoteSecrets`]: API tokens, DPAPI-protected on Windows and
 //!   never logged or written to settings.json.
 //! * [`RemoteWriter`] / [`RemoteProvider`]: Metadata writes (§6.3) applied to
 //!   the snapshot by the revision rule (`revision_before` match, else full sync).
@@ -109,16 +108,13 @@ pub use manage::{
     RootScan, ScanControl, ScanMode, ScanRequest, ServerLibrarySetting, ServerLibrarySettings,
     ServerScan, manage_error_text,
 };
-pub use mapping::{
-    EffectiveRoot, RootState, UrlSource, effective_roots, map_server_path, root_for_path,
-    root_status_text,
-};
+pub use mapping::{RootState, root_for_path, root_status_text};
 pub use poll::{
     AUTO_SYNC_MAX_DEFER, AutoSyncGate, CachedIdentity, MAX_POLL_BACKOFF, MAX_SLOW_BACKOFF,
     PollSchedule, RevisionCheck, SLOW_RETRY_STEPS, STARTING_RETRY, UNAUTHORIZED_RETRY,
     check_revision, check_revision_with_roots,
 };
-pub use probe::{ConnectionReport, ProbeStep, StepReport, probe_webdav, test_connection};
+pub use probe::{ConnectionReport, ProbeStep, StepReport, test_connection};
 pub use profiles::{
     ConnectionForm, ProfileEdit, activate_source, apply_connection_form, edit_transcode,
     remove_server_profile, save_profile_edit, untouched_transcode, use_external_address,
@@ -138,7 +134,7 @@ pub use snapshot_transfer::{PendingSync, SyncControl, SyncOptions};
 pub use stream::{
     DEFAULT_MEMORY_CACHE_BYTES, FIRST_BYTE_TIMEOUT, MIN_MEMORY_CACHE_BYTES, MemoryCache,
     MemoryReader, MemoryStream, PreviewFormat, READ_STALL_TIMEOUT, SEEK_JUMP_BYTES, STREAM_RETRIES,
-    SourceAuth, StreamProbe, StreamSource, WAKING_HINT_AFTER, WebDavAuth, probe_stream,
+    SourceAuth, StreamProbe, StreamSource, WAKING_HINT_AFTER, probe_stream,
 };
 pub use sync::{
     CacheFormat, CachePreparation, CacheState, RemoteCache, SyncOutcome, SyncProgress,

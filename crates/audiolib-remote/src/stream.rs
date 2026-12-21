@@ -32,7 +32,6 @@ use crate::abort::{Abort, Timeouts, abortable_stream_agent};
 use crate::bandwidth::{Throughput, bandwidth};
 use crate::client::{agent, retry_after};
 use crate::error::{RemoteError, Result};
-use crate::util::base64;
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -76,35 +75,6 @@ const HOLD_RESPONSE: Duration = Duration::from_secs(15);
 /// Header of the PCM WAV a FLAC preview is decoded into.
 const WAV_HEADER_BYTES: u64 = 44;
 
-/// WebDAV Basic credentials; `Debug` never shows the password.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct WebDavAuth {
-    pub username: String,
-    pub password: String,
-}
-
-impl std::fmt::Debug for WebDavAuth {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("WebDavAuth")
-            .field("username", &self.username)
-            .field("password", &"<redacted>")
-            .finish()
-    }
-}
-
-impl WebDavAuth {
-    /// `Authorization` header value, or `None` without a username.
-    pub fn header(&self) -> Option<String> {
-        (!self.username.is_empty()).then(|| {
-            format!(
-                "Basic {}",
-                base64(format!("{}:{}", self.username, self.password).as_bytes())
-            )
-        })
-    }
-}
-
 /// Credentials for a stream source; `Debug` never shows secrets.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub enum SourceAuth {
@@ -112,8 +82,6 @@ pub enum SourceAuth {
     None,
     /// The server API token (`Authorization: Bearer`).
     Bearer(String),
-    /// WebDAV Basic credentials.
-    Basic(WebDavAuth),
 }
 
 impl SourceAuth {
@@ -121,7 +89,6 @@ impl SourceAuth {
         match self {
             Self::None => None,
             Self::Bearer(token) => Some(format!("Bearer {token}")),
-            Self::Basic(auth) => auth.header(),
         }
     }
 }
@@ -131,18 +98,16 @@ impl std::fmt::Debug for SourceAuth {
         match self {
             Self::None => formatter.write_str("None"),
             Self::Bearer(_) => formatter.write_str("Bearer(<redacted>)"),
-            Self::Basic(auth) => formatter.debug_tuple("Basic").field(auth).finish(),
         }
     }
 }
 
-/// Where a stream reads from: the server's `/audio/{id}/stream` or `/preview`, or a
-/// WebDAV URL.
+/// A server stream from `/audio/{id}/stream` or `/audio/{id}/preview`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamSource {
     pub url: String,
     pub auth: SourceAuth,
-    /// Snapshot identity for server API reads; WebDAV and legacy unbound callers omit it.
+    /// Snapshot identity for server API reads, absent for legacy unbound callers.
     pub library_id: Option<String>,
     /// Wait for the response of each request ([`FIRST_BYTE_TIMEOUT`] by default).
     pub first_byte_timeout: Duration,
@@ -1060,7 +1025,7 @@ impl MemoryStream {
         self.len() == Some(0)
     }
 
-    /// The output format of a `/preview` stream (`None` for `/stream` or WebDAV).
+    /// The output format of a `/preview` stream (`None` for `/stream`).
     pub fn preview_format(&self) -> Option<PreviewFormat> {
         self.entry().lock().preview
     }
@@ -1474,9 +1439,9 @@ fn error_response(
         401 | 403 if source.auth == SourceAuth::None => {
             RemoteError::TokenRequired(format!("{url}: HTTP {status}"))
         }
-        401 | 403 => RemoteError::Unauthorized(format!(
-            "{url}: HTTP {status}; check the token or WebDAV credentials"
-        )),
+        401 | 403 => {
+            RemoteError::Unauthorized(format!("{url}: HTTP {status}; check the server token"))
+        }
         _ => {
             let retry = retry_after(response.headers());
             let body = response

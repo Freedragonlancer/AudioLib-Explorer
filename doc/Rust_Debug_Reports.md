@@ -22,7 +22,7 @@ The recorder uses a bounded set of structured events and a fixed field allowlist
 
 Diagnostic fields describe application version, platform, local/server mode, playback state, audio generations/session identity, visible result count, page and non-identifying audio configuration. Query content is excluded; a query's length or the presence of filters can describe the state without exporting the text. Playback configuration can describe the backend, sample rate and buffer size without exporting device identities or source paths. The UI samples changes every 250ms; reports retain at most 128 events. Two fixed session log files rotate at approximately 256 KiB each; `Debug-report.txt` is overwritten when generating another report.
 
-The report does not bundle ordinary application logs. It excludes local paths, audio/file names, server URLs, access tokens, WebDAV passwords, Metadata, user annotations and search text. It does not include WAV assets, working libraries or preferences. The structured recorder must preserve this allowlist when new diagnostic fields are added; arbitrary error strings or a complete debug dump of settings are not safe additions.
+The report does not bundle ordinary application logs. It excludes local paths, audio/file names, server URLs, access tokens, passwords, Metadata, user annotations and search text. It does not include WAV assets, working libraries or preferences. The structured recorder must preserve this allowlist when new diagnostic fields are added; arbitrary error strings or a complete debug dump of settings are not safe additions.
 
 ## Capture limits
 

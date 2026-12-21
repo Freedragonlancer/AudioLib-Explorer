@@ -1,5 +1,5 @@
 // crates/audiolib-remote/src/util.rs
-//! Small dependency-free encoders used for URLs and HTTP Basic authentication.
+//! URL encoding and atomic file utilities.
 
 /// Percent-encode one URL path segment (RFC 3986 unreserved characters stay literal).
 pub fn encode_path_segment(segment: &str) -> String {
@@ -12,30 +12,6 @@ pub fn encode_path_segment(segment: &str) -> String {
         }
     }
     encoded
-}
-
-/// Standard base64 with padding, sufficient for `Authorization: Basic`.
-pub(crate) fn base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let value = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        output.push(TABLE[(value >> 18) as usize & 63] as char);
-        output.push(TABLE[(value >> 12) as usize & 63] as char);
-        output.push(if chunk.len() > 1 {
-            TABLE[(value >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        output.push(if chunk.len() > 2 {
-            TABLE[value as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    output
 }
 
 /// Stable 64-bit FNV-1a hash for cache keys (not a security primitive).
@@ -129,12 +105,7 @@ pub(crate) fn write_atomic_private(path: &std::path::Path, data: &[u8]) -> std::
 mod tests {
     use super::*;
     #[test]
-    fn encoders_match_reference_values() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-        assert_eq!(base64("user:密码".as_bytes()), "dXNlcjrlr4bnoIE=");
+    fn path_segments_match_reference_values() {
         assert_eq!(encode_path_segment("a b#?%.wav"), "a%20b%23%3F%25.wav");
         assert_eq!(encode_path_segment("飞机"), "%E9%A3%9E%E6%9C%BA");
         assert_ne!(fnv64("a"), fnv64("b"));

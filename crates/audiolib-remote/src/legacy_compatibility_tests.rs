@@ -216,7 +216,6 @@ fn marker_server_with_published_schema5_snapshot_syncs_polls_probes_patches_and_
                 ..Default::default()
             },
             &RemoteSecrets::default(),
-            &[],
             Some(&cache),
             false,
         );
@@ -408,7 +407,6 @@ fn unmarked_servers_require_upgrade_before_download_or_write_and_retain_cache() 
                 ..Default::default()
             },
             &RemoteSecrets::default(),
-            &[],
             Some(&cache),
             false,
         );

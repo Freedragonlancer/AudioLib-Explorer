@@ -18,8 +18,6 @@ use audiolib_core::{Error, Result};
 pub struct ConnectionForm<'a> {
     /// Token field (trimmed; empty = no token).
     pub token: &'a str,
-    /// Global WebDAV password field.
-    pub webdav_password: &'a str,
     /// The server's external address (`/health` `public_url`) the user chose with "use
     /// the external address" in this dialog session. When the submitted URL is that
     /// address, a sibling external profile is created or updated instead of
@@ -91,7 +89,7 @@ pub fn untouched_transcode(
 /// Apply the existing single-server dialog to the profile model.
 ///
 /// `form` is `previous` with the dialog's fields written over it (`mode`, `server_url`,
-/// WebDAV, sync settings). The dialog shows the legacy profile (active, or most recently
+/// sync settings). The dialog shows the legacy profile (active, or most recently
 /// used in local mode), so:
 /// * a URL already saved in another profile selects that profile;
 /// * the external address offered by the connection test becomes a sibling profile;
@@ -116,7 +114,6 @@ pub fn apply_connection_form(
     settings.profiles = previous.profiles.clone();
     let mut secrets = previous_secrets.clone();
     secrets.reconcile(previous);
-    secrets.webdav_password = input.webdav_password.to_owned();
     let token = input.token.trim();
     let shown_token = previous_secrets.token.trim().to_owned();
     let shown = previous.legacy_profile_id();

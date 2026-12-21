@@ -172,7 +172,7 @@ impl Drop for ScopeGuard {
 }
 
 /// The process-wide keep-alive agent (API, snapshot, streams, previews, waveforms,
-/// downloads, WebDAV, management requests and the connection test). `https://`
+/// downloads, management requests and the connection test). `https://`
 /// certificates are verified against the OS trust store ([`crate::tls`]). Proxies are not
 /// supported (the server is reached directly or through a reverse proxy).
 pub(crate) fn shared_agent() -> &'static ureq::Agent {
@@ -333,20 +333,6 @@ impl Timeouts {
 
     pub(crate) fn delete(&self, url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
         self.apply(shared_agent().delete(url))
-    }
-
-    /// Run a prepared request (e.g. a WebDAV `PROPFIND`) with these timeouts.
-    pub(crate) fn run<S: ureq::AsSendBody>(
-        &self,
-        request: ureq::http::Request<S>,
-    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-        let config = shared_agent()
-            .configure_request(request)
-            .timeout_recv_response(Some(self.response))
-            .timeout_recv_body(self.body);
-        #[cfg(test)]
-        let config = config.tls_config(crate::tls::ureq_tls_config());
-        shared_agent().run(config.build())
     }
 }
 

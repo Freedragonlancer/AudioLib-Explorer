@@ -1377,14 +1377,13 @@ async fn adding_a_root_validates_applies_at_once_and_survives_a_restart() {
     assert_eq!(names.len(), 1, "nothing was added");
     assert!(!f.config.admin_dir().join("admin-settings.json").exists());
 
-    // Success: 201, visible in the client API at once, `webdav_url` null.
+    // Success: 201, visible in the client API at once.
     let added: RootResponse = {
         let response = add(state, "Music", &new_root).await;
         assert_eq!(response.status(), StatusCode::CREATED);
         ok(response).await
     };
     assert_eq!(added.name, "Music");
-    assert_eq!(added.webdav_url, None);
     let roots: Vec<RootResponse> = ok(api(state, "/roots").await).await;
     assert_eq!(
         roots.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),

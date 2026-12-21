@@ -192,14 +192,12 @@ fn child_library_changed_audio() {
         );
     });
     let (controller, ui, _engine) = fixture(&primary_url);
-    controller
-        .config
-        .lock()
-        .unwrap()
-        .data_source
-        .webdav
-        .root_urls
-        .insert("sounds".into(), webdav_url);
+    {
+        let mut config = controller.config.lock().unwrap();
+        let mut legacy = serde_json::to_value(&config.data_source).unwrap();
+        legacy["webdav"] = serde_json::json!({"root_urls": {"sounds": webdav_url}});
+        config.data_source = serde_json::from_value(legacy).unwrap();
+    }
     controller
         .remote
         .lock()

@@ -455,7 +455,6 @@ mod tests {
         RootConfig {
             name: name.into(),
             server_path: path.to_path_buf(),
-            webdav_url: None,
         }
     }
 

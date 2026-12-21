@@ -36,7 +36,7 @@ Copy [`server/audiolib-server/config.example.toml`](../server/audiolib-server/co
 | --- | --- |
 | `bind` | Listen address, including the port. |
 | `library_db` | Existing SQLite library. The server opens this file; it does not create a library. |
-| `[[roots]]` | Named audio directories. `name` is the client-visible root name. `server_path` is an absolute directory on the server. `webdav_url` is optional. |
+| `[[roots]]` | Named audio directories. `name` is the client-visible root name. `server_path` is an absolute directory on the server. |
 | `auth_mode` | `external` (default), `off`, or `all`. Legacy `auth = true` means `all`. |
 | `manage_mode` | Who may scan and remove records: `lan` (default), `all`, or `off`. |
 | `token_env` | Environment variable for the bearer token. Default `AUDIOLIB_SERVER_TOKEN`. |

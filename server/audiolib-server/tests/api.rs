@@ -390,15 +390,17 @@ async fn library_reports_identity_schema_and_monotonic_revision() {
 }
 
 #[tokio::test]
-async fn roots_report_config_counts_and_null_webdav() {
+async fn roots_report_counts_without_advertising_legacy_urls() {
     let f = fixture();
     let raw: serde_json::Value = json(send(&f.state, "/api/v1/roots", Some(TOKEN)).await).await;
     let roots: Vec<RootResponse> = serde_json::from_value(raw.clone()).unwrap();
     assert_eq!(roots.len(), 3);
     assert_eq!(roots[0].name, "SFX_Main");
-    assert_eq!(
-        roots[0].webdav_url.as_deref(),
-        Some("http://nas.example.lan:8080/SFX_Main")
+    assert!(
+        raw.as_array()
+            .unwrap()
+            .iter()
+            .all(|root| root.get("webdav_url").is_none())
     );
     assert_eq!(roots[0].file_count, Some(3));
     assert_eq!(roots[1].name, "Aircraft");
@@ -407,9 +409,6 @@ async fn roots_report_config_counts_and_null_webdav() {
         Some(2),
         "nested folder resolved by walking folders()"
     );
-    // Unconfigured webdav_url is serialized as an explicit JSON null.
-    assert!(raw[1]["webdav_url"].is_null());
-    assert!(raw[1].as_object().unwrap().contains_key("webdav_url"));
     assert_eq!(roots[2].file_count, None, "not a library folder");
     assert!(raw[2]["file_count"].is_null());
 }
@@ -2572,7 +2571,6 @@ async fn roots_expose_cached_online_status() {
             "server_path",
             "status",
             "status_message",
-            "webdav_url"
         ]
     );
     // The fixture library was built by a scan through the db API: its session shows up.

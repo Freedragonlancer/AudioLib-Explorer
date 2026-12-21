@@ -8531,8 +8531,7 @@ impl Controller {
     ) {
         *self.remote_retained_stream.lock().unwrap() = None;
         if retained.as_ref().is_some_and(|old| old.path == path) {
-            // New registrations always have distinct paths, even when server and
-            // WebDAV both use the raw route. Equality therefore means reuse.
+            // Each new registration gets a distinct path. Equality means reuse.
             return;
         }
         let mut current = self.remote_stream.lock().unwrap();

@@ -18,7 +18,7 @@
 //!
 //! Profiles carry no secrets: tokens live in the protected secrets file, keyed by profile
 //! id (`audiolib-remote`).
-use crate::config::{DataSourceMode, DataSourceSettings, WebDavSettings};
+use crate::config::{DataSourceMode, DataSourceSettings};
 use crate::server_url::ServerAddress;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -116,10 +116,6 @@ pub struct ServerProfile {
     /// identity share one snapshot cache (the cache is keyed by library id, not URL).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_id: Option<String>,
-    /// Optional per-profile WebDAV preferences, same shape as `data_source.webdav`.
-    /// `None` (the only form the desktop writes today) uses the global settings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub webdav: Option<WebDavSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_test: Option<TestSummary>,
     /// Audition through the server's transcoded `/preview` (16-bit PCM, FLAC on slow
@@ -589,9 +585,6 @@ impl DataSourceSettings {
             ServerAddress::parse(&profile.server_url).map_err(|error| {
                 Error::Validation(format!("Server profile {}: {error}", profile.id))
             })?;
-            if let Some(webdav) = &profile.webdav {
-                crate::config::validate_webdav(webdav)?;
-            }
             if profile
                 .last_test
                 .as_ref()
@@ -660,7 +653,12 @@ mod tests {
             (source.mode, source.server_url.as_str()),
             (DataSourceMode::Server, LAN)
         );
-        assert_eq!(source.webdav.username, "sound");
+        assert!(
+            serde_json::to_value(source)
+                .unwrap()
+                .get("webdav")
+                .is_none()
+        );
         assert_eq!((source.poll_interval_secs, source.auto_sync), (120, true));
         assert_eq!(
             source.active_source(),
@@ -891,15 +889,17 @@ mod tests {
         let mut long_name = settings.clone();
         long_name.profiles[0].name = "名".repeat(MAX_PROFILE_NAME_CHARS + 1);
         assert!(long_name.validate().is_err());
-        let mut webdav = settings.clone();
-        webdav.profiles[0].webdav = Some(WebDavSettings {
-            base_url: Some("http:// spaced".into()),
-            ..WebDavSettings::default()
-        });
-        assert!(webdav.validate().is_err());
         // Unknown profile fields from a newer client are ignored; missing ones default.
-        let parsed: ServerProfile =
-            serde_json::from_str(r#"{"id":"p-1","url":"http://h:1","future":[1]}"#).unwrap();
+        let parsed: ServerProfile = serde_json::from_str(
+            r#"{"id":"p-1","url":"http://h:1","webdav":{"base_url":"invalid"},"future":[1]}"#,
+        )
+        .unwrap();
+        assert!(
+            serde_json::to_value(&parsed)
+                .unwrap()
+                .get("webdav")
+                .is_none()
+        );
         assert_eq!(parsed.server_url, "http://h:1");
         assert_eq!(parsed.kind, ProfileKind::Lan);
     }

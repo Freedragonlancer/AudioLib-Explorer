@@ -176,15 +176,32 @@ pub struct AiUpstream {
 
 /// One configured scan root shared with clients.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "RootInput")]
 pub struct RootConfig {
     /// Client-visible root name, e.g. `SFX_Main`; unique, no path separators.
     pub name: String,
     /// Absolute directory on the server.
     pub server_path: PathBuf,
-    /// Optional WebDAV URL through which clients may reach the same directory.
-    #[serde(default)]
-    pub webdav_url: Option<String>,
+}
+
+// Old TOML and admin-settings.json may still declare an alternate URL. Consume
+// only that retired field, keeping all other unknown fields a configuration error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RootInput {
+    name: String,
+    server_path: PathBuf,
+    #[serde(default, rename = "webdav_url")]
+    _legacy_url: Option<serde::de::IgnoredAny>,
+}
+
+impl From<RootInput> for RootConfig {
+    fn from(input: RootInput) -> Self {
+        Self {
+            name: input.name,
+            server_path: input.server_path,
+        }
+    }
 }
 
 /// A root name is 1..=128 characters without path separators or control characters.
@@ -417,11 +434,6 @@ impl ServerConfig {
             if !root.server_path.is_absolute() {
                 bail!("Root {name:?} server_path must be absolute");
             }
-            if let Some(url) = &root.webdav_url
-                && !(url.starts_with("http://") || url.starts_with("https://"))
-            {
-                bail!("Root {name:?} webdav_url must start with http:// or https://");
-            }
         }
         Ok(())
     }
@@ -587,15 +599,11 @@ mod tests {
         );
         let error = rejection(&duplicate);
         assert!(error.contains("configured more than once"), "{error}");
-        let bad_url = format!(
-            "library_db = \"a.db\"\n[[roots]]\nname = \"A\"\nserver_path = '{}'\nwebdav_url = \"ftp://x\"\n",
+        let typo = format!(
+            "library_db = \"a.db\"\n[[roots]]\nname = \"A\"\nserver_path = '{}'\nserver_pat = 'oops'\n",
             a.display()
         );
-        let error = rejection(&bad_url);
-        assert!(
-            error.contains("webdav_url must start with http:// or https://"),
-            "{error}"
-        );
+        assert!(rejection(&typo).contains("unknown field `server_pat`"));
         let bad_name = format!(
             "library_db = \"a.db\"\n[[roots]]\nname = \"a/b\"\nserver_path = '{}'\n",
             a.display()

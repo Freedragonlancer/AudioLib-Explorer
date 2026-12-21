@@ -15,7 +15,7 @@
 use super::{
     ADDRESS_FORM_URL, Controller, LibraryOperation, ServerAddress, cached_source_matches, cn_or,
     format_clock, format_time, host_of, post, set_address_parts, short_id, tokenless_note,
-    unix_now, without_status,
+    unix_now,
 };
 use crate::{AppWindow, ServerRootRow, SourceRow};
 use audiolib_core::config::DEFAULT_LOCAL_LIBRARY_ID;
@@ -154,8 +154,8 @@ impl SourceManager {
     }
 }
 
-/// Root editor identity follows names and exact server paths. Health/count updates,
-/// WebDAV suggestions and response ordering do not supersede a user's path draft.
+/// Root editor identity follows names and exact server paths. Health, counts
+/// and response ordering do not supersede a user's path draft.
 pub(super) fn root_configuration_changed(before: &[RemoteRoot], after: &[RemoteRoot]) -> bool {
     fn identities(roots: &[RemoteRoot]) -> Vec<(&str, &str)> {
         let mut identities: Vec<_> = roots
@@ -635,19 +635,6 @@ impl Controller {
         }
         self.refresh_address_hint(ui);
         ui.set_ds_dirty(false);
-    }
-
-    /// Roots for the WebDAV table: live for the active server, else from its cached
-    /// snapshot (none before the first sync).
-    fn profile_roots(&self, profile: Option<&ServerProfile>, active: bool) -> Vec<RemoteRoot> {
-        if active {
-            return self.known_roots();
-        }
-        profile
-            .and_then(|profile| profile.library_id.as_deref())
-            .and_then(|id| RemoteCache::new(&self.data_root()).state(id))
-            .map(|state| without_status(&state.roots))
-            .unwrap_or_default()
     }
 
     fn show_page(self: &Arc<Self>, page: i32) {
@@ -1452,9 +1439,6 @@ impl Controller {
         let mut settings = self.config.lock().unwrap().data_source.clone();
         settings.server_url = url.clone();
         let profile = self.selected_profile();
-        let active = profile.as_ref().is_some_and(|profile| {
-            settings.active_source() == ActiveSource::Profile(profile.id.clone())
-        });
         let mut secrets = self.secrets();
         let typed = ui.get_ds_token().trim().to_owned();
         secrets.token = if !typed.is_empty() {
@@ -1475,12 +1459,11 @@ impl Controller {
         ui.set_ds_testing(true);
         ui.set_ds_message("".into());
         ui.set_ds_report(cn_or(chinese, "正在测试连接…", "Testing connection…").into());
-        let cached = self.profile_roots(profile.as_ref(), active);
         let cache = RemoteCache::new(&self.data_root());
         let tokenless = secrets.token.trim().is_empty();
         let c = self.clone();
         std::thread::spawn(move || {
-            let report = test_connection(&settings, &secrets, &cached, Some(&cache), chinese);
+            let report = test_connection(&settings, &secrets, Some(&cache), chinese);
             if let Some(id) = &record {
                 let verdict = report.verdict(chinese);
                 let library = report
@@ -3091,7 +3074,6 @@ mod tests {
         config.language = "cn".into();
         config.theme = audiolib_core::config::STUDIO_THEME.into();
         config.data_source.audition_memory_mb = 1024;
-        config.data_source.webdav.username = "saved-user".into();
         config.data_source.profiles.push(ServerProfile {
             id: "saved-server".into(),
             name: "Saved server".into(),
@@ -3119,7 +3101,6 @@ mod tests {
         assert_eq!(saved.data_source.poll_interval_secs, 90);
         assert!(saved.data_source.auto_sync);
         assert_eq!(saved.data_source.audition_memory_mb, 1024);
-        assert_eq!(saved.data_source.webdav.username, "saved-user");
         assert_eq!(saved.data_source.profiles[0].id, "saved-server");
         assert_eq!(saved.data_source.profiles[0].transcode, Some(false));
         assert_eq!(saved.language, "cn");
@@ -3178,7 +3159,18 @@ mod tests {
         use slint::ComponentHandle;
         use std::io::Write;
 
-        i_slint_backend_testing::init_integration_test_with_system_time();
+        let capture = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR").is_some();
+        if capture {
+            use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+            slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+                mock_time: false,
+                threading: true,
+                renderer_name: Some("software".into()),
+            })))
+            .unwrap();
+        } else {
+            i_slint_backend_testing::init_integration_test_with_system_time();
+        }
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let typed_url = format!("http://{}", listener.local_addr().unwrap());
@@ -3207,10 +3199,7 @@ mod tests {
                 }
                 let request = request(&mut socket);
                 let status = if request.starts_with("GET /api/v1/health ") {
-                    // Preserve cached roots while the server API is unavailable.
                     "404 Not Found"
-                } else if request.starts_with("PROPFIND /saved-dav/ ") {
-                    "207 Multi-Status"
                 } else {
                     panic!("unexpected connection probe: {request}");
                 };
@@ -3231,6 +3220,7 @@ mod tests {
         };
         let engine = AudioEngine::new(playback.clone()).unwrap();
         let ui = AppWindow::new().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(1440.0, 900.0));
         let controller = Controller::new(&ui, provider, engine.handle(), config, playback);
         {
             let mut config = controller.config.lock().unwrap();
@@ -3247,19 +3237,12 @@ mod tests {
                 }],
                 ..Default::default()
             };
-            config.data_source.webdav.username = "u".into();
-            config
-                .data_source
-                .webdav
-                .root_urls
-                .insert("ActiveOnly".into(), format!("{typed_url}/saved-dav"));
             config.save().unwrap();
         }
         {
             let mut remote = controller.remote.lock().unwrap();
             remote.live_roots = Some(vec![root("ActiveOnly")]);
             remote.secrets_loaded = true;
-            remote.secrets.webdav_password = "p".into();
         }
         ui.show().unwrap();
         ui.invoke_open_global_settings(3);
@@ -3298,6 +3281,9 @@ mod tests {
         stopped.store(true, Ordering::Release);
         server.join().unwrap();
         assert!(!ui.get_ds_testing(), "connection probe did not finish");
+        if capture {
+            crate::ui_scale_tests::save_snapshot(&ui, "connection-report.png");
+        }
         let report = controller
             .remote
             .lock()
@@ -3309,24 +3295,13 @@ mod tests {
             .0
             .clone();
         assert_eq!(report.server_url.as_deref(), Some(typed_url.as_str()));
-        assert_eq!(report.roots.len(), 1);
-        assert_eq!(report.roots[0].name, "ActiveOnly");
-        let expected_webdav_url = format!("{typed_url}/saved-dav");
-        assert!(report.steps.iter().any(|step| {
-            step.target == "ActiveOnly"
-                && step.ok
-                && step.url.as_deref() == Some(expected_webdav_url.as_str())
-        }));
+        assert!(
+            report.roots.is_empty(),
+            "failed tests must not report stale roots"
+        );
         let requests: Vec<_> = received.try_iter().collect();
-        let webdav = requests
-            .iter()
-            .find(|request| request.starts_with("PROPFIND /saved-dav/ "))
-            .expect("saved WebDAV override must be tested for the active cached root");
-        assert!(webdav.lines().any(|line| {
-            line.split_once(':').is_some_and(|(name, value)| {
-                name.eq_ignore_ascii_case("Authorization") && value.trim() == "Basic dTpw"
-            })
-        }));
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("GET /api/v1/health "));
         let config = controller.config.lock().unwrap();
         assert_eq!(config.data_source.poll_interval_secs, 120);
         assert!(!config.data_source.auto_sync);
@@ -3783,7 +3758,7 @@ mod tests {
     }
 
     #[test]
-    fn close_after_save_preserves_webdav_and_waits_for_persistence() {
+    fn close_after_save_waits_for_profile_and_token_persistence() {
         let root = std::env::temp_dir().join(format!(
             "audiolib-manager-close-{}-{}",
             std::process::id(),
@@ -3825,15 +3800,7 @@ mod tests {
         i_slint_backend_testing::init_integration_test_with_system_time();
         let root =
             std::path::PathBuf::from(std::env::var_os("AUDIOLIB_MANAGER_CLOSE_TEST_ROOT").unwrap());
-        let mut config = AppConfig::load_in(root.clone()).unwrap();
-        config.data_source.webdav.username = "existing-user".into();
-        config.data_source.webdav.base_url = Some("https://example.com/dav".into());
-        config
-            .data_source
-            .webdav
-            .root_urls
-            .insert("SFX".into(), "https://example.com/dav/custom-root".into());
-        let webdav = config.data_source.webdav.clone();
+        let config = AppConfig::load_in(root.clone()).unwrap();
         config.save().unwrap();
         let provider = Arc::new(SqliteProvider::open(&config.paths.database).unwrap());
         let playback = PlaybackConfig::default();
@@ -3871,11 +3838,6 @@ mod tests {
             assert!(controller.finish_manage_request(&ui, current));
             assert!(!ui.get_sm_manage_busy());
         }
-        {
-            let mut remote = controller.remote.lock().unwrap();
-            remote.secrets_loaded = true;
-            remote.secrets.webdav_password = "existing-password".into();
-        }
         ui.invoke_open_data_source();
         ui.invoke_sm_select_row(-1);
         ui.set_ds_dirty(true);
@@ -3906,6 +3868,7 @@ mod tests {
             },
         );
         crate::ui_tests::send_keys(&ui, &["http://127.0.0.1:18790".into()]);
+        ui.set_ds_token("synthetic-saved-token".into());
         ui.invoke_sm_pending_save_requested(-3);
         assert!(ui.get_ds_applying() && ui.get_library_visible());
         let weak = ui.as_weak();
@@ -3930,10 +3893,12 @@ mod tests {
         let saved = AppConfig::load_in(root.clone()).unwrap();
         assert_eq!(saved.data_source.profiles.len(), 1);
         assert_eq!(saved.data_source.profiles[0].name, "Saved before closing");
-        assert_eq!(saved.data_source.webdav, webdav);
         assert_eq!(saved.data_source.active_source(), ActiveSource::Local);
         let secrets = audiolib_remote::load_secrets(&root).unwrap();
-        assert_eq!(secrets.webdav_password, "existing-password");
+        assert_eq!(
+            secrets.token_for(&saved.data_source.profiles[0].id),
+            "synthetic-saved-token"
+        );
     }
 
     #[test]
@@ -4133,7 +4098,6 @@ mod tests {
         refreshed[1].status = Some("offline".into());
         refreshed[1].checked_at = Some(123);
         refreshed[1].file_count = Some(17);
-        refreshed[1].webdav_url = Some("https://example.com/new-suggestion".into());
         assert!(!root_configuration_changed(&initial, &refreshed));
         refreshed[1].server_path = "/Volumes/sfx".into();
         assert!(root_configuration_changed(&initial, &refreshed));

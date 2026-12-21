@@ -215,7 +215,7 @@ pub enum RemoteError {
     Cancelled,
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
-    /// TLS certificate or handshake failure on an `https://` URL (server or WebDAV).
+    /// TLS certificate or handshake failure on an `https://` URL.
     /// Self-signed or otherwise untrusted certificates are never accepted.
     #[error("TLS {kind}: {detail}")]
     Tls { kind: TlsFailure, detail: String },
@@ -248,12 +248,13 @@ pub(crate) struct ErrorBody {
 }
 
 impl RemoteError {
-    /// Map an HTTP status plus the optional JSON error body to a classified error.
+    /// Create a test response with no Retry-After header.
+    #[cfg(test)]
     pub(crate) fn from_status(status: u16, body: &str, context: &str) -> Self {
         Self::from_response(status, body, context, None)
     }
 
-    /// Like [`RemoteError::from_status`], keeping a `Retry-After` value (seconds).
+    /// Classify an HTTP response, preserving the optional Retry-After delay in seconds.
     pub(crate) fn from_response(
         status: u16,
         body: &str,
