@@ -1,6 +1,6 @@
 // crates/audiolib-remote/src/tls.rs
 //! TLS policy shared by every server-mode connection: API requests, the snapshot,
-//! `/audio/{id}/stream`, `/preview`, `/waveform`, drag-out downloads and WebDAV.
+//! `/audio/{id}/stream`, `/preview`, `/waveform`, and drag-out downloads.
 //!
 //! * Certificates are verified by `rustls-platform-verifier` against the operating system
 //!   trust store (on Windows the certificate store, so enterprise/GPO-deployed roots and

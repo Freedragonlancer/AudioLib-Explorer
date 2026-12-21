@@ -109,8 +109,6 @@ pub struct RootResponse {
     pub name: String,
     /// Configured server directory.
     pub server_path: String,
-    /// Configured WebDAV URL, if any.
-    pub webdav_url: Option<String>,
     /// Present (non-missing) files below the root when the root is a library folder.
     pub file_count: Option<u64>,
     /// `false` only when the root is `offline`; from the cached background check.
@@ -1840,7 +1838,6 @@ impl AppState {
             scanning: self.inner.scans.is_scanning(&root.name),
             name: root.name.clone(),
             server_path: root.server_path.display().to_string(),
-            webdav_url: root.webdav_url.clone(),
             file_count: root_file_count(self.inner.provider.as_ref(), key)?,
             online: status.online(),
             status: status.state,

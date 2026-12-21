@@ -457,7 +457,7 @@ fn raw_route_replacement_owns_distinct_registrations_and_rolls_back_failure() {
 }
 
 #[test]
-#[ignore = "isolated same-record raw server/WebDAV registration regression"]
+#[ignore = "isolated same-record server stream registration regression"]
 fn child_raw_route_replacement() {
     i_slint_backend_testing::init_no_event_loop();
     let root = PathBuf::from(std::env::var_os(ROOT_ENV).unwrap());
@@ -506,18 +506,20 @@ fn child_raw_route_replacement() {
                     if head.is_empty() {
                         return;
                     }
-                    seen.lock().unwrap().push(head.clone());
-                    let webdav = head.starts_with("GET /dav/");
+                    let first_request = {
+                        let mut requests = seen.lock().unwrap();
+                        requests.push(head);
+                        requests.len() == 1
+                    };
                     let body = wav_frames(channels, 100_000);
                     let header = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     let _ = stream.write_all(header.as_bytes());
-                    if webdav || channels == 4 {
+                    if first_request || channels == 4 {
                         let _ = stream.write_all(&body[..32_768]);
-                        // Keep a real incomplete WebDAV response alive while the
-                        // same record is prepared from the server's raw route.
+                        // Keep the prior snapshot's stream alive during replacement.
                         let _ = release_rx
                             .lock()
                             .unwrap()
@@ -540,11 +542,6 @@ fn child_raw_route_replacement() {
                 transcode: Some(false),
                 ..Default::default()
             });
-        config
-            .data_source
-            .webdav
-            .root_urls
-            .insert("SFX".into(), format!("{url}/dav"));
         let offline_root = audiolib_remote::RemoteRoot {
             name: "SFX".into(),
             // Server roots and indexed files share the scanner's canonical
@@ -569,17 +566,6 @@ fn child_raw_route_replacement() {
             audiolib_remote::root_for_path(&file.file_path, std::slice::from_ref(&offline_root))
                 .is_some()
         );
-        assert_eq!(
-            audiolib_remote::map_server_path(
-                &file.file_path,
-                &audiolib_remote::effective_roots(
-                    std::slice::from_ref(&offline_root),
-                    &config.data_source.webdav,
-                ),
-            )
-            .unwrap(),
-            format!("{url}/dav/raw.wav")
-        );
         let playback = PlaybackConfig::default();
         let engine = audiolib_audio::AudioEngine::new(playback.clone()).unwrap();
         let ui = AppWindow::new().unwrap();
@@ -602,7 +588,15 @@ fn child_raw_route_replacement() {
         let before = engine.handle().status();
         let old = controller.remote_stream.lock().unwrap().clone().unwrap();
         assert!(!old.stream.is_complete());
-        assert!(old.stream.key().contains("/stream/webdav/"));
+        // A resync may replace the same ID and size while a decoder is active.
+        controller
+            .remote
+            .lock()
+            .unwrap()
+            .state
+            .as_mut()
+            .unwrap()
+            .database_file = "resynced.db".into();
         controller.set_remote_live_roots_for_test(vec![audiolib_remote::RemoteRoot {
             online: Some(true),
             status: Some("online".into()),
@@ -640,7 +634,7 @@ fn child_raw_route_replacement() {
             assert!(audiolib_audio::is_stream_source(&first));
             assert!(!audiolib_audio::is_stream_source(&prepared));
             // Force an actual decoder open to wait on missing bytes in the
-            // retained WebDAV source. Stop must still reach that source after
+            // retained stream. Stop must still reach that source after
             // the replacement was rejected, without a physical audio device.
             let (entered_tx, entered_rx) = std::sync::mpsc::channel();
             let source = old.stream.clone();
@@ -717,8 +711,8 @@ fn child_raw_route_replacement() {
         }
         let heads = requests.lock().unwrap();
         assert!(heads.len() >= 2);
-        assert!(heads[0].starts_with("GET /dav/raw.wav "));
-        assert!(heads[1].starts_with(&format!("GET /api/v1/audio/{}/stream ", file.id)));
+        let expected = format!("GET /api/v1/audio/{}/stream ", file.id);
+        assert!(heads.iter().all(|head| head.starts_with(&expected)));
         drop(heads);
         controller.shutdown();
         assert!(!audiolib_audio::is_stream_source(&first));

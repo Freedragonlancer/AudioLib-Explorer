@@ -468,13 +468,7 @@ mod tests {
                 server_url: server.url.clone(),
                 ..Default::default()
             };
-            let report = test_connection(
-                &settings,
-                &crate::RemoteSecrets::default(),
-                &[],
-                None,
-                false,
-            );
+            let report = test_connection(&settings, &crate::RemoteSecrets::default(), None, false);
             assert!(!report.ok(), "{rejection}");
             assert!(
                 report

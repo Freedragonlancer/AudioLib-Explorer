@@ -622,10 +622,9 @@ mod tests {
                 408,
                 r#"{"error_code":"TIMEOUT","message":"request took longer than 30 s"}"#,
             ),
-            "/api/v1/roots" => TestResponse::json(
-                200,
-                r#"[{"name":"New","server_path":"/Volumes/New","webdav_url":null}]"#,
-            ),
+            "/api/v1/roots" => {
+                TestResponse::json(200, r#"[{"name":"New","server_path":"/Volumes/New"}]"#)
+            }
             _ => TestResponse::json(404, "{}"),
         });
         let client = RemoteClient::new(&server.url, "t").unwrap();

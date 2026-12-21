@@ -169,7 +169,6 @@ fn fixture(replaced: bool) -> Fixture {
         &preferences,
         &RemoteSecrets {
             token: "synthetic-private-recovery-token".into(),
-            webdav_password: "synthetic-private-recovery-password".into(),
             ..Default::default()
         },
     )
@@ -250,7 +249,6 @@ fn artifact(fixture: &Fixture) -> (PathBuf, serde_json::Value) {
     let bytes = std::fs::read(&path).unwrap();
     let text = String::from_utf8(bytes.clone()).unwrap();
     assert!(!text.contains("synthetic-private-recovery-token"));
-    assert!(!text.contains("synthetic-private-recovery-password"));
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(value["library_id"], "original-library");
     assert_eq!(value["snapshot_file"], "library-r1-1.db");
