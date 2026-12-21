@@ -32,7 +32,7 @@ CR、修复及历次隔离证据见 [方案 B CR](Search_Storage_B_CR.md)；p1�
 
 - 服务器模式 = 一个实现 `audiolib_core::DataProvider` 的远程提供者（`crates/audiolib-remote`）+ 服务端进程（`server/audiolib-server`）。UI / CLI 不感知本地还是远程。
 - 服务端直接复用 `audiolib-core` 的 DTO（`AudioFile`、`Folder`、`SearchRequest`、`SearchPage`、`MetadataPatch`、`ScanProgress`、`LibraryStats`、`LibraryInfo` 等），JSON 字段名与 serde 序列化结果一致，remote 端可以直接反序列化。
-- 源音频永远只在服务端磁盘上；客户端通过 WebDAV（见 §7）或流端点（见 §8）读取，不直接打开服务端路径。
+- 源音频保存在服务端。客户端按记录 ID 使用服务端音频接口（见 §8），不直接打开服务端路径。
 - v1 不做：通用库备份/还原、维护（integrity/FTS 重建）、通用 JSONL/CSV 库导入导出、多用户权限。这些留在服务端本机受支持的库管理流程；普通 restore/maintenance 仍只写 schema 8。根目录改路径使用 §6.10 的专用 relink 路径，完成态 server schema 9 也可使用。厂商 Metadata 表导入是独立的受管理 API，不属于通用库导入。`GET /library/snapshot` 是只读导出，不是还原或降级源库。
 - 局域网内直接用 HTTP（`http://192.0.2.10:8790`，默认不需要 token）；外网经 HTTPS 反向代理访问（如 `https://audiolib.example.com:8443`，需要 token），见 §2.2–§2.4。token 在服务端管理页 `/admin` 生成和撤销（§2.3）。
 
@@ -190,7 +190,7 @@ remote 端把 `error_code` 还原成对应的 `Error` 变体，保证 GUI 现有
 
 #### 2.3.1 库根目录管理（管理页专用 Web API）
 
-> **客户端不得依赖本节接口**：它们只供管理页使用，可能随时改动，且只接受局域网直连（§2.3 的全部访问限制：非局域网 / 带转发头 403 `ADMIN_LAN_ONLY`，修改请求缺 `X-AudioLib-Admin: 1` 或跨源 403 `ADMIN_HEADER_REQUIRED`）。客户端读取根目录仍用 `GET /api/v1/roots`（形状不变），在管理页添加的根目录会出现在其中（`webdav_url` 为 `null`），移除的根目录消失。鉴权模式和 `manage_mode` 对这些接口无关（管理页本身就是服务端管理员的入口）。
+> **客户端不得依赖本节接口**：它们只供管理页使用，可能随时改动，且只接受局域网直连（§2.3 的全部访问限制：非局域网 / 带转发头 403 `ADMIN_LAN_ONLY`，修改请求缺 `X-AudioLib-Admin: 1` 或跨源 403 `ADMIN_HEADER_REQUIRED`）。客户端读取根目录仍用 `GET /api/v1/roots`，在管理页添加的根目录会出现在其中，移除的根目录消失。鉴权模式和 `manage_mode` 对这些接口无关（管理页本身就是服务端管理员的入口）。
 
 **根目录的保存与生效**：添加 / 移除后，当前完整的根目录列表写入 `admin-settings.json` 的 `roots`，**此后以它为准**，不再读取 `config.toml` 的 `[[roots]]`（和其他管理页设置一样，管理页覆盖 `config.toml`；`config.toml` 里原有的根目录也可以在页面移除）。改动立即生效，无需重启，重启后保持。
 
@@ -318,7 +318,7 @@ audiolib.example.com:8443 {
   - `library_id` 保存在服务端自有的旁路文件 `<db>.server-state.json`（与库文件同目录，原子写入），在服务端**第一次打开该 db 路径**时生成（UUID v4）。schema v3/v4 本身没有库身份字段。
   - 原地还原（restore）保留 `library_id`，`revision` 递增；把库复制到另一路径再提供服务会得到新的 `library_id`。旁路文件损坏时服务端拒绝启动，不会悄悄换新 id。
   - 以后可另行设计在库内保存身份（例如元数据表或 SQLite `application_id` + UUID），届时旁路文件只作迁移来源。
-- **路径**：服务端**暴露绝对路径**——`GET /roots` 的 `server_path` 以及 `AudioFile.file_path` / `Folder.path` 均为服务端（Mac）上的原始绝对路径。客户端把库里的路径前缀 `server_path` 替换为该根的 WebDAV 地址来访问音频（见 §7）。目前只在局域网使用，因此接受路径暴露；以后若开放到局域网之外再重新评估。例外：`GET /library` 的 `database` 只返回库文件名（如 `library.db`），不含服务端目录；库文件的完整路径不通过 API 暴露。
+- **路径**：服务端**暴露绝对路径**——`GET /roots` 的 `server_path` 以及 `AudioFile.file_path` / `Folder.path` 均为服务端（Mac）上的原始绝对路径。客户端按记录 ID 请求音频（见 §7）。目前只在局域网使用，因此接受路径暴露；以后若开放到局域网之外再重新评估。例外：`GET /library` 的 `database` 只返回库文件名（如 `library.db`），不含服务端目录；库文件的完整路径不通过 API 暴露。
 - **扫描根**：服务端配置允许的根（`[[roots]]`，对应 `allowed_scan_roots`），客户端只能从 `GET /roots` 里选，不能传任意路径。
 
 ### 3.1 历史：快照 schema 3 → 5
@@ -395,7 +395,7 @@ audiolib.example.com:8443 {
 | ✅ | POST | `/timbre/assist`、`/timbre/clips` | 音频检索 | 绑定库 | 辅助检索、声学摘要及按需短试听 |
 | ✅ | POST | `/timbre/map` | 派生索引 | 绑定库 | DSP 或 Style 三维投影 |
 | ✅ | GET | `/library/snapshot` | `backup_library`（只读导出） | — | SQLite 快照字节，见 §6.1 |
-| ✅ | GET | `/roots` | `folders`（求 `file_count`）+ 根状态缓存 + 扫描历史 | — | `[{ "name", "server_path", "webdav_url": "…" \| null（功能未完善，见 §7）, "file_count": n \| null, "missing_count": n, "online": bool, "status": "checking" \| "online" \| "waking" \| "offline", "status_message": "…" \| null, "checked_at": unix秒 \| null, "last_scan": { … } \| null, "scanning": bool }]`，见 §6.4 |
+| ✅ | GET | `/roots` | `folders`（求 `file_count`）+ 根状态缓存 + 扫描历史 | — | `[{ "name", "server_path", "file_count": n \| null, "missing_count": n, "online": bool, "status": "checking" \| "online" \| "waking" \| "offline", "status_message": "…" \| null, "checked_at": unix秒 \| null, "last_scan": { … } \| null, "scanning": bool }]`，见 §6.4 |
 | ✅ | POST | `/roots/{name}/check` | 根状态 | 无请求体 | 立即重查该根（最多约 2 秒），返回该根的 `/roots` 条目；未知根名 404 `NOT_FOUND`，见 §6.4 |
 | ⏳ | GET | `/stats` | `stats` | — | `LibraryStats` |
 | ✅ | POST | `/search` | `search` | `SearchRequest`（`scope=main\|all\|path\|filename`，可选 `cursor`/`page`） | `SearchPage`（含 `next_cursor`） |
@@ -434,7 +434,7 @@ audiolib.example.com:8443 {
 
 `GET /library` 新增 `identity_bound_writes: true`，表示服务端强制上述库身份约束。旧服务器缺少该字段（视为 false）仍可同步、试听，但新版客户端拒绝向它写入；不能用写入前 GET /library 代替原子身份约束。收到上述 409 时客户端停止写入，保留未保存草稿，提示同步并切换到新库后再编辑。旧客户端缺少请求头时写入被拒绝，读取不受影响。
 
-- `/roots.file_count`：该根在库中对应文件夹的非 missing 文件总数（含子目录），只查库、不访问磁盘（根离线时照常返回）；根尚未扫描时为 `null`。`missing_count`、`last_scan`、`scanning` 见 §6.4。`webdav_url` 未配置时为 `null`（**WebDAV 功能未完善**，见 §7）。
+- `/roots.file_count`：该根在库中对应文件夹的非 missing 文件总数（含子目录），只查库、不访问磁盘（根离线时照常返回）；根尚未扫描时为 `null`。`missing_count`、`last_scan`、`scanning` 见 §6.4。
 - 扫描进度 v1 用轮询（**建议每 500 ms** `GET /scans/{id}`，GUI 本来就会节流合并进度）；以后需要再加 SSE `GET /scans/{id}/events`。同一个库同时只允许一个扫描，冲突返回 409 `BUSY`。详见 §6.6。
 
 ### 6.1 `GET /library/snapshot`
@@ -601,7 +601,7 @@ HTTP 200 视为 DTO 兼容保证；须先升级客户端，之后在维护窗口
 示例（合成数据）：
 
 ```json
-[{ "name": "SFX_Main", "server_path": "/srv/audiolib/music/SFX_Main", "webdav_url": null,
+[{ "name": "SFX_Main", "server_path": "/srv/audiolib/music/SFX_Main",
    "file_count": 12, "missing_count": 0, "online": true, "status": "online", "status_message": null,
    "checked_at": 1700000001, "scanning": false,
    "last_scan": { "id": 2, "subpath": "", "mode": "incremental", "state": "completed",
@@ -644,7 +644,7 @@ HTTP 200 视为 DTO 兼容保证；须先升级客户端，之后在维护窗口
   - `audio_upsert`：`audio_files` 的新增和任何列的修改（metadata 编辑、播放计数、扫描更新、`missing` 标记变化、relink），`record` 为当前完整 `AudioFile`；
   - `audio_delete`：记录被真正删除（`remove_audio` / `remove_folder`）；
   - `folder_upsert` / `folder_delete`：`folders` 的新增、修改（含 `file_count`）、删除；
-  - `roots_changed`：服务端配置的根（增删、`server_path`/`webdav_url` 变化）或根状态以外的根信息变化，客户端重新 `GET /roots`；
+  - `roots_changed`：服务端配置的根（增删、`server_path` 变化）或根状态以外的根信息变化，客户端重新 `GET /roots`；
   - 统计（`stats`）不单独传，客户端由记录重算或重新 `GET /library`。
 - 同一实体在区间内多次变化只返回一条（最新状态，`seq` 取最后一次），所以总条数 ≤ 变化的实体数。
 - **退回快照**：`since` 早于服务端保留的变更日志、`since > 当前 revision`、或 `library_id` 不符时返回 **410 `CHANGES_EXPIRED`**，客户端改为下载快照。服务端也可以在变化量超过阈值（例如 > 20% 记录）时返回 410，让客户端直接下快照。
@@ -863,7 +863,7 @@ HTTP 200 视为 DTO 兼容保证；须先升级客户端，之后在维护窗口
 
 `POST /roots` 请求 `{"name":"SFX_New","path":"/Volumes/Sounds/New"}`，成功 201，返回 `GET /roots` 的一个条目。名称和路径校验、根目录互不重叠规则同 §2.3.1；路径原样处理，保留有效文件名空格。根目录设置写入 `admin-settings.json`，即时生效并覆盖 `config.toml` 根列表；不会自动扫描。扫描运行/暂停时返回 409 `BUSY`。路径检查仍有 15 秒上限，超时或请求取消后不会迟到登记根目录。
 
-`PATCH /roots/{name}` 请求 `{"path":"/Volumes/Relocated/SFX"}`，成功 200 返回更新条目，名称保持不变。未扫描过的根只更新配置；已入库的根按原相对路径逐一验证目标目录和 WAV：每个目标必须真实存在、处于所选新根内、不经过目录链接、不占用其他记录，WAV 文件大小及采样率、声道、位深、时长须匹配已索引 Metadata。缺失/无效/不匹配目标会在提交前拒绝整个请求；此校验不声称验证 WAV 全部 PCM 字节相同。文件系统根和 Windows 盘符根不支持改路径，旧根存在多个存储路径身份时也拒绝，均为 400 `VALIDATION`。改路径前创建库目录 `backups/before-root-relink-*.db` 回滚备份，并持有扫描和独占管理 OS 锁；文件路径、文件夹路径在同一事务中更新，保留音频及文件夹 ID、Metadata、用户标注、歌单、项目引用、扫描及播放历史，历史路径保留当时记录。清除 Waveform 数据库缓存、刷新目录统计，库 revision 增加一次；实际路径改变后旧 `webdav_url` 清空，避免继续指向原资源。源 WAV 始终只读。
+`PATCH /roots/{name}` 请求 `{"path":"/Volumes/Relocated/SFX"}`，成功 200 返回更新条目，名称保持不变。未扫描过的根只更新配置；已入库的根按原相对路径逐一验证目标目录和 WAV：每个目标必须真实存在、处于所选新根内、不经过目录链接、不占用其他记录，WAV 文件大小及采样率、声道、位深、时长须匹配已索引 Metadata。缺失/无效/不匹配目标会在提交前拒绝整个请求；此校验不声称验证 WAV 全部 PCM 字节相同。文件系统根和 Windows 盘符根不支持改路径，旧根存在多个存储路径身份时也拒绝，均为 400 `VALIDATION`。改路径前创建库目录 `backups/before-root-relink-*.db` 回滚备份，并持有扫描和独占管理 OS 锁；文件路径、文件夹路径在同一事务中更新，保留音频及文件夹 ID、Metadata、用户标注、歌单、项目引用、扫描及播放历史，历史路径保留当时记录。清除 Waveform 数据库缓存、刷新目录统计，库 revision 增加一次。源 WAV 始终只读。
 
 `DELETE /roots/{name}` 回复同 §2.3.1 的移除报告。数据库单次事务清理根目录下的音频、文件夹及依赖记录，随后更新根列表；源 WAV 永不删除。移除已索引根之前保存 `backups/before-root-remove-*.db` 回滚备份。扫描运行/暂停时 409 `BUSY`，未知根 404；多个旧路径身份的根拒绝为 400。未扫描根没有记录可移除，revision 不变。
 
@@ -995,19 +995,15 @@ X-AudioLib-Library-Id: <当前库身份>
 
 租约为一次性随机 UUID，有效期 180 秒，作用域为同一个库。任务完成或暂停前按批提交。客户端丢失响应时重新从 0 领取，已提交的部分跳过，过期租约可重新分配。`done` 表示本轮当前游标后没有可领取的批次，其他客户端可能仍持有任务，应使用状态计数确认覆盖。服务器检查格式及归属，无法证明客户端确实按指定权重推理，因此只有可信管理端应获准领取和回传。
 
-## 7. WebDAV 与音频访问
+## 7. 服务器模式的文件和缓存访问
 
-> **WebDAV：功能未完善。** 下面的约定和现有字段保持不变（`/roots.webdav_url` 仍可为 `null`，服务端只给建议默认值，地址由客户端用户填写），服务端不提供任何 WebDAV 端点，也不保证 WebDAV 路径可用；试听和拖出请走 §8 的服务端直连。
+客户端通过选定服务器的 API 同步库快照、Waveform 和封面。试听使用 `/audio/{id}/stream` 或 `/audio/{id}/preview`，拖出和导出通过 `/audio/{id}/stream?download=1` 获取原件。命中本机缓存时可复用已有数据。音色特征索引由服务器保存，检索和缓存管理通过 `/timbre/*` 完成。
 
-- **局域网服务器模式的默认路径是服务端直连**：试听走 `GET /audio/{id}/stream`，文件传输（拖出、导出）走 `GET /audio/{id}/stream?download=1`（§8）。WebDAV 是**可选项**，不配置也能完整使用试听和拖出。
-- 客户端拖出文件：先用 `download=1` 下载到本地缓存（键 = `library_id` / 文件 id + `ETag`，缓存文件使用原始文件名，即 `Content-Disposition` 的 `filename*`），完成后把这个真实本地路径交给 Windows 拖放；缓存命中时可用 `HEAD` 或 `If-None-Match` 复核 `ETag`，下载中断可用 `Range` + `If-Range` 续传。
-- 服务端**不自带 WebDAV**，使用 Mac 上已有的 WebDAV 服务（NAS / 文件共享等）发布扫描根目录。
-- 按用户决定：每个扫描根的 WebDAV 地址在客户端**可由用户编辑**。服务端 `[[roots]].webdav_url` 只是建议默认值，可以不配置（`/roots` 返回 `null`）。
-- 客户端把 `AudioFile.file_path` 的 `server_path` 前缀替换为该根的 WebDAV 地址后读取音频。
+旧配置和旧快照里的 WebDAV 字段会被忽略。服务端读取旧根配置时仍接受 `webdav_url`，不会把它发送给客户端。连接测试和试听都不会访问备用文件地址。
 
 ## 8. 音频流（已实现）
 
-`GET /audio/{id}/stream`（按 §2.2 鉴权；也支持 `HEAD`，只返回响应头）返回原始文件字节，不转码，客户端负责解码、重采样和输出（与本地模式一致）；低带宽试听用 §8.1 的 `/audio/{id}/preview`。客户端 Symphonia 解码器通过 HTTP Range 实现可 seek 的读取（RIFF/RF64 头部读取、ADPCM 按块 seek 都依赖随机访问）。WebDAV（§7）仍可继续使用。
+`GET /audio/{id}/stream`（按 §2.2 鉴权；也支持 `HEAD`，只返回响应头）返回原始文件字节，不转码，客户端负责解码、重采样和输出（与本地模式一致）；低带宽试听用 §8.1 的 `/audio/{id}/preview`。客户端 Symphonia 解码器通过 HTTP Range 实现可 seek 的读取（RIFF/RF64 头部读取、ADPCM 按块 seek 都依赖随机访问）。
 
 - **响应头**（200/206/304/416 都带）：`Accept-Ranges: bytes`、`ETag`、`Cache-Control: private, no-cache`。200/206 另带 `Content-Type`、`Content-Length`；206 带 `Content-Range: bytes <start>-<end>/<文件长度>`。
 - **`Content-Type`**：按扩展名，`.wav`/`.wave`/`.bwf`/`.rf64` → `audio/wav`；`.aif(f)`/`.aifc` → `audio/aiff`、`.flac` → `audio/flac`、`.mp3` → `audio/mpeg`、`.ogg`/`.oga` → `audio/ogg`、`.m4a`/`.mp4` → `audio/mp4`；其他 `application/octet-stream`。MIME 映射不等于 codec 支持声明；本轮默认扫描/原生播放新增 FLAC、Ogg Vorbis、OGA/Ogg FLAC，Opus 仅标签 probe，默认不扫描且播放明确 unsupported。
@@ -1663,7 +1659,7 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ## 10. 服务端部署
 
 - 部署方式：macOS 原生进程（不用容器），默认监听 `0.0.0.0:8790`，可用 launchd 用户代理常驻。启动时先监听端口，再在后台打开库；打不开时进程不退出而是重试（§6.2）。端口被占用、配置无效或（`auth = true` 时）token 缺失仍会直接退出。可选的原生 TLS 监听（§2.3）起不来时只在日志和管理页报错，不影响 HTTP 端口。管理页：`http://<host>:8790/admin`（§2.3）。
-- 配置：TOML 文件，通过 `--config <path>` 或环境变量 `AUDIOLIB_SERVER_CONFIG` 指定；字段 `bind`、`library_db`、`auth`（默认 `false`；`true` = `auth_mode = "all"`）、`auth_mode`（`off`/`external`/`all`，默认 `external`，§2.2）、`manage_mode`（`all`/`lan`/`off`，默认 `lan`，§6.9）、`public_url`（可选，§2.3）、`tls_cert_path` + `tls_key_path` + `tls_port`（可选，三项同时设置，原生 TLS，§2.3）、`token_env`、`revision_poll_secs`、`trust_lan_peers`（默认 `true`，隐藏来源的部署设 `false`）、`snapshot_dir`（默认库文件旁的 `snapshots/`）、`max_streams`（默认 16）、`root_check_secs`（默认 300）、`root_offline_secs`（默认 120）、`waveform_cache_dir`（默认库文件旁的 `waveforms/`）、`waveform_cache_mb`（默认 1024）、`max_waveforms`（默认 4）、`pregenerate_list_waveforms`（默认 `false`，列表缩略波形预生成，管理页 / `PATCH /settings` 可覆盖，§9.2）、`list_waveform_cache_mb`（默认 640，列表缩略波形缓存子预算，不计入 `waveform_cache_mb`，§9.1）、`list_waveform_workers`（默认 3，占用 `max_waveforms` 名额的上限，§9.2）、`list_waveform_rate`（默认 10，预生成每秒最多开始处理的文件数，§9.2）、`list_waveform_pause_stats_on_playback`（默认 `false`，试听开始后 3 秒内暂停 `POST /waveforms` 的 `stat`，§9.2）、`ffmpeg_path`（默认 `/opt/homebrew/bin/ffmpeg`，须为绝对路径；不存在时服务端照常启动，只有 `flac` 预览返回 503 `TRANSCODER_UNAVAILABLE`）、`max_transcodes`（默认 4，1..=64）、`max_previews`（默认 8，1..=1024，`/preview` 两种编码共用的并发上限，与 `max_streams` 分开）、`[[roots]] { name, server_path, webdav_url? }`（`server_path` 填真实路径，不经符号链接，与扫描器写入库的路径一致）。示例见 `server/audiolib-server/config.example.toml`。服务端只打开已有的库，不会创建库。
+- 配置：TOML 文件，通过 `--config <path>` 或环境变量 `AUDIOLIB_SERVER_CONFIG` 指定；字段 `bind`、`library_db`、`auth`（默认 `false`；`true` = `auth_mode = "all"`）、`auth_mode`（`off`/`external`/`all`，默认 `external`，§2.2）、`manage_mode`（`all`/`lan`/`off`，默认 `lan`，§6.9）、`public_url`（可选，§2.3）、`tls_cert_path` + `tls_key_path` + `tls_port`（可选，三项同时设置，原生 TLS，§2.3）、`token_env`、`revision_poll_secs`、`trust_lan_peers`（默认 `true`，隐藏来源的部署设 `false`）、`snapshot_dir`（默认库文件旁的 `snapshots/`）、`max_streams`（默认 16）、`root_check_secs`（默认 300）、`root_offline_secs`（默认 120）、`waveform_cache_dir`（默认库文件旁的 `waveforms/`）、`waveform_cache_mb`（默认 1024）、`max_waveforms`（默认 4）、`pregenerate_list_waveforms`（默认 `false`，列表缩略波形预生成，管理页 / `PATCH /settings` 可覆盖，§9.2）、`list_waveform_cache_mb`（默认 640，列表缩略波形缓存子预算，不计入 `waveform_cache_mb`，§9.1）、`list_waveform_workers`（默认 3，占用 `max_waveforms` 名额的上限，§9.2）、`list_waveform_rate`（默认 10，预生成每秒最多开始处理的文件数，§9.2）、`list_waveform_pause_stats_on_playback`（默认 `false`，试听开始后 3 秒内暂停 `POST /waveforms` 的 `stat`，§9.2）、`ffmpeg_path`（默认 `/opt/homebrew/bin/ffmpeg`，须为绝对路径；不存在时服务端照常启动，只有 `flac` 预览返回 503 `TRANSCODER_UNAVAILABLE`）、`max_transcodes`（默认 4，1..=64）、`max_previews`（默认 8，1..=1024，`/preview` 两种编码共用的并发上限，与 `max_streams` 分开）、`[[roots]] { name, server_path }`（`server_path` 填真实路径，不经符号链接，与扫描器写入库的路径一致）。示例见 `server/audiolib-server/config.example.toml`。服务端只打开已有的库，不会创建库。
 - token：环境变量 `AUDIOLIB_SERVER_TOKEN`（可用 `token_env` 改名），至少 32 个随机可见 ASCII 字符；配置文件里写 `token` 会被拒绝。`auth = true` 时必须设置；否则可选，设置了就和管理页生成的 token 一样有效（格式不对时记警告并忽略）。管理页生成的 token 和设置保存在库目录的 `tokens.json` / `admin-settings.json`（§2.3）。
 - macOS 部署：launchd 可通过固定不变的 `audiolib-launcher`（`server/launcher/`，可选，只编译签名一次）用 `posix_spawn` 启动服务端，macOS 的卷访问授权记在启动器上，之后只替换服务端二进制不会再弹授权；通用部署/升级/回滚说明和 systemd、launchd、Docker 示例见 `server/deploy/`。库文件、旁路文件和 `snapshots/`（以及波形缓存 `waveforms/`）建议放在本机磁盘，例如 `/var/lib/audiolib/`（macOS：`/usr/local/var/audiolib/`）。
 - 构建：在 `server/` 目录内运行 cargo（`server/rust-toolchain.toml` 与 `server/.cargo/config.toml` 覆盖仓库根的 Windows MSVC 默认设置），例如 `cargo build --release -p audiolib-server`。详见 `server/README.md`。
@@ -1681,11 +1677,11 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 客户端已在 `crates/audiolib-remote` + 桌面「文件 → 数据源设置…」+ `AudioLibCli remote status|test|sync|edit|plays|download` 实现，细节见 [Rust_Remote_Mode.md](../Rust_Remote_Mode.md)。要点：
 
-- 设置：`settings.json` 新增 `data_source { mode: local|server, server_url, webdav { base_url?, username, root_urls } }`，旧设置文件按本地模式加载。token 和 WebDAV 密码不进 `settings.json`，用 Windows DPAPI 加密存于 `<数据目录>/remote/secrets.bin`，不写日志、不进导出。token 可选：留空时客户端所有请求（含快照、音频流、ETag 复核）都不带 `Authorization`，CLI `remote test`/`sync` 和桌面数据源对话框、同步、轮询、试听均可在无 token 的服务器上工作（对话框和 `remote test` 只给出提示）；此时服务器若回 401，提示「服务器要求访问令牌（401）」，而不是「令牌被拒绝」。填写的 token 对所有请求（API、快照、`/stream`、`/preview`、`/waveform`、ETag 复核）都以 `Authorization: Bearer <token>` 发送；局域网直连时服务端忽略它（§2.2），所以同一份保存的设置配上 token 既可用局域网地址也可用外网地址。
+- 设置：`settings.json` 新增 `data_source { mode: local|server, server_url }`，旧设置文件按本地模式加载。token不进 `settings.json`，用 Windows DPAPI 加密存于 `<数据目录>/remote/secrets.bin`，不写日志、不进导出。token 可选：留空时客户端所有请求（含快照、音频流、ETag 复核）都不带 `Authorization`，CLI `remote test`/`sync` 和桌面数据源对话框、同步、轮询、试听均可在无 token 的服务器上工作（对话框和 `remote test` 只给出提示）；此时服务器若回 401，提示「服务器要求访问令牌（401）」，而不是「令牌被拒绝」。填写的 token 对所有请求（API、快照、`/stream`、`/preview`、`/waveform`、ETag 复核）都以 `Authorization: Bearer <token>` 发送；局域网直连时服务端忽略它（§2.2），所以同一份保存的设置配上 token 既可用局域网地址也可用外网地址。
 - 地址：对话框可填「完整地址」（如 `https://audiolib.example.com:8443`、`http://192.0.2.10:8790`，可带路径前缀 `https://example.com/audiolib`），或切到「域名 + 端口」分别填协议（默认 `https://`）、域名或 IP、端口（留空 = 443/80）和可选路径前缀。输入去首尾空格后规范化为基础地址 `协议://主机[:端口][/前缀]` 存入 `server_url`（`settings.json` 结构不变）：不写协议时默认 `https://`，协议小写，去掉结尾 `/`，粘贴的 `/api/v1` 去掉后由客户端统一补一次（不会重复）；主机按 DNS 名（每段 1–63 个字母数字/连字符/下划线，总长 ≤ 253）、IPv4 或方括号 IPv6 校验，端口 1–65535，前缀不能含 `.`/`..` 段、空格、`?`、`#`、用户名密码或非 ASCII；错误给出中英文原因。旧设置 `http://192.0.2.10:8790` 原样有效（API 地址与缓存键不变，无需迁移）。对话框实时显示将连接的 API 地址。容忍响应里的多余字段，`/roots` 也接受 `path` 别名，`available`/`reachable` 视同 `online`。
-- HTTPS：所有请求（API、快照、音频流/预览/波形、WebDAV）共用同一 keep-alive 连接池和同一 TLS 配置（见下文「连接复用」）：rustls（ring）+ `rustls-platform-verifier`，用**操作系统信任库**校验证书链和主机名（Windows 证书存储，含企业根证书和按需更新的根）。只接受公共受信任的证书，**不接受自签名证书，也没有跳过校验的选项**。证书错误分类提示：不受信任（提示服务器需使用公共受信任的证书，如 Let's Encrypt）、主机名不匹配（证书未覆盖该域名）、已过期/尚未生效（并提示检查本机时间）、已吊销、握手失败（提示该端口可能只支持 http://）；连接被拒绝、DNS 解析失败、超时也分别提示。
+- HTTPS：所有请求（API、快照、音频流/预览/波形）共用同一 keep-alive 连接池和同一 TLS 配置（见下文「连接复用」）：rustls（ring）+ `rustls-platform-verifier`，用**操作系统信任库**校验证书链和主机名（Windows 证书存储，含企业根证书和按需更新的根）。只接受公共受信任的证书，**不接受自签名证书，也没有跳过校验的选项**。证书错误分类提示：不受信任（提示服务器需使用公共受信任的证书，如 Let's Encrypt）、主机名不匹配（证书未覆盖该域名）、已过期/尚未生效（并提示检查本机时间）、已吊销、握手失败（提示该端口可能只支持 http://）；连接被拒绝、DNS 解析失败、超时也分别提示。
 - 401：缺失和错误的 token 都是 401 `UNAUTHORIZED`（§2.2），客户端按「本次请求是否带了 token」区分「服务器要求访问令牌」与「令牌错误或已被撤销」，不匹配 `message`；两种提示都引导用户在局域网内打开服务器网页管理页面 `http://<服务器局域网地址>:8790/admin` 生成令牌，再填入「数据源设置 → 访问令牌」。客户端从不请求 `/admin`。
-- 连接测试步骤：DNS / TCP 连接（解析结果与耗时）→ TLS 握手 / 证书（https：协议版本、密码套件、证书主体、颁发者、到期时间、信任库；http：注明未加密）→ 服务器在线（`/health`，免鉴权）→ 令牌检查 / 素材库（`/library`）→ 根目录 → 音频流采样 → 试听预览吞吐（`GET /audio/{id}/preview?codec=pcm&sr=48000&bits=16`，`Range: bytes=0-524287`，报告首字节时间与 Mbit/s，可选项）→ 各根 WebDAV。每步给出成功/失败及原因；网络步骤失败时其余步骤跳过。`/health` 带 `public_url` 且与所测地址不同时（如在局域网测试），显示「服务器外网地址：…」，对话框提供「使用服务器外网地址」一键填入。`AudioLibCli remote test --url <地址>` / `remote status --url <地址>` 可临时指定地址（不保存）；`remote test` 的 JSON 含 `server_url`、`tls`（握手详情）和 `public_url`，`remote status` 给出解析后的地址和证书校验策略。
+- 连接测试步骤：DNS / TCP 连接（解析结果与耗时）→ TLS 握手 / 证书（https：协议版本、密码套件、证书主体、颁发者、到期时间、信任库；http：注明未加密）→ 服务器健康检查（`/health`，免鉴权）→ 令牌检查 / 素材库（`/library`）→ 根目录 → 音频流采样 → 试听预览吞吐（`GET /audio/{id}/preview?codec=pcm&sr=48000&bits=16`，`Range: bytes=0-524287`，报告首字节时间与 Mbit/s，可选项）。每步给出成功/失败及原因；网络步骤失败时其余步骤跳过。`/health` 带 `public_url` 且与所测地址不同时（如在局域网测试），显示「服务器外网地址：…」，对话框提供「使用服务器外网地址」一键填入。`AudioLibCli remote test --url <地址>` / `remote status --url <地址>` 可临时指定地址（不保存）；`remote test` 的 JSON 含 `server_url`、`tls`（握手详情）和 `public_url`，`remote status` 给出解析后的地址和证书校验策略。
 - 同步与准入：启动（服务器模式）、「切换到此数据源」（或保存当前服务器配置的连接改动）、「立即同步」、F5 刷新时执行。先 `/health`（免鉴权）→ `/capabilities` → `/library` → `/roots`，按[当前兼容目录与标记检查实现](../../crates/audiolib-remote/src/compatibility.rs)检查对端准入，再检查精确快照格式、完整 feature 和实际文件；不能只凭程序版本或 `user_version` 上限判断兼容。schema 6 快照仍可按目录中声明的格式只读使用，不因本机构建的写入 schema 较新就改写服务器原库。已有匹配身份、revision 和格式的可用缓存，且没有待完成的传输时，通常只更新连接信息与检查时间；`--force` 强制同步。
 - 流式传输与双进度：请求 `/library/snapshot` 时带 `Accept-Encoding: zstd`，以 256 KiB 缓冲同时保存实际 HTTP 表示并解码到自有暂存数据库，不把整份快照放入内存。连接页、缓存/导出页分别显示下载和解压文字及进度条：下载累计实际传输字节，压缩时总量取 `Content-Length`；解压累计成功写入数据库的字节，总量取 `X-Uncompressed-Length`，预分配文件长度不算已解压量。两者重叠进行，下载到 100% 后解压仍可继续；任一总量未知时仅对应进度条保持不定，未压缩响应只显示下载。等待响应头时显示服务器准备状态，校验与派生准备阶段另行显示。
 - 持久化续传：`<数据目录>/remote/.transfers/<规范化 API 地址的 SHA256>/` 保存原始传输表示 `payload.part` 和原子 `checkpoint.json`；checkpoint 记录对象身份、编码、长度、已落盘偏移及前缀 SHA256，不含凭据。同端点 OS lease 排除另一个 GUI/CLI 写者。每新增 8 MiB 或距上次提交达到 2 秒时，在读写循环中刷新 checkpoint，正常暂停/中断时也提交。恢复按 checkpoint 偏移截掉未提交尾部并校验前缀 SHA256，再重放该前缀重建解码器，按 §6.1 用同一 `snapshot_id`、`Range: bytes=<偏移>-` 和强 `If-Range` 请求后缀；只有 `206` 的 Content-Range、ETag、库身份、revision、格式、编码和长度均匹配才续接。zstd 后缀不能单独解压，重放不计入网络吞吐；完整 wire 文件可只做本地解码。续传收到完整 `200`、`410`、`416` 或表示变化时丢弃旧传输并安全重下，不能混接；缺少续传头的兼容服务端从零重试。
@@ -1700,16 +1696,15 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 - 播放与本机历史（本 PR 候选）：主库不再累计播放次数；本地和服务器模式的成功播放会话只写入独立的本机 `history.db`（默认最多 5,000 条，可设为 0 禁用）。客户端不请求 `/audio/{id}/plays`，不因播放修改服务端 revision 或快照，也不触发重同步；低层兼容空操作只服务旧调用方。本地旧事件在受保护的 v6 升级中先从已验证备份导入本机历史，再退役主库播放结构；服务端升级不导入本机历史。升级前完整备份保留旧值用于回滚（§6.3、[迁移契约 §7](Library_Migration_Compatibility.md#7-通用结构演进与播放统计退役)）。
 - 拖出：结果行可拖到资源管理器/DAW（拖动已勾选的行则拖出全部勾选项），原生 OLE `DoDragDrop` + `CF_HDROP` 真实路径，仅 `DROPEFFECT_COPY`；不使用虚拟/延迟文件。本地模式直接提供素材库文件。服务器模式先确保所选文件完整位于下载缓存 `<数据目录>/cache/<library_id>/<file_id>-<ETag 哈希 16 位>/<原文件名>`（状态栏显示进度，可取消；若松开鼠标前未就绪，提示「已准备好，请再次拖动」）。文件名取 §8 `download=1` 的 `Content-Disposition`：优先 `filename*=UTF-8''…`（百分号解码），否则 `filename`，再否则记录文件名；替换 Windows 非法字符、处理保留名（CON/NUL/COM1…）和末尾点/空格，例如 `filename="audio-7.wav"; filename*=UTF-8''%E9%9B%B7%E5%A3%B0%20%E8%BF%91.wav` → `雷声 近.wav`。复用：已有完整文件先 `HEAD …?download=1` 复核 ETag（最多等 2.5 秒；超时、根离线、服务器启动中或忙时直接用该缓存文件，不等磁盘唤醒）；试听内存中已有完整且 ETag（同一 `/audio/{id}/stream`）和长度一致的原始副本则直接复制；否则 `GET …/stream?download=1` 写 `.part`（`Content-Length` 驱动进度，断点用 `Range` + `If-Range` 续传，校验 ETag/长度后改名）。离线时用该文件最新的缓存版本。容量上限 4 GiB，按最近使用淘汰，只作用于带 `.audiolib-downloads` 标记的库目录和其中 `<id>-<16 位十六进制>` 条目目录，不跟随链接，不触碰 `cache/` 下其他内容（如 `cache/waveforms`）。
 - CLI：`remote edit <id[,id…]> [--tags] [--tag-mode replace|append|remove] [--color '#RRGGBB'|''] [--notes] [--favorite]`（单 id + replace 走 PATCH，否则走批量），`remote plays <id>`，`remote download <id[,id…]>`；输出 `revision_before`/`revision` 和缓存结果（`applied` 或执行的同步）。
-- WebDAV：每个扫描根一行，可编辑。有效地址优先级：**用户填写的地址（按根名保存）> 服务端 `/roots.webdav_url`（仅为默认建议）> 全局 `base_url + "/" + 根名`**；留空或与服务端建议相同即表示使用服务端默认。记录路径按最长 `server_path` 前缀（按路径分量匹配）替换为有效地址，剩余部分逐段百分号编码。「测试连接」按根检查有效地址（PROPFIND Depth:0，405/501 时回退 HEAD），并标明来源（用户/服务器/基础地址）。WebDAV 是可选项（试听默认走 §8 服务器流）：未配置地址的根显示「– 未配置 WebDAV，试听走服务器流」，已配置但不可达只算警告（!），都不让测试整体失败。测试另外用本机已同步快照中的一条未缺失记录请求 `GET /audio/{id}/stream`（`Range: bytes=0-0`）：206/200 通过，401、503（含根离线 `ROOT_OFFLINE`）、不可达和超时算失败（超时附「磁盘可能正在唤醒」提示），404（该记录文件缺失）算警告；没有该库快照时跳过。`AudioLibCli remote test` 只在必需步骤失败时返回 `REMOTE_TEST_FAILED`，警告放在 `warnings` 数组。
-- 试听（内存流式，不写磁盘）：选中记录后音频只放在进程内存中（全局 LRU，默认 512 MiB，`data_source.audition_memory_mb` 可设 32–8192；按整条淘汰，正在读的条目不淘汰），键 = 库 id + 记录 id + 文件大小 + 路由（如 `pcm-48000-16-2`）+ 来源（server/webdav），复用时缺失部分用 `If-Range`（强 ETag）续取，版本变化则整条重来，不会混用两个版本。旧版本的磁盘试听缓存 `<library_id>/audio-cache/` 在启动/切换服务器时删除一次。
+- 试听（内存流式，不写磁盘）：选中记录后音频只放在进程内存中（全局 LRU，默认 512 MiB，`data_source.audition_memory_mb` 可设 32–8192；按整条淘汰，正在读的条目不淘汰），键 = 库 id + 记录 id + 文件大小 + 路由（如 `pcm-48000-16-2`）+ 快照文件名 + 选区版本，复用时缺失部分用 `If-Range`（强 ETag）续取，版本变化则整条重来，不会混用两个版本。旧版本的磁盘试听缓存 `<library_id>/audio-cache/` 在启动/切换服务器时删除一次。
   - 是否转码由客户端决定，按服务器配置单独保存：「数据源与音效库」窗口连接页中的「试听时转码（适合外网或低带宽）」（`data_source.profiles[].transcode`），以客户端设置为准，吞吐测量不会自动打开或关闭它。**不勾选**：试听始终 `GET /audio/{id}/stream`（Range、内存 LRU、缓冲状态照常），从不请求 `/preview`。**勾选**：按下面的预览路由。默认值：http 局域网地址（私有/回环/链路本地 IP、`.local`、单段主机名）和新建的局域网配置不勾选；https 或公网主机、以及「使用服务器外网地址」新建的外网配置勾选。旧设置迁移时按地址给默认值，旧版本的 `data_source.audition_original: true` 迁移为不转码；此后 `audition_original` 仅作为当前配置的反值写回，供旧版本读取。`AudioLibCli remote status` 输出 `active_profile.transcode` 和 `audition_transcode`，`remote profiles` 列出每个配置的 `transcode`。连接测试的「试听预览吞吐」一步不受此设置影响，始终抽样 `/preview`。
   - 预览路由（§8.1，仅勾选转码时）：WAV 用 `GET /audio/{id}/preview?codec=pcm&sr=48000&bits=16`（44.1 kHz 系列用 `sr=44100`，不高于源采样率；超过 2 声道且播放第 1 对声道时加 `ch=2`）；`sr`、`bits` 总是带上（只写 `codec=pcm` 会保持原始 96k/24）；非 WAV 文件仍走 `/stream`。吞吐 < 2.5 Mbit/s 时用 `codec=flac`（同 `sr`、16 bit、立体声；< 0.8 Mbit/s 时 `ch=1`）。`415` → 改用 flac；flac 也失败（`415` 或 `503 TRANSCODER_UNAVAILABLE`）→ 原始 `/stream`；旧服务器无 `/preview`（404/400）→ `/stream`。`503 BUSY` 按 `Retry-After` 重试。吞吐估计 = 各次传输（流、预览、flac、快照）中 ≥ 256 KiB 的分段的指数滑动平均（α 0.35），首次测量前按 4 Mbit/s 保守估计；换服务器时清零。pcm 的 ETag 当作不透明字符串（服务器 0.3.5 为 `"<源>-pcm2-…"`），flac 的弱 ETag（`W/"…-flac1-…"`，随 `t=` 变化）不参与版本判断；flac 长度取首个响应的 `X-Total-Frames`（或 `X-Duration`）加上 `X-Start-Frame`（两者都按输出采样率、从起始位置计），没有这些头的旧服务器用快照中的时长。
   - 预读：文件 ≤ 64 MiB 时整条尽快读完；更大的文件读到播放位置之前约 60 秒（窗口上限为内存预算的 3/4，播放位置之后保留 1/4），超出后暂停读取（TCP 背压，保持 15 秒后关闭连接，接近时再用 `Range` 续取）。块大小 256 KiB；每次读取等待数据超过 30 秒算断线（不再用整个响应 30 分钟的总时限）。
   - 播放：解码器只在下一块数据已在内存时才读（`is_buffered`），引擎工作线程从不等待网络，状态、暂停、seek、音量照常响应。开始和 seek 后先缓冲 0.5 秒（或文件剩余部分）；播放中缓冲耗尽时 12 ms 淡出并暂停输出、状态栏 350 ms 后显示「正在缓冲音频…」，攒够 2 秒（或剩余部分）后淡入继续，没有逐帧补静音造成的碎断。播放用的 WAV 头解析读到 `data` 块为止，不为尾部元数据去取文件末尾（以前每次选择要 3 个连接）；Load 只打开一次源。
   - seek：目标不在内存时立刻新发请求——pcm/原始流用 `Range: bytes=<偏移>-`，flac 用 `t=<秒>`（比目标早一帧，按 `X-Start-Frame` 对齐，前面补静音；`416` 视为文件尾的静音）；距离正在接收的位置不超过约 0.3 秒传输量（64 KiB–1 MiB）时等待现有连接。时长与位置始终按原始记录显示（预览与原始文件秒数相同）。
   - 快速切换：服务器模式下只有停留 180 ms 的选择才发起网络请求和引擎 Load；新的选择会关闭旧请求的连接（服务器随即释放名额），同一时刻最多一条试听流 + 一个波形请求。拖出始终从下载缓存提供原始全质量 WAV（内存中已有完整且 ETag、长度一致的原始 `/stream` 副本时直接复制）。
-  - 连接复用：所有请求（API、快照、波形、试听流、拖出下载、WebDAV）共用进程内一个 keep-alive 连接池（HTTP/1.1，每个服务器最多保留 4 条空闲连接，空闲 30 秒关闭，复用前探测对端是否已关闭），正常读完的响应把连接放回池中，下一次选择/波形请求不再重新握手（经外网反代 RTT ≈ 175 ms 时新连接到首字节约 0.5 秒）。取消（切换选择、停止）或 seek 放弃的响应会关闭其连接（服务器随即释放名额）；试听流开始和被取消时后台补一条 `GET /api/v1/health` 预热连接放入池中（同一时刻最多两条），供下一次请求使用。取消只关闭该请求当前使用的连接，不会误关池中的空闲连接。首字节等待仍按 NAS 唤醒放宽（最多 100 秒），正文按每次读取 30 秒无数据判断断线，可容忍外网抖动。
-  - 其余规则不变：只有用户为该根配置了 WebDAV 地址时，服务端流失败（含 `503 ROOT_OFFLINE`）才改走 WebDAV（原始文件）；`/roots` 已报该根离线时先试 WebDAV。首个响应最多等 100 秒（NAS 唤醒），1.5 秒后显示「正在唤醒音效库磁盘…」；切换或停止立即取消并关闭连接；`503 ROOT_OFFLINE` 首个响应前立即提示且不循环重试，首个响应后的断线、超时、`503` 重试 3 次（0.5/1/2 秒，不早于 `Retry-After`）。音频回调中没有网络、文件 I/O、锁或分配。
+  - 连接复用：所有请求（API、快照、波形、试听流、拖出下载）共用进程内一个 keep-alive 连接池（HTTP/1.1，每个服务器最多保留 4 条空闲连接，空闲 30 秒关闭，复用前探测对端是否已关闭），正常读完的响应把连接放回池中，下一次选择/波形请求不再重新握手（经外网反代 RTT ≈ 175 ms 时新连接到首字节约 0.5 秒）。取消（切换选择、停止）或 seek 放弃的响应会关闭其连接（服务器随即释放名额）；试听流开始和被取消时后台补一条 `GET /api/v1/health` 预热连接放入池中（同一时刻最多两条），供下一次请求使用。取消只关闭该请求当前使用的连接，不会误关池中的空闲连接。首字节等待仍按 NAS 唤醒放宽（最多 100 秒），正文按每次读取 30 秒无数据判断断线，可容忍外网抖动。
+  - 首个响应最多等 100 秒（NAS 唤醒），1.5 秒后显示「正在唤醒音效库磁盘…」；切换或停止立即取消并关闭连接；`503 ROOT_OFFLINE` 首个响应前立即提示且不循环重试，首个响应后的断线、超时、`503` 重试 3 次（0.5/1/2 秒，不早于 `Retry-After`）。音频回调中没有网络、文件 I/O、锁或分配。
 - 波形：服务器模式下 `GET /audio/{id}/waveform?buckets=<像素宽>&colors=1&start_frame=&end_frame=`（`Accept-Encoding: zstd`，`If-None-Match`），与音频解耦单独绘制：内存缓存（按 revision）→ 磁盘缓存 `cache/waveforms/server/<库>/<键>.reapeaks`、`.almeta` 与 `.rp-etag`（有则立即发条件请求，`304` 直接用）→ 无缓存时等音频预缓冲完成（最多 3 秒）再请求，以免拖慢首个声音。服务器拿不到波形时，只有在试听数据已完整在内存中时才本地计算，不会为波形整条下载。
 - 本地专属能力保持本地：播放引擎、ASIO/WASAPI、SoundTouch 试听、命名管道 IPC（仅本机，不监听网络）。
 

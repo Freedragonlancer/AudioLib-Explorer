@@ -42,9 +42,6 @@
   "allowed_scan_roots": [],
   "data_source": {
     "mode": "local",
-    "server_url": "",
-    "webdav": {
-      "username": ""
-    }
+    "server_url": ""
   }
 }

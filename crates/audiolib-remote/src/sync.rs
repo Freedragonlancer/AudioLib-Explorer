@@ -231,7 +231,7 @@ pub struct CacheState {
     pub snapshot_bytes: u64,
     #[serde(default)]
     pub audio_files: u64,
-    /// Last known server scan roots, so WebDAV mapping works while the server is down.
+    /// Last known server scan roots for offline display and root status lookup.
     #[serde(default)]
     pub roots: Vec<RemoteRoot>,
 }
@@ -2046,10 +2046,9 @@ mod tests {
                         fixture.library_id, fixture.revision
                     ),
                 ),
-                "/api/v1/roots" => TestResponse::json(
-                    200,
-                    r#"[{"name":"SFX","server_path":"/Volumes/SFX","webdav_url":null}]"#,
-                ),
+                "/api/v1/roots" => {
+                    TestResponse::json(200, r#"[{"name":"SFX","server_path":"/Volumes/SFX"}]"#)
+                }
                 "/api/v1/library/snapshot" if fixture.busy > 0 => {
                     fixture.busy -= 1;
                     TestResponse::json(409, r#"{"error_code":"BUSY","message":"retry shortly"}"#)
@@ -2988,7 +2987,7 @@ mod tests {
         // (library answers slowly, roots body)
         let state = Arc::new(Mutex::new((
             false,
-            r#"[{"name":"SFX","server_path":"/Volumes/SFX","webdav_url":null}]"#.to_owned(),
+            r#"[{"name":"SFX","server_path":"/Volumes/SFX"}]"#.to_owned(),
         )));
         let server = {
             let state = state.clone();
@@ -3023,7 +3022,7 @@ mod tests {
         // the saved mapping before this library's identity is confirmed again.
         *state.lock().unwrap() = (
             true,
-            r#"[{"name":"SFX","server_path":"/Volumes/SFX","webdav_url":null},{"name":"ExampleLibrary","server_path":"/Volumes/ExampleLibrary","webdav_url":null}]"#
+            r#"[{"name":"SFX","server_path":"/Volumes/SFX"},{"name":"ExampleLibrary","server_path":"/Volumes/ExampleLibrary"}]"#
                 .to_owned(),
         );
         let error = sync_library(&client, &cache, &mut |_| {}, &cancel, false).unwrap_err();

@@ -121,15 +121,12 @@ impl RemoteLibrary {
     }
 }
 
-/// One server scan root. `server_path` is the absolute server (macOS) prefix stored in
-/// the snapshot; `webdav_url` is only the server's suggested default.
+/// A server scan root with its absolute path as stored in the snapshot.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemoteRoot {
     pub name: String,
     #[serde(default, alias = "path")]
     pub server_path: String,
-    #[serde(default)]
-    pub webdav_url: Option<String>,
     #[serde(default)]
     pub file_count: Option<u64>,
     /// §6.4 root status (absent on older servers = online); see [`RemoteRoot::state`].
@@ -2194,7 +2191,12 @@ mod tests {
         assert_eq!(library.audio_files(), Some(12));
         let roots = client.roots().unwrap();
         assert_eq!(roots.len(), 2);
-        assert_eq!(roots[0].webdav_url.as_deref(), Some("http://nas/dav/SFX"));
+        assert!(
+            serde_json::to_value(&roots[0])
+                .unwrap()
+                .get("webdav_url")
+                .is_none()
+        );
         assert_eq!(roots[1].server_path, "/Volumes/Sound/Foley");
         assert_eq!(roots[0].state(), crate::RootState::Offline);
         assert_eq!(roots[0].file_count, Some(25));

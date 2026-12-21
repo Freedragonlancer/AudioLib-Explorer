@@ -68,8 +68,8 @@ function Wait-Owned($Child, [int]$Milliseconds = 60000) {
     return [PSCustomObject]@{ExitCode=$Child.Process.ExitCode;Output=$stdout;Error=$stderr}
 }
 
-function Invoke-Cli([string[]]$Arguments, [string]$Name, [bool]$ExpectFailure = $false) {
-    $reply = Wait-Owned (Start-Owned $taskCli $Arguments $Name)
+function Invoke-Cli([string[]]$Arguments, [string]$Name, [bool]$ExpectFailure = $false, [int]$Milliseconds = 60000) {
+    $reply = Wait-Owned (Start-Owned $taskCli $Arguments $Name) -Milliseconds $Milliseconds
     if ($ExpectFailure) {
         if ($reply.ExitCode -eq 0) { throw "$Name unexpectedly succeeded during injected disconnections." }
         return $reply
@@ -85,7 +85,7 @@ function Set-IsolatedSettings([string]$Name, [string]$ServerUrl = '') {
     New-Item -ItemType Directory -Force -Path $data | Out-Null
     $env:AUDIOLIB_DATA_DIR = $data
     $mode = if ($ServerUrl) { 'server' } else { 'local' }
-    $settings = @{language='en';active_database=(Join-Path $data 'unused-local.db');allowed_scan_roots=@();playback=@{volume=0.0};data_source=@{mode=$mode;server_url=$ServerUrl;auto_sync=$true;poll_interval_secs=0;webdav=@{username=''}}}
+    $settings = @{language='en';active_database=(Join-Path $data 'unused-local.db');allowed_scan_roots=@();playback=@{volume=0.0};data_source=@{mode=$mode;server_url=$ServerUrl;auto_sync=$true;poll_interval_secs=0}}
     [IO.File]::WriteAllText((Join-Path $data 'settings.json'),($settings | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
     return $data
 }
@@ -208,17 +208,22 @@ try {
         $offset = Assert-Resumed $automatic
         $taskChecks.Add(@{case='automatic compressed resume';resume_offset=$offset;requests=$automatic.Requests.Count})
 
-        Write-Host 'Checking the production 30-second silent-read timeout, then automatic Range resume...'
+        # Match SNAPSHOT_READ_STALL_TIMEOUT. Allow at most 30 s for reconnect and publication.
+        $stallSeconds = 90
+        $deadlineMs = ($stallSeconds + 30) * 1000
+        Write-Host "Checking the production $stallSeconds-second silent-read timeout, then automatic Range resume..."
         $readStall = [AudioLibResumeScenario]::new($body,$headers,$library); $readStall.StallsLeft = 1
         $taskFixture.Add('read-stall',$readStall)
         $null = Set-IsolatedSettings 'read-stall' ($fixtureBase + '/read-stall')
         $stallTimer = [Diagnostics.Stopwatch]::StartNew()
-        $result = Invoke-Cli @('remote','sync') 'read-stall-resumed'
+        $result = Invoke-Cli @('remote','sync') 'read-stall-resumed' -Milliseconds $deadlineMs
         $stallTimer.Stop()
         if ($result.audio_files -ne 32 -or !$result.downloaded -or $readStall.Stalled -ne 1) { throw 'A silent body did not recover to a valid snapshot after one injected stall.' }
-        if ($stallTimer.ElapsedMilliseconds -lt 28000 -or $stallTimer.ElapsedMilliseconds -ge 60000) { throw 'Silent-read recovery did not exercise the production 30-second timeout within its bounded deadline.' }
+        if ($stallTimer.ElapsedMilliseconds -lt (($stallSeconds - 2) * 1000) -or $stallTimer.ElapsedMilliseconds -ge $deadlineMs) {
+            throw "Expected a $stallSeconds-second read stall and bounded recovery, took $($stallTimer.ElapsedMilliseconds) ms."
+        }
         $offset = Assert-Resumed $readStall
-        $taskChecks.Add(@{case='production 30-second silent-read timeout and automatic compressed resume';elapsed_ms=$stallTimer.ElapsedMilliseconds;resume_offset=$offset;requests=$readStall.Requests.Count})
+        $taskChecks.Add(@{case="production $stallSeconds-second silent-read timeout and automatic compressed resume";elapsed_ms=$stallTimer.ElapsedMilliseconds;resume_offset=$offset;requests=$readStall.Requests.Count})
 
         Write-Host 'Checking a new CLI process resumes the persisted checkpoint...'
         $persistent = [AudioLibResumeScenario]::new($body,$headers,$library); $persistent.CutsLeft = 4

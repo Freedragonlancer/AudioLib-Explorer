@@ -1,6 +1,6 @@
 // app/audiolib-desktop/src/remote_mode.rs
 //! Server data source for the desktop: settings dialog, connection test, snapshot sync,
-//! read-only provider swap and Range-streamed playback (server stream, WebDAV fallback).
+//! read-only provider swap and Range-streamed server audio.
 //!
 //! Server mode never touches the local working library: it opens a validated snapshot
 //! from `<data dir>/remote/<library_id>/` with the ordinary read-only `SqliteProvider`,
@@ -24,10 +24,10 @@ use audiolib_remote::{
     DownloadCache, DownloadItem, DownloadProgress, ListWaveformStore, ListWaveformsCapability,
     MemoryCache, MemoryStream, PendingSync, PollSchedule, RemoteCache, RemoteClient, RemoteError,
     RemoteListWaveforms, RemoteProvider, RemoteRoot, RemoteSecrets, RemoteWriter, RevisionCheck,
-    RootState, RouteOptions, SourceAuth, StreamSource, SyncControl, SyncOptions, SyncProgress,
-    SyncRunOutcome, UrlSource, WAKING_HINT_AFTER, WaveformQuery, WaveformReply, WebDavAuth,
-    WriteEvent, WriteListener, bandwidth, check_revision_with_roots, choose_route, effective_roots,
-    load_profile_secrets, map_server_path, root_for_path, sync_library_with_options,
+    RootState, RouteOptions, StreamSource, SyncControl, SyncOptions, SyncProgress, SyncRunOutcome,
+    WAKING_HINT_AFTER, WaveformQuery, WaveformReply, WriteEvent, WriteListener, bandwidth,
+    check_revision_with_roots, choose_route, load_profile_secrets, root_for_path,
+    sync_library_with_options,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -42,8 +42,8 @@ const WAVEFORM_AFTER_AUDIO: Duration = Duration::from_secs(3);
 /// Server mode: a selection starts its network audio only after resting this long, so
 /// arrowing through rows does not open a request per row.
 pub(super) const SELECTION_SETTLE: Duration = Duration::from_millis(180);
-/// Every new in-memory registration owns its path, including server/WebDAV
-/// representations of the same record and route. Reused streams keep their path.
+/// Each new in-memory registration owns a distinct path, even for the same
+/// record and route. Reused streams keep their path.
 static STREAM_REGISTRATION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
@@ -370,7 +370,7 @@ fn tokenless_note(chinese: bool) -> String {
     )
 }
 
-/// Closing line of a successful connection report; failed optional checks (WebDAV) are
+/// Closing line of a successful connection report. Optional sample warnings are
 /// called out without turning the result into a failure.
 fn connection_verdict(warnings: usize, chinese: bool) -> String {
     match (warnings, chinese) {
@@ -2588,8 +2588,7 @@ impl Controller {
     ///
     /// Local mode plays the library file. Server mode streams into memory (no file on
     /// disk): the server's `/audio/{id}/stream` or a `/preview` chosen from the record's
-    /// format and the measured bandwidth ([`choose_route`]), falling back to WebDAV when the
-    /// user configured a WebDAV address for the record's root. The stream is registered
+    /// format and the measured bandwidth ([`choose_route`]). The stream is registered
     /// under a virtual path `<data dir>/remote/<library>/stream/<id>-<route>-<registration>.wav` together
     /// with its buffer state, so the decoder (on the engine worker, never the output
     /// callback) reads it while it arrives and the engine pauses ("buffering") instead of
@@ -2688,14 +2687,13 @@ impl Controller {
             ))
         };
         let selection_version = self.slice_original_etag(file);
-        let memory_key = |route: &AudioRoute, source: &str| {
+        let memory_key = |route: &AudioRoute| {
             format!(
-                "{}/{}/{}/{}/{}/{}/{}",
+                "{}/{}/{}/{}/{}/{}",
                 state.library_id,
                 file.id,
                 file.file_size,
                 route.tag(),
-                source,
                 // Incremental annotation/play writes retain this snapshot filename;
                 // a rescan sync opens a new one even for a same-size replacement WAV.
                 state.database_file,
@@ -2706,7 +2704,7 @@ impl Controller {
             let mut current = self.remote_stream.lock().unwrap();
             if let Some(playback) = current.as_ref()
                 && playback.file_id == file.id
-                && playback.stream.key() == memory_key(&route, "server")
+                && playback.stream.key() == memory_key(&route)
                 && playback.stream.source() == &client.audio_source(file, &route)
                 && !playback.stream.is_failed()
                 && (playback.stream.is_active() || playback.stream.is_complete())
@@ -2721,8 +2719,7 @@ impl Controller {
                 audiolib_audio::unregister_stream_source(&playback.path);
             }
         }
-        // Always ask the server: for an offline root it answers 503 at once without
-        // touching the disk, and a cached status may be stale.
+        // Ask the server even for an offline root. It can recheck stale availability.
         let roots = self
             .remote
             .lock()
@@ -2731,14 +2728,13 @@ impl Controller {
             .clone()
             .unwrap_or_else(|| without_status(&state.roots));
         let root = root_for_path(&file.file_path, &roots);
-        let webdav = configured_webdav_source(file, &state.roots, &settings, &secrets);
         // The server route with its fallbacks: 415 on `codec=pcm` → `codec=flac`; FLAC
         // refused (415, or 503 TRANSCODER_UNAVAILABLE) → the original `/stream`; a preview
         // endpoint the server lacks (404/400 from an older server) → `/stream`. A 503 BUSY
         // is retried by the stream itself (Retry-After), like `/stream`.
-        let open_primary = |route: &mut AudioRoute| loop {
-            let source = client.audio_source(file, route);
-            let key = memory_key(route, "server");
+        let stream = loop {
+            let source = client.audio_source(file, &route);
+            let key = memory_key(&route);
             let mut result = self.open_stream(&key, file, source.clone(), cancel, generation);
             if matches!(result, Err(RemoteError::Changed(_))) {
                 // The file was replaced between requests: restart once from scratch.
@@ -2754,7 +2750,12 @@ impl Controller {
                 _ => None,
             };
             let Some(code) = refused else {
-                return result;
+                break result.map_err(|error| {
+                    if matches!(error, RemoteError::RootOffline { .. }) {
+                        self.wake_revision_poller();
+                    }
+                    stream_error_text(&error, root, chinese)
+                })?;
             };
             let next = {
                 let mut remote = self.remote.lock().unwrap();
@@ -2762,7 +2763,7 @@ impl Controller {
                     remote.preview_refused.clear();
                 }
                 let entry = remote.preview_refused.entry(file.id).or_default();
-                match route {
+                match &route {
                     AudioRoute::Pcm(_) if code == "PREVIEW_UNSUPPORTED_FORMAT" => entry.0 = true,
                     AudioRoute::Flac(_) if code == "TRANSCODER_UNAVAILABLE" => {
                         remote.flac_unavailable = true;
@@ -2787,90 +2788,11 @@ impl Controller {
             };
             tracing::info!(id = file.id, from = %route.tag(), to = %next.tag(), %code, "audition preview refused; falling back");
             // Never loop: each refusal narrows the choice, and /stream is the end.
-            *route = if next == *route || !route.is_preview() {
+            route = if next == route || !route.is_preview() {
                 AudioRoute::Stream
             } else {
                 next
             };
-        };
-        let both_failed = |error: &RemoteError, fallback: &RemoteError| {
-            if chinese {
-                format!(
-                    "{}；WebDAV 备用地址也失败：{}",
-                    stream_error_text(error, root, true),
-                    stream_error_text(fallback, root, true)
-                )
-            } else {
-                format!(
-                    "{} WebDAV fallback also failed: {}",
-                    stream_error_text(error, root, false),
-                    stream_error_text(fallback, root, false)
-                )
-            }
-        };
-        let cancelled = || RemoteError::Cancelled.localized(chinese);
-        let open_webdav = |source: StreamSource| {
-            let key = memory_key(&AudioRoute::Stream, "webdav");
-            self.open_stream(&key, file, source, cancel, generation)
-        };
-        let stream = match webdav {
-            // The server reports the root offline and a WebDAV URL is configured: the NAS
-            // may still serve it directly, so try WebDAV first; the server is asked only if
-            // that fails (its root status may be stale).
-            Some(webdav) if webdav_first(root, true) => {
-                tracing::info!(
-                    "root offline on the server; streaming from the configured WebDAV URL first"
-                );
-                match open_webdav(webdav) {
-                    Ok(stream) => {
-                        route = AudioRoute::Stream;
-                        stream
-                    }
-                    Err(RemoteError::Cancelled) => return Err(cancelled()),
-                    Err(fallback) => match open_primary(&mut route) {
-                        Ok(stream) => stream,
-                        Err(RemoteError::Cancelled) => return Err(cancelled()),
-                        Err(error @ RemoteError::LibraryChanged(_)) => {
-                            return Err(stream_error_text(&error, root, chinese));
-                        }
-                        Err(error) => {
-                            if matches!(error, RemoteError::RootOffline { .. }) {
-                                self.wake_revision_poller();
-                            }
-                            return Err(both_failed(&error, &fallback));
-                        }
-                    },
-                }
-            }
-            webdav => match (open_primary(&mut route), webdav) {
-                (Ok(stream), _) => stream,
-                (Err(RemoteError::Cancelled), _) => return Err(cancelled()),
-                (Err(error @ RemoteError::LibraryChanged(_)), _) => {
-                    return Err(stream_error_text(&error, root, chinese));
-                }
-                // The whole root is offline and there is no WebDAV URL: the server's
-                // message at once (no retry loop); refresh the root status shown in the
-                // header and notice.
-                (Err(error @ RemoteError::RootOffline { .. }), None) => {
-                    self.wake_revision_poller();
-                    return Err(stream_error_text(&error, root, chinese));
-                }
-                (Err(error), Some(webdav)) => {
-                    if matches!(error, RemoteError::RootOffline { .. }) {
-                        self.wake_revision_poller();
-                    }
-                    tracing::info!(%error, "server audio stream failed; trying the configured WebDAV URL");
-                    match open_webdav(webdav) {
-                        Ok(stream) => {
-                            route = AudioRoute::Stream;
-                            stream
-                        }
-                        Err(RemoteError::Cancelled) => return Err(cancelled()),
-                        Err(fallback) => return Err(both_failed(&error, &fallback)),
-                    }
-                }
-                (Err(error), None) => return Err(stream_error_text(&error, root, chinese)),
-            },
         };
         let target = playback_path(&route);
         {
@@ -3651,8 +3573,6 @@ fn stream_error_text(error: &RemoteError, root: Option<&RemoteRoot>, chinese: bo
     }
 }
 
-/// The WebDAV stream source for a record, only when the user configured a WebDAV address
-/// for its root (per-root URL or global base); server-suggested URLs are not used.
 /// Names of the roots `/roots` reports online (§6.4): list Waveforms that were
 /// `root_offline` there are asked for again.
 fn online_root_names(roots: &[RemoteRoot]) -> Vec<String> {
@@ -3682,7 +3602,7 @@ fn root_retry_message(still_offline: &[String], chinese: bool) -> String {
     }
 }
 
-/// Roots saved with a snapshot: names, paths and WebDAV URLs stay valid, but their status
+/// Roots saved with a snapshot retain names and paths, but their status
 /// is from the sync and must not decide anything now (no status = online, ask the server).
 fn without_status(roots: &[RemoteRoot]) -> Vec<RemoteRoot> {
     roots
@@ -3696,32 +3616,6 @@ fn without_status(roots: &[RemoteRoot]) -> Vec<RemoteRoot> {
             ..root
         })
         .collect()
-}
-
-/// Whether to stream from the configured WebDAV URL before asking the server: only when
-/// the server reports the file's root offline (otherwise the server stream is preferred).
-fn webdav_first(root: Option<&RemoteRoot>, webdav_configured: bool) -> bool {
-    webdav_configured && root.is_some_and(|root| root.state() == RootState::Offline)
-}
-
-fn configured_webdav_source(
-    file: &AudioFile,
-    roots: &[RemoteRoot],
-    settings: &DataSourceSettings,
-    secrets: &RemoteSecrets,
-) -> Option<StreamSource> {
-    let configured: Vec<_> = effective_roots(roots, &settings.webdav)
-        .into_iter()
-        .filter(|root| matches!(root.source, UrlSource::User | UrlSource::GlobalBase))
-        .collect();
-    let url = map_server_path(&file.file_path, &configured).ok()?;
-    Some(StreamSource::new(
-        url,
-        SourceAuth::Basic(WebDavAuth {
-            username: settings.webdav.username.clone(),
-            password: secrets.webdav_password.clone(),
-        }),
-    ))
 }
 
 /// The record's name when known (a server-mode cache copy), else the path's file name.
@@ -3835,11 +3729,10 @@ mod tests {
     use super::cancel_when_released;
     use super::{
         AddressForm, AutoSync, DataSourceSwitch, NOTICE_RETRY, NOTICE_SETTINGS, NOTICE_UPDATE,
-        RemoteStartup, address_hint, configured_webdav_source, connection_verdict,
-        is_remote_cache_path, merge_roots, playback_name, revision_notice, root_retry_message,
-        tokenless_note, webdav_first, without_status,
+        RemoteStartup, address_hint, connection_verdict, is_remote_cache_path, merge_roots,
+        playback_name, revision_notice, root_retry_message, tokenless_note, without_status,
     };
-    use audiolib_core::config::{DataSourceMode, DataSourceSettings};
+    use audiolib_core::config::DataSourceMode;
     use audiolib_remote::RemoteError;
 
     #[test]
@@ -3903,8 +3796,7 @@ mod tests {
         assert!(!startup_sync_opens_manager(&Err(RemoteError::Cancelled)));
     }
     use audiolib_remote::{
-        CacheState, CachedIdentity, RemoteCache, RemoteRoot, RemoteSecrets, RevisionCheck,
-        RootState, SourceAuth,
+        CacheState, CachedIdentity, RemoteCache, RemoteRoot, RevisionCheck, RootState, SourceAuth,
     };
 
     #[test]
@@ -4979,7 +4871,6 @@ mod tests {
         let roots = vec![RemoteRoot {
             name: "sfx".into(),
             server_path: "/srv/sfx".into(),
-            webdav_url: Some("http://nas/sfx".into()),
             online: Some(false),
             status: Some("offline".into()),
             status_message: Some("Root directory not found".into()),
@@ -4990,53 +4881,8 @@ mod tests {
         assert_eq!(fresh[0].state(), RootState::Online);
         assert_eq!(fresh[0].status_message, None);
         assert_eq!(fresh[0].server_path, "/srv/sfx");
-        assert_eq!(fresh[0].webdav_url.as_deref(), Some("http://nas/sfx"));
-        assert!(!webdav_first(Some(&fresh[0]), true));
     }
 
-    #[test]
-    fn an_offline_root_streams_from_a_configured_webdav_url_first() {
-        let root = |status: &str| RemoteRoot {
-            name: "sfx".into(),
-            server_path: "/srv/sfx".into(),
-            status: Some(status.into()),
-            ..Default::default()
-        };
-        assert!(webdav_first(Some(&root("offline")), true));
-        assert!(!webdav_first(Some(&root("offline")), false));
-        for status in ["online", "waking", "checking"] {
-            assert!(!webdav_first(Some(&root(status)), true), "{status}");
-        }
-        assert!(!webdav_first(None, true));
-    }
-
-    #[test]
-    fn webdav_fallback_needs_a_user_configured_address() {
-        let file = AudioFile::from(audiolib_core::AudioFileData {
-            file_path: "/srv/sfx/a b.wav".into(),
-            ..Default::default()
-        });
-        let roots = vec![RemoteRoot {
-            name: "sfx".into(),
-            server_path: "/srv/sfx".into(),
-            webdav_url: Some("http://server/dav/sfx".into()),
-            ..Default::default()
-        }];
-        let mut settings = DataSourceSettings::default();
-        let secrets = RemoteSecrets::default();
-        assert!(
-            configured_webdav_source(&file, &roots, &settings, &secrets).is_none(),
-            "a server-suggested WebDAV URL is not a fallback"
-        );
-        settings
-            .webdav
-            .root_urls
-            .insert("sfx".into(), "http://nas/sfx".into());
-        settings.webdav.username = "dav".into();
-        let source = configured_webdav_source(&file, &roots, &settings, &secrets).unwrap();
-        assert!(source.url.starts_with("http://nas/sfx/a"), "{}", source.url);
-        assert!(matches!(source.auth, SourceAuth::Basic(_)));
-    }
     #[test]
     fn revision_notice_decides_what_the_user_sees() {
         assert_eq!(

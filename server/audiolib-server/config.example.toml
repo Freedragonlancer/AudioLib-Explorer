@@ -149,9 +149,7 @@ revision_poll_secs = 3
 [[roots]]
 name = "SFX_Main"
 server_path = "/srv/audiolib/music/SFX_Main"
-webdav_url = "http://nas.example.lan:8080/SFX_Main"
 
 [[roots]]
 name = "Field_Recordings"
 server_path = "/srv/audiolib/music/Field_Recordings"
-# webdav_url is optional; it is reported as null when absent.

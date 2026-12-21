@@ -1,5 +1,5 @@
 // crates/audiolib-remote/src/secrets.rs
-//! API token and WebDAV password storage, separate from settings.json.
+//! API token storage, separate from settings.json.
 //!
 //! Stored at `<data dir>/remote/secrets.bin`. On Windows the JSON payload is encrypted
 //! for the current user with DPAPI; elsewhere it is written with owner-only access.
@@ -29,9 +29,6 @@ pub struct RemoteSecrets {
     /// Address binding for the mirrored token. Older unbound files remain readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_server_url: Option<String>,
-    /// Global, like the other WebDAV settings.
-    #[serde(default)]
-    pub webdav_password: String,
     /// Per-profile secrets keyed by profile id. Older clients ignore this field (and
     /// drop it when they save; [`RemoteSecrets::reconcile`] then migrates again).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -94,9 +91,7 @@ fn binding_error() -> RemoteError {
 impl RemoteSecrets {
     /// Nothing stored (saving removes the file).
     pub fn is_empty(&self) -> bool {
-        self.token.is_empty()
-            && self.webdav_password.is_empty()
-            && self.profiles.values().all(|secret| secret.token.is_empty())
+        self.token.is_empty() && self.profiles.values().all(|secret| secret.token.is_empty())
     }
 
     /// Token saved for a profile (empty when none).
@@ -109,7 +104,7 @@ impl RemoteSecrets {
     }
 
     /// Select credentials for a temporary endpoint override after loading committed
-    /// profiles. Preserve global WebDAV credentials only for the configured server.
+    /// profiles. Credentials are bound to the exact endpoint.
     pub fn for_endpoint(&self, settings: &DataSourceSettings, url: &str) -> Result<Self> {
         let target = server_binding(url)?;
         let token = settings
@@ -119,14 +114,8 @@ impl RemoteSecrets {
             .find(|profile| server_binding(&profile.server_url).ok().as_ref() == Some(&target))
             .map(|profile| self.token_for(&profile.id))
             .unwrap_or_default();
-        let configured = server_binding(&settings.server_url).ok().as_ref() == Some(&target);
         Ok(Self {
             token: token.to_owned(),
-            webdav_password: if configured {
-                self.webdav_password.clone()
-            } else {
-                String::new()
-            },
             ..Self::default()
         })
     }
@@ -243,7 +232,6 @@ impl std::fmt::Debug for RemoteSecrets {
         formatter
             .debug_struct("RemoteSecrets")
             .field("token", &redacted(&self.token))
-            .field("webdav_password", &redacted(&self.webdav_password))
             .field("profiles", &self.profiles)
             .finish()
     }
@@ -345,17 +333,19 @@ mod tests {
         );
         let secrets = RemoteSecrets {
             token: "tok-密钥-123".into(),
-            webdav_password: "dav-pass".into(),
             ..RemoteSecrets::default()
         };
         save_secrets(directory.path(), &secrets).unwrap();
         let raw = std::fs::read(secrets_path(directory.path())).unwrap();
         if audiolib_windows::user_secret_protection_available() {
-            assert!(!raw.windows(8).any(|window| window == b"dav-pass"));
+            assert!(
+                !raw.windows(secrets.token.len())
+                    .any(|window| window == secrets.token.as_bytes())
+            );
         }
         assert_eq!(load_secrets(directory.path()).unwrap(), secrets);
         let debug = format!("{secrets:?}");
-        assert!(!debug.contains("tok-") && !debug.contains("dav-pass"));
+        assert!(!debug.contains("tok-"));
         save_secrets(directory.path(), &RemoteSecrets::default()).unwrap();
         assert!(!secrets_path(directory.path()).exists());
         std::fs::create_dir_all(directory.path().join("remote")).unwrap();
@@ -391,7 +381,12 @@ mod profile_tests {
         let mut secrets = load_profile_secrets(directory.path(), &settings).unwrap();
         assert_eq!(secrets.token_for(DEFAULT_PROFILE_ID), "lan-token");
         assert_eq!(secrets.token, "lan-token");
-        assert_eq!(secrets.webdav_password, "dav");
+        assert!(
+            serde_json::to_value(&secrets)
+                .unwrap()
+                .get("webdav_password")
+                .is_none()
+        );
         // A second profile with its own token; switching mirrors the top-level token.
         let ext = settings
             .upsert_external_profile(DEFAULT_PROFILE_ID, "https://audiolib.example.com", None)
@@ -674,7 +669,6 @@ mod profile_tests {
         secrets.set_token(DEFAULT_PROFILE_ID, "first");
         secrets.set_token(&second, "second");
         secrets.bind_profiles(&settings).unwrap();
-        secrets.webdav_password = "dav".into();
         assert_eq!(
             secrets
                 .for_endpoint(&settings, "https://HOST.test:443/One/api/v1")
@@ -686,7 +680,6 @@ mod profile_tests {
             .for_endpoint(&settings, "https://other.test/Two")
             .unwrap();
         assert_eq!(other.token, "second");
-        assert!(other.webdav_password.is_empty());
         // Legacy profile grouping folds prefix case even when an admin edited only the
         // top-level URL. The mirrored token still belongs to its original profile.
         settings.server_url = "https://host.test/one".into();

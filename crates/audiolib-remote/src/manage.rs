@@ -976,7 +976,7 @@ mod tests {
         let (server, _) = server(|method, path| match (method, path) {
             ("GET", "/api/v1/roots") => TestResponse::json(
                 200,
-                r#"[{"name":"SFX","server_path":"/srv/audiolib/library/ExampleLibrary/SFX","webdav_url":null,"file_count":22,"missing_count":0,"online":true,"status":"online","status_message":null,"checked_at":1704067200,"scanning":false,"last_scan":{"id":2,"subpath":"","mode":"incremental","state":"completed","started_at":1704067260,"finished_at":1704067380,"scanned":25,"added":20,"updated":0,"removed":0,"unchanged":2,"errors":3}},{"name":"Foley","server_path":"/x/Foley","file_count":null,"missing_count":0,"online":true,"status":"waking","scanning":true,"last_scan":{"id":5,"subpath":"Doors","mode":"full","state":"running","started_at":1704067800,"finished_at":null,"scanned":10}},{"name":"Ambience","path":"/x/Ambience","available":true}]"#,
+                r#"[{"name":"SFX","server_path":"/srv/audiolib/library/ExampleLibrary/SFX","file_count":22,"missing_count":0,"online":true,"status":"online","status_message":null,"checked_at":1704067200,"scanning":false,"last_scan":{"id":2,"subpath":"","mode":"incremental","state":"completed","started_at":1704067260,"finished_at":1704067380,"scanned":25,"added":20,"updated":0,"removed":0,"unchanged":2,"errors":3}},{"name":"Foley","server_path":"/x/Foley","file_count":null,"missing_count":0,"online":true,"status":"waking","scanning":true,"last_scan":{"id":5,"subpath":"Doors","mode":"full","state":"running","started_at":1704067800,"finished_at":null,"scanned":10}},{"name":"Ambience","path":"/x/Ambience","available":true}]"#,
             ),
             ("POST", "/api/v1/roots/SFX/check") => TestResponse::json(
                 200,

@@ -18,7 +18,7 @@ The current implementation is the Cargo workspace at the repository root. See `d
 - `crates/audiolib-audio`: streaming decode, resampling, CPAL playback and Waveform caches.
 - `crates/audiolib-windows`: x64 ASIO driver identity and Windows path integration.
 - `crates/audiolib-ipc`: bounded local named-pipe playback control; local-only, never a network listener.
-- `crates/audiolib-remote`: blocking HTTP client for server mode (snapshot sync, WebDAV playback cache, DPAPI-protected secrets); see `doc/Rust_Remote_Mode.md`.
+- `crates/audiolib-remote`: blocking HTTP client for server mode (snapshot sync, server audio streaming and caching, DPAPI-protected secrets); see `doc/Rust_Remote_Mode.md`.
 - `server/audiolib-server`: axum library server for server mode; its HTTP contract is `doc/api/README.md`.
 - `app/audiolib-desktop` / `app/audiolib-cli`: GUI and CLI adapters.
 

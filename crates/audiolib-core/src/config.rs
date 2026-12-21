@@ -2,7 +2,6 @@
 //! Portable defaults and one-time, read-only interpretation of legacy YAML settings.
 use crate::{Error, Result, SortOrder};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[path = "local_libraries.rs"]
@@ -21,23 +20,8 @@ pub enum DataSourceMode {
     /// The local SQLite library and local asset paths (the original behaviour).
     #[default]
     Local,
-    /// A read-only cached snapshot of an AudioLib server library, audio over WebDAV.
+    /// A read-only snapshot with audio streamed by the AudioLib server.
     Server,
-}
-
-/// Non-secret WebDAV preferences. The password is stored separately by audiolib-remote.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WebDavSettings {
-    /// Quick fallback: `<base_url>/<root name>/<relative path>` when neither a user
-    /// override nor a server-provided URL exists for a scan root.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_url: Option<String>,
-    #[serde(default)]
-    pub username: String,
-    /// User WebDAV URL per server scan root name. An entry overrides the server's
-    /// suggested `webdav_url`; a missing or empty entry uses the server default.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub root_urls: BTreeMap<String, String>,
 }
 
 /// Default seconds between background server revision checks.
@@ -68,8 +52,7 @@ fn default_play_history_limit() -> u32 {
     PLAY_HISTORY_LIMIT_PER_LIBRARY
 }
 
-/// Data source preferences persisted in settings.json. Secrets (API token and WebDAV
-/// password) are deliberately absent: they live in a protected sidecar file.
+/// Data source preferences persisted in settings.json. API tokens live in a protected sidecar.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DataSourceSettings {
     #[serde(default)]
@@ -79,8 +62,6 @@ pub struct DataSourceSettings {
     /// (see [`crate::server_url`]).
     #[serde(default)]
     pub server_url: String,
-    #[serde(default)]
-    pub webdav: WebDavSettings,
     /// Seconds between background `GET /library` revision checks in server mode;
     /// `0` disables periodic checks (manual refresh still checks).
     #[serde(default = "default_poll_interval")]
@@ -120,7 +101,6 @@ impl Default for DataSourceSettings {
         Self {
             mode: DataSourceMode::default(),
             server_url: String::new(),
-            webdav: WebDavSettings::default(),
             poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
             auto_sync: false,
             audition_memory_mb: DEFAULT_AUDITION_MEMORY_MB,
@@ -150,22 +130,6 @@ impl DataSourceSettings {
             return Err(Error::Validation(format!(
                 "Audition memory must be {MIN_AUDITION_MEMORY_MB}..={MAX_AUDITION_MEMORY_MB} MiB"
             )));
-        }
-        if let Some(base) = self
-            .webdav
-            .base_url
-            .as_deref()
-            .filter(|url| !url.is_empty())
-        {
-            validate_http_url(base, "WebDAV base URL")?;
-        }
-        for (name, url) in &self.webdav.root_urls {
-            if !url.trim().is_empty() {
-                validate_http_url(url, &format!("WebDAV URL for {name}"))?;
-            }
-        }
-        if self.webdav.username.len() > 256 || self.webdav.username.contains(['\r', '\n']) {
-            return Err(Error::Validation("WebDAV username is invalid".into()));
         }
         self.validate_profiles()?;
         self.validate_local_libraries()?;
@@ -207,42 +171,6 @@ impl DataSourceSettings {
         self.mode = DataSourceMode::Local;
         Some(problem)
     }
-}
-
-/// Validate one set of WebDAV preferences (a profile override has the global shape).
-pub(crate) fn validate_webdav(webdav: &WebDavSettings) -> Result<()> {
-    if let Some(base) = webdav.base_url.as_deref().filter(|url| !url.is_empty()) {
-        validate_http_url(base, "WebDAV base URL")?;
-    }
-    for (name, url) in &webdav.root_urls {
-        if !url.trim().is_empty() {
-            validate_http_url(url, &format!("WebDAV URL for {name}"))?;
-        }
-    }
-    if webdav.username.len() > 256 || webdav.username.contains(['\r', '\n']) {
-        return Err(Error::Validation("WebDAV username is invalid".into()));
-    }
-    Ok(())
-}
-
-/// Accept only absolute http(s) URLs with a host and no embedded credentials.
-pub fn validate_http_url(url: &str, label: &str) -> Result<()> {
-    let trimmed = url.trim();
-    let rest = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .ok_or_else(|| Error::Validation(format!("{label} must start with http:// or https://")))?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty()
-        || authority.contains('@')
-        || trimmed.len() > 2048
-        || trimmed.chars().any(char::is_whitespace)
-    {
-        return Err(Error::Validation(format!(
-            "{label} requires a host and must not contain spaces or credentials"
-        )));
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1681,7 +1609,6 @@ mod tests {
         config.pregenerate_list_waveforms = true;
         config.hold_list_waveform_batches_after_audition = true;
         config.allowed_scan_roots = vec![directory.path().join("sounds")];
-        config.data_source.webdav.username = "existing-user".into();
         config.audio_table = AudioTablePreferences {
             name_width: 452.5,
             duration_width: 90.0,
@@ -2304,12 +2231,6 @@ mod tests {
         config.data_source.auto_sync = true;
         config.data_source.mode = DataSourceMode::Server;
         config.data_source.server_url = "http://server.example.lan:8790".into();
-        config.data_source.webdav.username = "sound".into();
-        config
-            .data_source
-            .webdav
-            .root_urls
-            .insert("SFX".into(), "http://nas/dav/SFX".into());
         config.data_source.validate().unwrap();
         config.save().unwrap();
         let saved = std::fs::read_to_string(directory.path().join("settings.json")).unwrap();
@@ -2342,11 +2263,6 @@ mod tests {
         settings.server_url = "http://user:pw@host:8790".into();
         assert!(settings.validate().is_err());
         settings.server_url = "https://host:8790/".into();
-        assert!(settings.validate().is_ok());
-        settings.webdav.base_url = Some("http:// spaced".into());
-        assert!(settings.validate().is_err());
-        settings.webdav.base_url = None;
-        settings.webdav.root_urls.insert("A".into(), String::new());
         assert!(settings.validate().is_ok());
         settings.mode = DataSourceMode::Local;
         settings.server_url.clear();

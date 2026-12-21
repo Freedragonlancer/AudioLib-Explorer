@@ -8,7 +8,7 @@ Ordinary local writers use schema 8. The server in this branch [migrates at star
 
 ## Where roots are stored
 
-Each root has a unique name (compared case-insensitively) and an absolute `server_path` on the server. Optional `webdav_url` is reported to clients.
+Each root has a unique name (compared case-insensitively) and an absolute `server_path` on the server.
 
 - A fresh install reads `[[roots]]` from the TOML config.
 - The LAN admin page (`/admin`, section 库根目录) and the client root API write `admin-settings.json` beside `library_db`. Once that file contains a root list, it replaces the TOML list until the next saved edit.
@@ -28,7 +28,7 @@ Three ways to add one:
 
 The client shows those buttons when this server is the active source, the snapshot is open, and `/api/v1/capabilities` says this client may manage the library. Otherwise the page is view-only. Default `manage_mode = "lan"` allows a LAN-direct client and returns 403 `MANAGE_FORBIDDEN` for an external token. `manage_mode = "off"` refuses every client, which is the bundled Docker config. `manage_mode = "all"` also allows an external token; turn that on only for clients trusted to browse server disks and scan them.
 
-**Edit resource path…** / **修改资源路径…** moves an existing root to another absolute directory. The server relocates the indexed tree in one transaction. A missing or invalid target rejects the whole change. File ids, Metadata and annotations stay. A WebDAV URL stored for the old directory is cleared. Drive roots and filesystem roots cannot be relocated. The name stays the same. This is also unavailable during a scan.
+**Edit resource path…** / **修改资源路径…** moves an existing root to another absolute directory. The server relocates the indexed tree in one transaction. A missing or invalid target rejects the whole change. File ids, Metadata and annotations stay. Drive roots and filesystem roots cannot be relocated. The name stays the same. This is also unavailable during a scan.
 
 **Delete sound root…** / **删除音效库…** removes that root's folder and audio records from the library, including annotations, and drops the root from the saved list. The directory and the audio files on disk are left in place. Before the delete, the server writes `backups/before-root-remove-<uuid>.db` beside the library. A rescan can index the same files again; they receive new ids, and the removed annotations do not come back.
 

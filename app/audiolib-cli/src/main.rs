@@ -273,8 +273,8 @@ enum RemoteCommand {
         #[arg(long)]
         url: Option<String>,
     },
-    /// Check DNS/TCP, the TLS handshake (https), health, the token, library, roots, a
-    /// stream and preview sample and each root's WebDAV URL.
+    /// Check DNS/TCP, TLS (https), server health, token, library and roots, then sample
+    /// the original audio stream and audition preview.
     Test {
         /// Test this server address (e.g. https://audiolib.example.com:8443) instead of
         /// the saved one; only credentials bound to the target endpoint are used.
@@ -1051,12 +1051,6 @@ fn remote_with_secrets(
     if let Some(url) = override_url {
         overridden.server_url = audiolib_core::server_url::normalize_server_url(url)
             .map_err(|error| anyhow::anyhow!("Invalid --url: {error}"))?;
-        if !audiolib_remote::same_api_endpoint(
-            &config.data_source.server_url,
-            &overridden.server_url,
-        ) {
-            overridden.webdav = Default::default();
-        }
         overridden.mode = audiolib_core::config::DataSourceMode::Server;
     }
     let settings = &overridden;
@@ -1109,7 +1103,7 @@ fn remote_with_secrets(
                 "server_url": settings.server_url,
                 "url_override": override_url.is_some(),
                 "address": address,
-                // Certificate policy for https:// servers and WebDAV (`remote test` reports the
+                // Certificate policy for https:// servers (`remote test` reports the
                 // actual handshake).
                 "tls": {
                     "used": https,
@@ -1130,10 +1124,6 @@ fn remote_with_secrets(
                     "transcode": profile.transcode_enabled(),
                 })),
                 "audition_transcode": config.data_source.audition_transcode(),
-                "webdav_username": settings.webdav.username,
-                "webdav_password_saved": !secrets.webdav_password.is_empty(),
-                "webdav_base_url": settings.webdav.base_url,
-                "webdav_root_urls": settings.webdav.root_urls,
                 "poll_interval_secs": settings.poll_interval_secs,
                 "auto_sync": settings.auto_sync,
                 "database": active.as_ref().map(|state| cache.database_path(state)),
@@ -1143,18 +1133,14 @@ fn remote_with_secrets(
         RemoteCommand::Test { .. } => {
             require_server()?;
             let state = endpoint_cache();
-            let roots = state
-                .as_ref()
-                .map_or(&[][..], |state| state.roots.as_slice());
             let report = audiolib_remote::test_connection(
                 settings,
                 &secrets,
-                roots,
                 state.as_ref().map(|_| &cache),
                 false,
             );
             let mut reply = audiolib_core::success(json!(report));
-            // Optional checks (WebDAV) that failed: reported, but the test still succeeds.
+            // Optional sample checks can report a warning without failing the connection.
             let mut warnings = report.warnings(false);
             if secrets.token.trim().is_empty() {
                 warnings.insert(
@@ -1307,7 +1293,6 @@ fn remote_with_secrets(
                         "kind": profile.kind,
                         "group": profile.group_key(),
                         "library_id": profile.library_id,
-                        "webdav_override": profile.webdav.is_some(),
                         "last_test": profile.last_test,
                         "transcode": profile.transcode_enabled(),
                         "active": source.active.as_deref() == Some(profile.id.as_str()),

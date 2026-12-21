@@ -3,17 +3,11 @@
 //!
 //! Steps: DNS + TCP connect, TLS handshake (`https://` only; the same OS trust store as
 //! every request), `/health`, token + library (`/library`), roots, a one-byte
-//! `/audio/{id}/stream` sample, a small `/audio/{id}/preview` throughput sample, then the
-//! optional per-root WebDAV checks.
-//!
-//! The server's `/audio/{id}/stream` is the primary audio source, so WebDAV steps are
-//! optional: a root without a WebDAV URL is skipped with a note, and an unreachable WebDAV
-//! URL is a warning that does not fail the report.
+//! `/audio/{id}/stream` sample and a small `/audio/{id}/preview` throughput sample.
 use crate::client::{RemoteClient, RemoteLibrary, RemoteRoot, agent};
 use crate::error::{RemoteError, Result};
-use crate::mapping::{EffectiveRoot, UrlSource, effective_roots, root_status_text};
+use crate::mapping::root_status_text;
 use crate::secrets::RemoteSecrets;
-use crate::stream::WebDavAuth;
 use crate::stream::probe_stream;
 use crate::sync::{RemoteCache, snapshot_schema_error};
 use crate::tls::TlsInfo;
@@ -38,7 +32,6 @@ pub enum ProbeStep {
     Stream,
     /// A small `GET /audio/{id}/preview` range to estimate audition throughput (optional).
     Preview,
-    WebDav,
 }
 
 /// Outcome of one stage; `skipped` steps were not attempted (a prerequisite failed, or for
@@ -46,19 +39,15 @@ pub enum ProbeStep {
 #[derive(Clone, Debug, Serialize)]
 pub struct StepReport {
     pub step: ProbeStep,
-    /// Root name for WebDAV steps, otherwise empty.
+    /// Sampled file ID for audio probes, otherwise empty.
     pub target: String,
     pub ok: bool,
     pub skipped: bool,
-    /// The step does not decide the overall result: a failure is a warning (WebDAV, a
-    /// sampled record whose file is missing on the server).
+    /// Failures of optional probes are warnings, e.g. a missing sampled file.
     pub optional: bool,
     pub elapsed_ms: u64,
     /// Human-readable, localized result.
     pub message: String,
-    /// Effective URL checked by WebDAV steps.
-    pub url: Option<String>,
-    pub url_source: Option<UrlSource>,
 }
 
 /// Full report returned by [`test_connection`].
@@ -69,9 +58,8 @@ pub struct ConnectionReport {
     /// `/health` status: `ok`, `starting` or `error` (library not open yet).
     pub server_status: Option<String>,
     pub library: Option<RemoteLibrary>,
-    /// Roots from the server, or the supplied cached roots when the server failed.
+    /// Scan roots returned by the tested server.
     pub roots: Vec<RemoteRoot>,
-    pub effective_roots: Vec<EffectiveRoot>,
     /// Normalised server base URL that was tested.
     pub server_url: Option<String>,
     /// TLS session details for `https://` servers.
@@ -105,7 +93,7 @@ impl ConnectionReport {
 
 impl ConnectionReport {
     /// True when every required step succeeded and none was skipped; optional steps
-    /// (WebDAV, see [`StepReport::optional`]) never fail the report.
+    /// (see [`StepReport::optional`]) never fail the report.
     pub fn ok(&self) -> bool {
         !self.steps.is_empty()
             && self
@@ -196,7 +184,7 @@ fn step_name(step: &StepReport, chinese: bool) -> String {
         (ProbeStep::Tls, false) => "TLS handshake / certificate".to_owned(),
         (ProbeStep::Preview, true) => format!("试听预览吞吐 {}", step.target),
         (ProbeStep::Preview, false) => format!("Preview throughput {}", step.target),
-        (ProbeStep::Health, true) => "服务器在线".to_owned(),
+        (ProbeStep::Health, true) => "服务器健康检查".to_owned(),
         (ProbeStep::Health, false) => "Server health".to_owned(),
         (ProbeStep::Library, true) => "令牌检查 / 素材库".to_owned(),
         (ProbeStep::Library, false) => "Token check / library".to_owned(),
@@ -204,7 +192,6 @@ fn step_name(step: &StepReport, chinese: bool) -> String {
         (ProbeStep::Roots, false) => "Scan roots".to_owned(),
         (ProbeStep::Stream, true) => format!("服务器音频流 {}", step.target),
         (ProbeStep::Stream, false) => format!("Audio stream {}", step.target),
-        (ProbeStep::WebDav, _) => format!("WebDAV {}", step.target),
     };
     name.trim_end().to_owned()
 }
@@ -223,8 +210,6 @@ fn step(
         optional: false,
         elapsed_ms: started.elapsed().as_millis() as u64,
         message: outcome.unwrap_or_else(|error| error),
-        url: None,
-        url_source: None,
     }
 }
 
@@ -242,8 +227,6 @@ fn skipped(step: ProbeStep, chinese: bool) -> StepReport {
             "skipped (previous step failed)"
         }
         .into(),
-        url: None,
-        url_source: None,
     }
 }
 
@@ -257,8 +240,6 @@ fn note(step: ProbeStep, message: String) -> StepReport {
         optional: true,
         elapsed_ms: 0,
         message,
-        url: None,
-        url_source: None,
     }
 }
 
@@ -563,68 +544,14 @@ fn network_steps(report: &mut ConnectionReport, address: &ServerAddress, chinese
     }
 }
 
-/// Check a WebDAV collection with `PROPFIND Depth: 0` (falls back to `HEAD` when the
-/// server rejects the method). Returns the HTTP status on success (2xx/207).
-pub fn probe_webdav(url: &str, auth: &WebDavAuth) -> Result<u16> {
-    let agent = agent(Duration::from_secs(8), Duration::from_secs(10));
-    let target = if url.ends_with('/') {
-        url.to_owned()
-    } else {
-        format!("{url}/")
-    };
-    let mut builder = ureq::http::Request::builder()
-        .method(
-            ureq::http::Method::from_bytes(b"PROPFIND")
-                .map_err(|error| RemoteError::Protocol(error.to_string()))?,
-        )
-        .uri(&target)
-        .header("Depth", "0");
-    if let Some(header) = auth.header() {
-        builder = builder.header("Authorization", header);
-    }
-    let request = builder
-        .body(())
-        .map_err(|error| RemoteError::Validation(format!("{url}: {error}")))?;
-    let mut status = agent
-        .run(request)
-        .map_err(|error| RemoteError::from_transport(error, url))?
-        .status()
-        .as_u16();
-    if matches!(status, 405 | 501) {
-        let mut head = agent.head(&target);
-        if let Some(header) = auth.header() {
-            head = head.header("Authorization", &header);
-        }
-        status = head
-            .call()
-            .map_err(|error| RemoteError::from_transport(error, url))?
-            .status()
-            .as_u16();
-    }
-    match status {
-        200..=299 => Ok(status),
-        401 | 403 => Err(RemoteError::Unauthorized(format!(
-            "WebDAV {url}: HTTP {status}; check the WebDAV username and password"
-        ))),
-        _ => Err(RemoteError::from_status(
-            status,
-            "",
-            &format!("WebDAV {url}"),
-        )),
-    }
-}
-
-/// Run health, token/library, roots, a one-byte audio stream check (on a record of the
-/// synced snapshot in `cache`, when there is one for the server's library) and optional
-/// per-root WebDAV checks. Roots fall back to `cached_roots` when the server is unavailable
-/// so WebDAV URLs (including a global base URL) can still be verified.
+/// Check connectivity, library access and scan roots. Sample server audio and
+/// preview throughput when a matching snapshot is available.
 /// The library step also verifies snapshot schema compatibility. A successful API
 /// response is retained in the report even when its schema cannot be synced. Messages
 /// are localized; secrets never appear.
 pub fn test_connection(
     settings: &DataSourceSettings,
     secrets: &RemoteSecrets,
-    cached_roots: &[RemoteRoot],
     cache: Option<&RemoteCache>,
     chinese: bool,
 ) -> ConnectionReport {
@@ -658,7 +585,6 @@ pub fn test_connection(
         (Some(_), Ok(address)) => network_steps(&mut report, address, chinese),
         _ => false,
     };
-    let mut server_roots = None;
     if client.is_some() && !reachable {
         for skipped_step in [
             ProbeStep::Health,
@@ -813,7 +739,7 @@ pub fn test_connection(
                         })
                         .map_err(|error| error.localized(chinese)),
                 ));
-                server_roots = roots.ok();
+                report.roots = roots.unwrap_or_default();
                 if compatible {
                     let (stream, sampled) =
                         stream_step(client, report.library.as_ref(), cache, chinese);
@@ -835,62 +761,6 @@ pub fn test_connection(
             report.steps.push(skipped(ProbeStep::Preview, chinese));
         }
     }
-    report.roots = server_roots.unwrap_or_else(|| cached_roots.to_vec());
-    report.effective_roots = effective_roots(&report.roots, &settings.webdav);
-    let auth = WebDavAuth {
-        username: settings.webdav.username.clone(),
-        password: secrets.webdav_password.clone(),
-    };
-    for root in &report.effective_roots {
-        let started = Instant::now();
-        let Some(url) = &root.url else {
-            let mut entry = note(
-                ProbeStep::WebDav,
-                if chinese {
-                    "未配置 WebDAV，试听走服务器流".into()
-                } else {
-                    "no WebDAV URL configured; playback uses the server stream".into()
-                },
-            );
-            entry.target = root.name.clone();
-            entry.url_source = Some(root.source);
-            report.steps.push(entry);
-            continue;
-        };
-        let outcome = probe_webdav(url, &auth)
-            .map(|status| {
-                if chinese {
-                    format!("可访问（HTTP {status}，来源：{}）", root.source.label(true))
-                } else {
-                    format!(
-                        "reachable (HTTP {status}, source: {})",
-                        root.source.label(false)
-                    )
-                }
-            })
-            .map_err(|error| {
-                if chinese {
-                    format!(
-                        "{}（{}；WebDAV 为可选项，试听仍走服务器流）",
-                        error.localized(true),
-                        root.source.label(true)
-                    )
-                } else {
-                    format!(
-                        "{} ({}; WebDAV is optional, playback still uses the server stream)",
-                        error.localized(false),
-                        root.source.label(false)
-                    )
-                }
-            });
-        let mut entry = step(ProbeStep::WebDav, started, outcome);
-        entry.target = root.name.clone();
-        entry.url = Some(url.clone());
-        entry.url_source = Some(root.source);
-        // The server stream is the primary audio source; WebDAV never fails the report.
-        entry.optional = true;
-        report.steps.push(entry);
-    }
     report
 }
 
@@ -898,7 +768,6 @@ pub fn test_connection(
 mod tests {
     use super::*;
     use crate::test_server::{TestResponse, TestServer};
-    use crate::util::base64;
     use audiolib_core::config::DataSourceMode;
     use std::sync::{Arc, Mutex};
 
@@ -935,8 +804,7 @@ mod tests {
                     server_url: server.url.clone(),
                     ..Default::default()
                 };
-                let report =
-                    test_connection(&settings, &RemoteSecrets::default(), &[], None, chinese);
+                let report = test_connection(&settings, &RemoteSecrets::default(), None, chinese);
                 let supported = (3..=5).contains(&version);
                 assert_eq!(report.ok(), supported, "{}", report.summary(chinese));
                 assert!(!report.unauthorized && !report.server_starting());
@@ -993,8 +861,6 @@ mod tests {
             optional: false,
             elapsed_ms: 3,
             message: "fine".into(),
-            url: None,
-            url_source: None,
         };
         let mut report = ConnectionReport {
             steps: vec![
@@ -1014,8 +880,8 @@ mod tests {
         report.steps.push(StepReport {
             optional: true,
             ok: false,
-            target: "SFX".into(),
-            ..ok(ProbeStep::WebDav)
+            target: "#42".into(),
+            ..ok(ProbeStep::Preview)
         });
         assert_eq!(report.verdict(false), "ok · 0.3.5 · r6 · 1 warnings");
         report.steps[2] = StepReport {
@@ -1057,10 +923,9 @@ mod tests {
         };
         let secrets = RemoteSecrets {
             token: "tok".into(),
-            webdav_password: String::new(),
             ..RemoteSecrets::default()
         };
-        let report = test_connection(&settings, &secrets, &[], None, false);
+        let report = test_connection(&settings, &secrets, None, false);
         assert!(report.server_starting() && !report.ok());
         // DNS/TCP passes; plain http has only a TLS note.
         assert!(report.steps[0].ok && report.steps[0].step == ProbeStep::Connect);
@@ -1083,10 +948,9 @@ mod tests {
         );
         let wrong = RemoteSecrets {
             token: "wrong".into(),
-            webdav_password: String::new(),
             ..RemoteSecrets::default()
         };
-        let report = test_connection(&settings, &wrong, &[], None, true);
+        let report = test_connection(&settings, &wrong, None, true);
         assert!(
             report.steps[3].message.contains("401"),
             "{:#?}",
@@ -1100,22 +964,13 @@ mod tests {
     }
 
     #[test]
-    fn report_covers_every_step_with_sources_and_latency() {
-        let dav = TestServer::start(|request| {
-            let auth = format!("Basic {}", base64(b"me:pw"));
-            match (request.method.as_str(), request.path.as_str()) {
-                (_, _) if request.header("authorization") != Some(auth.as_str()) => {
-                    TestResponse::json(401, "")
-                }
-                ("PROPFIND", "/dav/SFX/") if request.header("depth") == Some("0") => {
-                    TestResponse::json(207, "<multistatus/>")
-                }
-                ("PROPFIND", "/plain/Foley/") => TestResponse::json(405, ""),
-                ("HEAD", "/plain/Foley/") => TestResponse::json(200, ""),
-                _ => TestResponse::json(404, ""),
-            }
+    fn connection_test_ignores_legacy_audio_urls_and_reports_only_server_steps() {
+        let (sent, received) = std::sync::mpsc::channel();
+        let alternate = TestServer::start(move |_| {
+            sent.send(()).unwrap();
+            TestResponse::json(500, "")
         });
-        let dav_url = dav.url.clone();
+        let dav_url = alternate.url.clone();
         let api = TestServer::start(move |request| {
             match request.path.as_str() {
             "/api/v1/health" => TestResponse::json(
@@ -1136,29 +991,24 @@ mod tests {
             "/api/v1/roots" => TestResponse::json(
                 200,
                 &format!(
-                    r#"[{{"name":"SFX","server_path":"/V/SFX","webdav_url":"{dav_url}/dav/SFX"}},{{"name":"Foley","server_path":"/V/Foley","webdav_url":null}},{{"name":"Music","server_path":"/V/Music","webdav_url":null}}]"#
+                    r#"[{{"name":"SFX","server_path":"/V/SFX","webdav_url":"{dav_url}/dav/SFX"}},{{"name":"Foley","server_path":"/V/Foley"}},{{"name":"Music","server_path":"/V/Music"}}]"#
                 ),
             ),
             _ => TestResponse::json(404, "{}"),
         }
         });
-        let mut settings = DataSourceSettings {
-            mode: DataSourceMode::Server,
-            server_url: api.url.clone(),
-            ..Default::default()
-        };
-        settings.webdav.username = "me".into();
-        settings
-            .webdav
-            .root_urls
-            .insert("Foley".into(), format!("{}/plain/Foley", dav.url));
+        let settings: DataSourceSettings = serde_json::from_value(serde_json::json!({
+            "mode": "server",
+            "server_url": api.url,
+            "webdav": { "base_url": alternate.url, "root_urls": {"Foley": alternate.url} }
+        }))
+        .unwrap();
         let secrets = RemoteSecrets {
             token: "tok".into(),
-            webdav_password: "pw".into(),
             ..RemoteSecrets::default()
         };
-        let report = test_connection(&settings, &secrets, &[], None, false);
-        assert_eq!(report.steps.len(), 10, "{:#?}", report.steps);
+        let report = test_connection(&settings, &secrets, None, false);
+        assert_eq!(report.steps.len(), 7, "{:#?}", report.steps);
         assert_eq!(report.server_url.as_deref(), Some(api.url.as_str()));
         assert!(report.steps[0].ok, "{:#?}", report.steps);
         assert!(
@@ -1171,19 +1021,12 @@ mod tests {
         assert!(report.steps[5].skipped && report.steps[5].optional);
         assert_eq!(report.steps[6].step, ProbeStep::Preview);
         assert!(report.steps[6].skipped && report.steps[6].optional);
-        assert!(report.steps[7].ok && report.steps[8].ok);
-        assert_eq!(report.steps[7].url_source, Some(UrlSource::Server));
-        assert_eq!(report.steps[8].url_source, Some(UrlSource::User));
-        // A root without a WebDAV URL is skipped, not failed: playback uses the server stream.
-        let music = &report.steps[9];
-        assert!(music.skipped && music.optional && music.url.is_none());
-        assert_eq!(music.url_source, Some(UrlSource::Missing));
-        assert!(music.message.contains("server stream"), "{music:#?}");
+        assert_eq!(report.roots.len(), 3);
         assert!(!report.unauthorized);
         assert!(report.ok(), "{}", report.summary(false));
         assert!(report.warnings(false).is_empty());
         let summary = report.summary(true);
-        assert!(summary.contains("√ 服务器在线"), "{summary}");
+        assert!(summary.contains("√ 服务器健康检查"), "{summary}");
         // §6.2 `public_url`: shown (normalised) when testing another address.
         assert_eq!(
             report.public_url.as_deref(),
@@ -1200,38 +1043,23 @@ mod tests {
         let mut same = report.clone();
         same.server_url = Some("https://audiolib.example.com:8443/api/v1".into());
         assert_eq!(same.other_public_url(), None);
-        assert!(
-            summary.contains("– WebDAV Music · no WebDAV URL configured"),
-            "{summary}"
-        );
-        assert!(
-            test_connection(&settings, &secrets, &[], None, true)
-                .summary(true)
-                .contains("– WebDAV Music · 未配置 WebDAV，试听走服务器流")
-        );
         assert!(!summary.contains("tok") && !summary.contains("pw"));
         let json = serde_json::to_value(&report).unwrap();
-        assert_eq!(json["steps"][9]["skipped"], true);
-        assert_eq!(json["steps"][9]["optional"], true);
+        assert!(!json.to_string().contains(&alternate.url));
         assert_eq!(json["steps"][0]["step"], "connect");
 
         let bad = RemoteSecrets {
             token: "nope".into(),
-            webdav_password: "pw".into(),
             ..RemoteSecrets::default()
         };
-        let cached = vec![RemoteRoot {
-            name: "SFX".into(),
-            server_path: "/V/SFX".into(),
-            webdav_url: Some(format!("{}/dav/SFX", dav.url)),
-            ..Default::default()
-        }];
-        let report = test_connection(&settings, &bad, &cached, None, true);
+        let report = test_connection(&settings, &bad, None, true);
         assert!(report.unauthorized);
         assert!(report.steps[2].ok && !report.steps[3].ok && report.steps[4].skipped);
         assert!(report.steps[5].skipped && !report.steps[5].optional);
         assert!(report.steps[3].message.contains("401"));
-        assert!(report.steps[7].ok, "cached roots still verify WebDAV");
+        assert!(report.roots.is_empty());
+        assert_eq!(report.steps.len(), 7);
+        assert!(received.try_recv().is_err(), "contacted a legacy audio URL");
         assert!(!report.ok());
     }
 
@@ -1250,10 +1078,9 @@ mod tests {
                     200,
                     r#"{"library_id":"open","schema_version":3,"revision":1}"#,
                 ),
-                "/api/v1/roots" => TestResponse::json(
-                    200,
-                    r#"[{"name":"TestSFX","server_path":"/V/TestSFX","webdav_url":null}]"#,
-                ),
+                "/api/v1/roots" => {
+                    TestResponse::json(200, r#"[{"name":"TestSFX","server_path":"/V/TestSFX"}]"#)
+                }
                 _ => TestResponse::json(404, "{}"),
             }
         });
@@ -1263,7 +1090,7 @@ mod tests {
             ..Default::default()
         };
         let no_token = RemoteSecrets::default();
-        let report = test_connection(&settings(&open.url), &no_token, &[], None, true);
+        let report = test_connection(&settings(&open.url), &no_token, None, true);
         assert!(report.ok(), "{}", report.summary(true));
         assert!(report.steps[3].ok && report.steps[4].ok);
 
@@ -1277,7 +1104,7 @@ mod tests {
                 r#"{"error_code":"UNAUTHORIZED","message":"missing token"}"#,
             ),
         });
-        let report = test_connection(&settings(&secured.url), &no_token, &[], None, true);
+        let report = test_connection(&settings(&secured.url), &no_token, None, true);
         assert!(report.unauthorized);
         assert!(!report.ok());
         assert!(
@@ -1323,12 +1150,9 @@ mod tests {
     }
 
     #[test]
-    fn stream_step_samples_a_synced_record_and_webdav_failures_are_warnings() {
+    fn stream_step_samples_a_synced_record_and_reports_server_failures() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        // A configured WebDAV URL that is broken.
-        let dav = TestServer::start(|_| TestResponse::json(500, ""));
-        let dead_dav = format!("{}/dav/SFX", dav.url);
         // 0: Range honoured, 1: file missing, 2: Range ignored, 3: token rejected,
         // 4: root offline.
         let mode = Arc::new(AtomicUsize::new(0));
@@ -1346,9 +1170,7 @@ mod tests {
                 }
                 "/api/v1/roots" => TestResponse::json(
                     200,
-                    &format!(
-                        r#"[{{"name":"SFX","server_path":"/V/SFX","webdav_url":"{dead_dav}"}},{{"name":"Music","server_path":"/V/Music","webdav_url":null}}]"#
-                    ),
+                    r#"[{"name":"SFX","server_path":"/V/SFX"},{"name":"Music","server_path":"/V/Music"}]"#,
                 ),
                 preview if preview.starts_with("/api/v1/audio/5/preview?codec=pcm&sr=48000&bits=16") => {
                     assert_eq!(request.header("range"), Some("bytes=0-524287"));
@@ -1391,10 +1213,9 @@ mod tests {
         };
         let secrets = RemoteSecrets {
             token: "tok".into(),
-            webdav_password: String::new(),
             ..RemoteSecrets::default()
         };
-        let run = |chinese| test_connection(&settings, &secrets, &[], Some(&cache), chinese);
+        let run = |chinese| test_connection(&settings, &secrets, Some(&cache), chinese);
 
         let report = run(true);
         let stream = &report.steps[5];
@@ -1413,20 +1234,12 @@ mod tests {
             "{preview:#?}"
         );
         assert!(preview.message.contains("48000 Hz/16-bit/2 ch"));
-        let sfx = &report.steps[7];
-        assert!(!sfx.ok && !sfx.skipped && sfx.optional, "{sfx:#?}");
-        assert!(sfx.message.contains("可选"));
-        assert!(report.steps[8].skipped && report.steps[8].optional);
         assert!(report.ok(), "{}", report.summary(true));
-        let warnings = report.warnings(true);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].starts_with("WebDAV SFX"));
+        assert!(report.warnings(true).is_empty());
         let summary = report.summary(true);
         assert!(summary.contains("√ 服务器音频流 #5"), "{summary}");
         assert!(summary.contains("√ 试听预览吞吐 #5"), "{summary}");
         assert!(summary.contains("√ DNS / TCP 连接"), "{summary}");
-        assert!(summary.contains("! WebDAV SFX"), "{summary}");
-        assert!(summary.contains("– WebDAV Music"), "{summary}");
 
         mode.store(1, Ordering::SeqCst);
         let report = run(false);
@@ -1435,7 +1248,7 @@ mod tests {
         // Nothing to sample for the preview: a note, not a warning.
         assert!(report.steps[6].skipped && report.steps[6].optional);
         assert!(report.ok(), "a missing sampled file is a warning");
-        assert_eq!(report.warnings(false).len(), 2);
+        assert_eq!(report.warnings(false).len(), 1);
 
         mode.store(2, Ordering::SeqCst);
         let report = run(false);
@@ -1459,7 +1272,7 @@ mod tests {
         // A snapshot of another library is not sampled.
         let empty = tempfile::tempdir().unwrap();
         let other = RemoteCache::new(empty.path());
-        let report = test_connection(&settings, &secrets, &[], Some(&other), false);
+        let report = test_connection(&settings, &secrets, Some(&other), false);
         assert!(report.steps[5].skipped && report.steps[5].optional);
         mode.store(0, Ordering::SeqCst);
         assert!(report.ok());
@@ -1476,10 +1289,9 @@ mod tests {
         };
         let secrets = RemoteSecrets {
             token: "tok".into(),
-            webdav_password: String::new(),
             ..RemoteSecrets::default()
         };
-        let report = test_connection(&settings, &secrets, &[], None, false);
+        let report = test_connection(&settings, &secrets, None, false);
         assert_eq!(
             report.server_url.as_deref(),
             Some(format!("https://localhost:{port}").as_str())
@@ -1505,7 +1317,7 @@ mod tests {
             server_url: site.url.clone(),
             ..Default::default()
         };
-        let report = test_connection(&settings, &RemoteSecrets::default(), &[], None, false);
+        let report = test_connection(&settings, &RemoteSecrets::default(), None, false);
         let health = &report.steps[2];
         assert_eq!(health.step, ProbeStep::Health);
         assert!(
@@ -1526,7 +1338,6 @@ mod tests {
         let report = test_connection(
             &settings("https://audiolib-test.invalid:8443"),
             &RemoteSecrets::default(),
-            &[],
             None,
             false,
         );
@@ -1550,7 +1361,6 @@ mod tests {
         let report = test_connection(
             &settings("https://host:99999"),
             &RemoteSecrets::default(),
-            &[],
             None,
             true,
         );

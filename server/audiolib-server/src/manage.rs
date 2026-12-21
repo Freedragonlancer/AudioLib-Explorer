@@ -509,7 +509,6 @@ impl AppState {
         roots.push(crate::config::RootConfig {
             name: name.clone(),
             server_path: path,
-            webdav_url: None,
         });
         if cancel.load(Ordering::Acquire) {
             return Err(Error::Cancelled.into());
@@ -714,10 +713,6 @@ impl AppState {
         let before = monitor.roots().to_vec();
         let mut after = before.clone();
         after[index].server_path = path.clone();
-        // A WebDAV location for the old directory would serve the wrong resources.
-        if before[index].server_path != path {
-            after[index].webdav_url = None;
-        }
         let source = &before[index].server_path;
         if source.file_name().is_none() || path.file_name().is_none() {
             return Err(ApiError::validation(
