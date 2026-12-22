@@ -580,13 +580,13 @@ HTTP 200 视为 DTO 兼容保证；须先升级客户端，之后在维护窗口
 |---|---|---|
 | `checking` | `true` | 启动后第一次检查还没结束（按在线处理） |
 | `online` | `true` | 最近一次检查或音频流打开成功 |
-| `waking` | `true` | 之前在线，新的检查或文件打开已超过 5 秒未返回（多半是硬盘在唤醒）；**慢不等于离线** |
+| `waking` | `true` | 新的检查或文件打开已超过 5 秒未返回，可能正在唤醒硬盘。音频请求等待离线根恢复期间，`GET /roots` 也可显示此状态，扫描仍须通过独立的可用性检查 |
 | `offline` | `false` | 确定的失败（根目录不存在/卷未挂载、无权限、I/O 或连接错误），或检查/文件打开超过 `root_offline_secs` 秒（默认 120）仍未返回（`Root has not answered for N s`）；`status_message` 给出原因（不含路径） |
 
 - `checked_at`：最近一次完成的检查（或音频流打开）的 Unix 秒，启动后尚未完成时为 `null`。
 - 离线后无需人工干预：任何一次检查或音频流打开成功都会立刻恢复 `online`。
-- 根缓存为离线时：`/audio/{id}/stream`（**GET 和 HEAD 都一样**，所以客户端可以用一个 `HEAD` 触发重查）、`/audio/{id}/waveform` 和 `/audio/{id}/artwork` 先做一次**有界的即时重查**（最多等约 2 秒，由检查线程执行）：卷已恢复就直接正常响应（不会先收到一次 503）；仍离线或 2 秒内没有结论则返回 503 `ROOT_OFFLINE` + `Retry-After: 5`，`message` 如 `Library root "SFX_Main" is offline: Root directory not found (volume not mounted?)`，未完成的检查在后台继续。重查请求会合并：每个根同一时间只有一个检查在跑，并发请求等同一个结果，不会形成检查风暴。
-- **`POST /roots/{name}/check`**：同样的有界即时重查（约 2 秒），返回该根更新后的 `/roots` 条目。2 秒内没有结论时返回当时的状态，检查在后台继续：之前在线的根显示 `waking`，之前离线的根保持 `offline`（直到某次检查成功），首次检查未完成为 `checking`。未知根名返回 404 `NOT_FOUND`。适合客户端“重试”按钮。
+- 根缓存为离线时：`/audio/{id}/stream`（**GET 和 HEAD 都一样**，所以客户端可以用一个 `HEAD` 触发重查）、`/audio/{id}/waveform`、`/audio/{id}/preview` 和 `/audio/{id}/artwork` 先做一次**有界的即时重查**（最多等 30 秒，若 `root_offline_secs` 更短则采用该值）：卷已恢复就直接正常响应（不会先收到一次 503）；明确离线或等待到期仍没有结论则返回 503 `ROOT_OFFLINE` + `Retry-After: 5`，`message` 如 `Library root "SFX_Main" is offline: Root directory not found (volume not mounted?)`，未完成的检查在后台继续。重查请求会合并：每个根同一时间只有一个检查在跑，并发音频请求共用这个结果。连接测试（含 `AudioLibCli remote test`）抽样音频流和预览时，各自最多等待响应头 35 秒，TCP 连接超时保持不变。
+- **`POST /roots/{name}/check`**：手动重查仍最多等待约 2 秒，返回该根更新后的 `/roots` 条目。2 秒内没有结论时返回当时的状态，检查在后台继续：之前在线的根显示 `waking`，之前离线的根保持 `offline`（直到某次检查成功），首次检查未完成为 `checking`。未知根名返回 404 `NOT_FOUND`。适合客户端“重试”按钮。
 - 文件打开失败时，服务端会顺带检查该根：根本身不可达则标记离线并返回 503 `ROOT_OFFLINE`；根可达但文件访问遇到超时/连接断开/网络文件句柄失效（`ETIMEDOUT`、`ENOTCONN`、`ECONNRESET`、`ESTALE` 等）时同样返回 503 `ROOT_OFFLINE`（`Root is not answering reliably: …`，可重试，不改根状态）；根可达且文件不存在才按文件缺失返回 404，其余 I/O 错误（如 `EIO`）为 500 `IO`。**根离线或变慢都不会把库里的文件标为 missing**。
 - 扫描器遵守同样的规则：根目录不存在/不可读时扫描直接失败，不改任何记录；扫描途中目录读取出错（例如卷断开）时不做 missing 对账；全量扫描遇到**完全为空**的根目录（只有 `.DS_Store` 等隐藏文件也算空；典型的未挂载挂载点）也不做 missing 对账（代价：用户真的删光了根目录下所有文件和文件夹时，记录不会被标 missing，直到根目录里重新有内容后再全量扫描；这种情况下流端点对这些文件返回 404）；慢只会让扫描变慢，扫描本身没有超时。
 
@@ -705,7 +705,7 @@ HTTP 200 视为 DTO 兼容保证；须先升级客户端，之后在维护窗口
 规则：
 
 - **返回时机与超时**：返回前服务端要解析根目录和 `subpath`（NAS 硬盘休眠时可能要 20–30 秒或更久），所以 `POST /scans` **不受 30 秒限制**。客户端放弃等待（断开）时扫描照常开始，用 `GET /scans/current` 找回。
-- **根离线**：根在状态缓存里为 `offline` 时先做与 `/stream` 相同的有界即时重查（约 2 秒，§6.4），仍离线 → 503 `ROOT_OFFLINE` + `Retry-After: 5`（`message` 为 `Library root "<根名>" is offline: <原因>`）；扫描线程解析根目录时失败（卷未挂载、无权限、网络超时）也返回 503 `ROOT_OFFLINE`。这些情况都不建会话、不改库。
+- **根离线**：根在状态缓存里为 `offline` 时先做有界即时重查（扫描最多约 2 秒，音频请求见 §6.4），仍离线 → 503 `ROOT_OFFLINE` + `Retry-After: 5`（`message` 为 `Library root "<根名>" is offline: <原因>`）；扫描线程解析根目录时失败（卷未挂载、无权限、网络超时）也返回 503 `ROOT_OFFLINE`。这些情况都不建会话、不改库。
 - **同一时间只有一个扫描**：本服务端已有扫描（运行或暂停中，含刚开始解析目录的）→ 409 `BUSY`（`message` 含会话 id）；另一个进程（CLI、本地模式桌面端）正在扫描或维护同一个库 → 409 `BUSY`。扫描期间 `POST /audio/metadata/batch` 返回 409 `BUSY`（§6.3，与本地模式相同）；单条 `PATCH /audio/{id}/metadata` 和 `POST /audio/{id}/plays` 照常可用。
 - **慢盘、空根、出错（§6.4 的规则不变）**：根目录不存在/不可读时扫描直接失败、不改记录；扫描途中目录读取出错（例如卷断开）、遇到符号链接（不跟随）、被取消或失败时都**不做 missing 对账**；全量扫描遇到完全为空的根（典型的未挂载挂载点）也不对账；慢只会让扫描变慢。单个文件读不出来记一条 `error_details`，扫描继续（但全量扫描只要有任何错误就不做 missing 对账）。
 - **子目录扫描**：扫描范围是 `subpath` 之下；它的文件夹记录挂在所属根的文件夹树下（必要时先建好从根到该子目录的文件夹记录），不会变成单独的顶层文件夹。全量子目录扫描只对该子目录范围做 missing 对账。
@@ -1016,7 +1016,7 @@ X-AudioLib-Library-Id: <当前库身份>
   - `If-Range`：只接受与当前 `ETag` 完全相同的强 ETag，此时按 `Range` 返回 206；不匹配、弱 ETag（`W/"…"`）或 HTTP 日期 → 忽略 `Range`，返回 **200 + 整个文件**。
 - **只提供配置的根下的文件**：服务端把库里的 `file_path` 规范化（解析符号链接和 `..`），只有落在某个 `[[roots]] server_path`（同样规范化，按路径分量比较，每次请求时重新解析，因此启动后才挂载的卷也有效）之下的普通文件才会返回；Unix 上打开后还核对打开的文件与检查过的路径是同一个文件（设备号 + inode），不一致也拒绝。根之外的路径返回与文件缺失**完全相同**的 404，不泄露根之外的文件是否存在。
 - **404 `NOT_FOUND`**：无此记录；或文件缺失、不是普通文件、不在配置的根下（后三种 `message` 相同，均含 `missing`）。
-- **根离线 / 慢速磁盘**：文件所在的根离线时先即时重查（约 2 秒），仍离线则返回 503 `ROOT_OFFLINE` + `Retry-After: 5`（§6.4）；`HEAD` 同样触发重查。本端点没有时间上限，NAS 硬盘唤醒期间请求会一直等待，不会 408。
+- **根离线 / 慢速磁盘**：文件所在的根离线时先即时重查（最多 30 秒），仍离线则返回 503 `ROOT_OFFLINE` + `Retry-After: 5`（§6.4）；`HEAD` 同样触发重查。本端点没有时间上限，NAS 硬盘唤醒期间请求会一直等待，不会 408。
 - **并发上限**：同时进行中的流响应最多 `max_streams` 个（服务端配置，默认 16；名额一直占用到响应体发完、客户端断开，或客户端连续 60 秒不接收数据，见 §2.1 末尾的“连接与超时”）。超出时返回 **503 `BUSY`** + `Retry-After: 1`，客户端按 `Retry-After` 稍后重试。304/416 不占名额。§8.1 的预览**不占**这些名额（有自己的 `max_previews`），所以拖出下载等把 `/stream` 名额占满时预览照常可用。
 - **响应体不完整**：发送途中文件被截断或连接中断时，客户端收到的字节数会少于 `Content-Length`（或 `Content-Range` 所示长度），应视为失败并重试（可用 `If-Range` + 已收到部分续传）。文件缺失时，下次重扫后 `GET /audio/{id}` 的 `missing` 为 true（流端点本身不改库）。
 - 服务端用 tokio 文件 + 分块流（256 KiB）发送，不会把整个文件读入内存。
@@ -1094,7 +1094,7 @@ X-AudioLib-Library-Id: <当前库身份>
 
 #### 两种编码共同的规则
 
-- 选择文件、根目录限制、404、根离线 503 `ROOT_OFFLINE` + `Retry-After: 5`（先即时重查约 2 秒）、慢速 NAS 唤醒（**无 30 秒时间上限**，不会 408）、文件在阻塞线程池中打开、打开超过 10 秒记 WARN：与 `/stream` 完全相同（§6.4）。文件缺失是 404，不会变成一个坏掉的流。
+- 选择文件、根目录限制、404、根离线 503 `ROOT_OFFLINE` + `Retry-After: 5`（先即时重查，最多 30 秒）、慢速 NAS 唤醒（**无 30 秒时间上限**，不会 408）、文件在阻塞线程池中打开、打开超过 10 秒记 WARN：与 `/stream` 完全相同（§6.4）。文件缺失是 404，不会变成一个坏掉的流。
 - 以后可能的扩展：进程内（纯 Rust）FLAC 编码，替代 ffmpeg 并得到确定、可 Range 的 FLAC；Opus（`kbps=`，客户端需另配解码器）；转码结果缓存。
 
 ### 8.2 专辑封面 `GET /albums/{id}/artwork` 与兼容音频端点
@@ -1115,7 +1115,7 @@ schema 8 使用共享专辑实体：优先按 WAV Metadata 的 `library` 归组�
 
 此兼容端点保留按音频记录 id 读取内嵌封面的语义（ID3 `APIC`，复用 `audiolib_audio::probe_with_artwork`），不依赖专辑存储结构。客户端连接 schema 3–7 的服务器时只升级自有快照副本，再用固定的共享成员顺序调用此端点，不发送本地 album ID。**图片字节不写入主库或快照。**
 
-- 鉴权同 §2.2。支持 `GET` 和 `HEAD`。不受 30 秒上限；打开文件、根目录限制、根离线 503 `ROOT_OFFLINE`（先即时重查约 2 秒）与 `/stream` 相同（§6.4）。
+- 鉴权同 §2.2。支持 `GET` 和 `HEAD`。不受 30 秒上限；打开文件、根目录限制、根离线 503 `ROOT_OFFLINE`（先即时重查，最多 30 秒）与 `/stream` 相同（§6.4）。
 - **支持检测**：`GET /capabilities` 的 `compatibility.features.album_artwork` ≥ 1。旧服务端没有这个 feature 时客户端跳过请求，不要改去逐条探测一个不存在的端点。
 - 请求必须带单个非空 `X-AudioLib-Library-Id`，绑定当前快照的库身份；缺失、空值或重复为 409 `LIBRARY_ID_REQUIRED`，与当前服务器库不符为 409 `LIBRARY_CHANGED`，读取文件前即拒绝。200 和 304 返回 `X-Library-Id`，客户端核对一致后才缓存或显示。
 - 封面解码使用独立的两个并发名额，不占试听名额；已满时返回 503 `BUSY`、`Retry-After: 1`。
@@ -1159,7 +1159,7 @@ schema 8 使用共享专辑实体：优先按 WAV Metadata 的 `library` 归组�
 - **`ETag`**：`W/"wf4-k2-<16 位十六进制>"`，由上面的缓存键计算，任一参数、库/源身份或文件版本变化都会变化；zstd 响应的 `ETag` 另带 `-zstd` 后缀。`If-None-Match` 匹配 → 304（带 `ETag`，无响应体）。`Cache-Control: private, no-cache`。
 - **压缩**：`Accept-Encoding` 含 `zstd`（q ≠ 0）时返回 `Content-Encoding: zstd`（压缩副本同样缓存），`Content-Length` 为压缩后长度。所有响应都带 `Vary: Accept-Encoding`。实测（60 s 立体声 48 kHz/24-bit，本地存储，release）：`buckets=1024&colors=1` 计算 140 ms，JSON 239 KiB → zstd 24 KiB；`colors=0` 15 ms，199 KiB → 15 KiB；`buckets=8192&colors=1` 1.9 MiB → 192 KiB。计算时间主要是读取 + 解码，NAS 上的长文件按其读取速度计。
 - **并发**：同时最多 `max_waveforms` 个（默认 4）请求在打开/计算，其余**排队等待**（不返回 503）；客户端断开时立即让出名额，正在进行的解码在下一块（4096 帧）处取消，不写缓存。
-- **根离线 / 慢速磁盘**：与 `/stream` 完全相同（§6.4）：根缓存为离线时先即时重查（约 2 秒），仍离线返回 503 `ROOT_OFFLINE` + `Retry-After: 5`；没有 30 秒时间上限，NAS 唤醒期间一直等待；打开超过 10 秒记 WARN。解码途中网络卷断开（超时类错误）同样返回 `ROOT_OFFLINE`。
+- **根离线 / 慢速磁盘**：与 `/stream` 完全相同（§6.4）：根缓存为离线时先即时重查（最多 30 秒），仍离线返回 503 `ROOT_OFFLINE` + `Retry-After: 5`；没有 30 秒时间上限，NAS 唤醒期间一直等待；打开超过 10 秒记 WARN。解码途中网络卷断开（超时类错误）同样返回 `ROOT_OFFLINE`。
 - 其他错误：无此记录 / 文件缺失 / 不在根下 → 404 `NOT_FOUND`（同 §8）；无法解码 → 500 `AUDIO`；非整数 id 400 `VALIDATION`。
 
 <a id="native-detail"></a>
@@ -1245,7 +1245,7 @@ schema 8 使用共享专辑实体：优先按 WAV Metadata 的 `library` 归组�
 **服务端处理**：
 
 1. 校验请求；按 `ids` 分块查库，得到记录的路径和 missing 标记（不访问根目录）。
-2. 先看根状态缓存（§6.4）：根为 `offline` 的项直接 `root_offline`，**不访问磁盘**，也不像 §9 那样先做 2 秒即时重查（避免一页里每个离线根都要等）；需要时客户端用 `POST /roots/{name}/check`。
+2. 先看根状态缓存（§6.4）：根为 `offline` 的项直接 `root_offline`，**不访问磁盘**，也不像 §9 那样先做最长 30 秒的即时重查（避免一页里每个离线根都要等）；需要时客户端用 `POST /roots/{name}/check`。
 3. 其余项只对源文件做 `stat`（**不打开文件，不读音频数据**；比 §9 命中缓存时的打开检查更轻）得到文件 ETag 与缓存键，再查列表缓存：键一致 → `ok` / `not_modified`；没有缓存或键不一致（文件已变）→ 放入后台按需队列，返回 `pending`。
 4. 时间预算：第 3 步在阻塞线程池中最多 8 个并行，整个请求的 `stat` 预算为 **2 秒**；到时仍没结果的项返回 `pending`（多半是 NAS 在唤醒），未结束的 `stat` 在后台结束，计入 §6.4 每根未结束打开的上限（超出上限的项直接 `pending`）。
 5. 本端点**从不在请求内解码音频**：不占 `max_waveforms` 名额，也不使用 `max_streams` / `max_previews` / `max_transcodes` 名额；解码只在后台工作线程里进行（§9.2）。根在线且命中缓存时应在几十毫秒内返回。

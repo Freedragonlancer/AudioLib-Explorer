@@ -272,8 +272,7 @@ fn stream_step(
     };
     let outcome = probe_stream(&client.stream_source(id));
     let missing = matches!(outcome, Err(RemoteError::NotFound(_)));
-    // A sleeping NAS disk can take 20-30 s to answer the first audio request; the short
-    // probe then times out. Still a failure, with a hint about the wake-up.
+    // A wake slower than the audio probe budget still gets a useful diagnostic.
     let waking = matches!(outcome, Err(RemoteError::Timeout(_)));
     let message = outcome
         .map(|probe| match (probe.status, chinese) {
@@ -342,7 +341,7 @@ fn preview_step(client: &RemoteClient, id: Option<i64>, chinese: bool) -> StepRe
     );
     let outcome = (|| -> Result<(u64, Duration, Duration, String)> {
         // The shared keep-alive pool, like auditions (a stale pooled connection is retried).
-        let agent = agent(Duration::from_secs(15), Duration::from_secs(30));
+        let agent = agent(crate::stream::AUDIO_PROBE_TIMEOUT, Duration::from_secs(30));
         let authorization = client.stream_source(id).auth.header();
         let range = format!("bytes=0-{}", PREVIEW_SAMPLE_BYTES - 1);
         let mut response = crate::abort::call_fresh(|| {

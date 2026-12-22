@@ -42,9 +42,10 @@ const VENDOR_PREVIEW_SLOTS: usize = 2;
 const MAX_FOLDER_DEPTH: usize = 256;
 /// Name prefix of snapshot temporary directories (see [`AppState::prepare_snapshot`]).
 const SNAPSHOT_PREFIX: &str = "audiolib-snapshot-";
-/// Budget of the inline root recheck done by a stream on a root cached as offline and by
-/// `POST /roots/{name}/check`.
+/// Budget for interactive root checks and scan admission.
 pub const INLINE_RECHECK: Duration = Duration::from_secs(2);
+/// Allow a sleeping NAS to spin up during an audio request's offline-root recheck.
+const AUDIO_RECHECK: Duration = Duration::from_secs(30);
 /// Unfinished stream opens allowed per root, per `max_streams` + `max_previews` slot
 /// (stream and preview opens share this bound). Slots are released
 /// when a waiting client disconnects, but a blocked `open()` (sleeping disk, pending
@@ -1811,7 +1812,7 @@ impl AppState {
     pub fn roots_response(&self) -> Result<Vec<RootResponse>> {
         let monitor = self.root_monitor();
         (0..monitor.roots().len())
-            .map(|index| self.root_response(&monitor, index, monitor.status(index)))
+            .map(|index| self.root_response(&monitor, index, monitor.reported_status(index)))
             .collect()
     }
 
@@ -1945,7 +1946,7 @@ impl AppState {
     ///
     /// This is the only request path that touches root directories. There is no time
     /// limit: opening a file on a sleeping NAS disk may take 20-30 s or more. A root
-    /// cached as offline gets a bounded inline recheck ([`INLINE_RECHECK`]) and is refused
+    /// cached as offline gets a bounded inline recheck (up to 30 s) and is refused
     /// with [`OpenError::RootOffline`] unless that brings it back. The open registers with
     /// the root monitor while it runs (a hung open turns the root `waking`, then
     /// `offline`); a root already holding 4 x (`max_streams` + `max_previews`) unfinished
@@ -1968,31 +1969,17 @@ impl AppState {
         let index = monitor.root_index_for(Path::new(&audio.file_path));
         let root_name = index.map_or_else(String::new, |index| monitor.roots()[index].name.clone());
         progress.set(root_name.clone(), audio.file_path.clone());
-        if let Some(index) = index {
-            let mut status = monitor.status(index);
-            if status.state == RootState::Offline {
-                status = monitor.check_now(index, INLINE_RECHECK);
-            }
-            if status.state == RootState::Offline {
-                return Err(OpenError::RootOffline {
-                    root: root_name,
-                    reason: status.message.unwrap_or_default(),
-                });
-            }
-            let unfinished = monitor.opens_in_progress(index);
-            if unfinished
-                >= self
-                    .inner
-                    .open_slots
-                    .saturating_mul(UNFINISHED_OPENS_PER_SLOT)
-            {
-                return Err(OpenError::RootOffline {
-                    root: root_name,
-                    reason: format!("{unfinished} earlier file opens have not finished yet"),
-                });
-            }
-        }
-        let _registration = index.map(|index| monitor.begin_open(index));
+        let limit = self
+            .inner
+            .open_slots
+            .saturating_mul(UNFINISHED_OPENS_PER_SLOT);
+        let _registration = index
+            .map(|index| monitor.begin_audio_open(index, limit, AUDIO_RECHECK))
+            .transpose()
+            .map_err(|reason| OpenError::RootOffline {
+                root: root_name,
+                reason,
+            })?;
         let started = Instant::now();
         let result = self.open_in_root(id, audio, index);
         let elapsed = started.elapsed();

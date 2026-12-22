@@ -1389,10 +1389,17 @@ pub struct StreamProbe {
     pub etag: Option<String>,
 }
 
+/// Leave headroom for the server's 30 s offline-root check without extending
+/// connection establishment or body read timeouts.
+pub(crate) const AUDIO_PROBE_TIMEOUT: Duration = Duration::from_secs(35);
+
 /// Check a stream source with a one-byte `Range: bytes=0-0` request (the body is not
 /// read). Errors are classified like stream errors (`404` missing, `401` token, `503`).
 pub fn probe_stream(source: &StreamSource) -> Result<StreamProbe> {
-    let agent = agent(Duration::from_secs(8), Duration::from_secs(10));
+    let agent = agent(
+        source.first_byte_timeout.min(AUDIO_PROBE_TIMEOUT),
+        Duration::from_secs(10),
+    );
     let url = source.url.as_str();
     let mut request = agent.get(url).header("Range", "bytes=0-0");
     if let Some(value) = source.auth.header() {
