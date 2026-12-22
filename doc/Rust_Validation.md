@@ -1,5 +1,20 @@
 # Rust 验证报告
 
+## Windows 列表重绘（基于 `6d0261a`）
+
+在 Windows x64 上为 Slint 启用 FemtoVG（OpenGL），保留软件渲染。未改动布局、数据库查询或音频路径。Rust 1.97.1 MSVC，默认功能，测试配置为 `opt-level=2`、`debug-assertions=false`、`overflow-checks=false`。格式、桌面端全目标严格 Clippy、Windows 普通和 ASIO 依赖清单校验通过。原版与改动版各通过 27 项列表、分页、目录、模式切换和重绘回归。未测试 ASIO 硬件。
+
+单独运行 `cargo test --locked -p audiolib-desktop --bin AudioLibExplorer native_result_redraw_profile -- --ignored --nocapture --test-threads=1`。分别使用默认环境及 `SLINT_BACKEND=winit-software`，在默认主题和 `AUDIOLIB_GUI_BENCHMARK_THEME=studio` 下对比。用 `SLINT_DEBUG_PERFORMANCE=refresh_lazy,console` 确认实际后端，第二轮调换顺序。窗口请求 1600×900，交替替换两组各 1,000 行的模拟结果，再逐行移动视口。每阶段预热 10 次，采样 100 次。以下为两轮相邻原生重绘事件间隔的中位数，单位为毫秒。测试排除数据库和波形读取，未测物理屏幕呈现或真实鼠标输入的端到端延迟。
+
+| 主题与操作 | 软件渲染 | FemtoVG |
+| --- | --- | --- |
+| 默认主题滚动 | 10.55 / 15.08 | 8.38 / 8.34 |
+| 默认主题整页替换 | 17.71 / 18.69 | 15.79 / 16.38 |
+| Studio 滚动 | 24.93 / 24.16 | 8.33 / 8.28 |
+| Studio 整页替换 | 33.13 / 29.22 | 18.17 / 16.22 |
+
+另用 `search-benchmark --records 1000000 --queries 100` 生成隔离合成库，100 次查询 P95 为 194.16 ms。两轮 `million_record_gui_navigation_benchmark` 使用 Slint 测试后端，20,001 个模拟目录节点的 400 次展开和折叠模型更新 P95 为 6.15 ms。首次全范围搜索 `metal` 至首屏和目录统计均发布的 P95 分别为 569.08 和 566.03 ms，20 次中有 10 次超过 500 ms，两轮均未通过该时间门槛。此项不包含窗口绘制。
+
 ## 全范围搜索与以声搜声刷新（2026-12-19）
 
 基于 `a6d47ea`。Windows x64、Ryzen 7 9800X3D、Rust 1.97.1 MSVC、SQLite FTS5。基准使用隔离的 1,000,000 条合成记录，未清空操作系统页缓存。目标为 **P95 latency <500ms for 1M+ records**。

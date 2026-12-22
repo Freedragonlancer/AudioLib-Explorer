@@ -177,6 +177,37 @@ fn report_fatal_error(error: &anyhow::Error) {
     }
 }
 
+#[cfg(windows)]
+fn use_software_renderer(force: bool, remote: bool, backend: Option<&str>) -> bool {
+    force || (remote && backend.is_none_or(str::is_empty))
+}
+
+#[cfg(windows)]
+fn windows_backend(force_software: bool) -> slint::BackendSelector {
+    let selector = slint::BackendSelector::new();
+    if use_software_renderer(
+        force_software,
+        audiolib_windows::remote_session(),
+        std::env::var("SLINT_BACKEND").ok().as_deref(),
+    ) {
+        selector.backend_name("winit-software".into())
+    } else {
+        selector
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn windows_renderer_selection() {
+    assert!(!use_software_renderer(false, false, None));
+    assert!(use_software_renderer(false, true, None));
+    assert!(use_software_renderer(false, true, Some("")));
+    // Respect explicit Slint settings even under RDP, unless recovery was requested.
+    assert!(!use_software_renderer(false, true, Some("winit-femtovg")));
+    assert!(use_software_renderer(true, false, Some("winit-femtovg")));
+    assert!(use_software_renderer(true, true, Some("winit-femtovg")));
+}
+
 fn run() -> Result<()> {
     if audiolib_update::handle_update_helper()? {
         return Ok(());
@@ -305,7 +336,11 @@ fn run() -> Result<()> {
     };
     // Preserve the normal backend/renderer selection while allowing the winit
     // event-loop owner to install native Waveform cursor images after input.
-    slint::BackendSelector::new()
+    #[cfg(windows)]
+    let backend = windows_backend(arguments.iter().any(|arg| arg == "--software-renderer"));
+    #[cfg(not(windows))]
+    let backend = slint::BackendSelector::new();
+    backend
         .with_winit_custom_application_handler(waveform_cursor::application_handler())
         .select()
         .context("Initialize desktop cursor backend")?;

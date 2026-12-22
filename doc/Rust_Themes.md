@@ -78,7 +78,7 @@ create a second audio controller.
 
 ### Playback repaint cost
 
-The window draws with Slint's software renderer and partial repaint, so a playback
+Windows defaults to FemtoVG. With Slint's software renderer, a playback
 frame costs about the area it repaints and the work behind it. A presenter keeps
 the playhead cheap by following these rules:
 

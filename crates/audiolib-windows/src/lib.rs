@@ -25,6 +25,14 @@ pub mod gui_geometry;
 #[cfg(windows)]
 pub mod paint_exposure;
 
+/// Windows can expose a different graphics driver in a Remote Desktop session.
+#[cfg(windows)]
+pub fn remote_session() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    // SAFETY: This scalar system metric requires no pointers or initialization.
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
 /// Display a fatal startup diagnostic for a desktop application without a console.
 /// Headless callers should write their diagnostics directly and skip this dialog.
 pub fn show_error_dialog(message: &str) {

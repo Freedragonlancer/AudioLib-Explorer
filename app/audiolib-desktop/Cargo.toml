@@ -36,6 +36,11 @@ tracing-appender.workspace = true
 tempfile.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 
+# Prefer GPU rendering for large Windows result lists. Keep the workspace
+# software renderer available via SLINT_BACKEND=winit-software.
+[target.'cfg(windows)'.dependencies]
+slint = { workspace = true, features = ["renderer-femtovg"] }
+
 [build-dependencies]
 slint-build.workspace = true
 winresource = "=0.1.31"
