@@ -1,6 +1,7 @@
 // app/audiolib-cli/src/main.rs
 //! Rust command-line library operations and local desktop transport control.
 mod agent;
+mod audio_wait;
 mod migration;
 use audiolib_core::{
     BatchMetadataRequest, DataProvider, FileVisibility, LibraryExportFormat, MaintenanceAction,
@@ -1259,12 +1260,21 @@ fn remote_with_secrets(
                 audiolib_remote::DEFAULT_DOWNLOAD_CACHE_BYTES,
             );
             let cancel = std::sync::atomic::AtomicBool::new(false);
+            let mut last_wait = None;
             let paths = downloads.ensure_all(
                 &state.library_id,
                 &items,
                 // The CLI auditions nothing: there is no in-memory copy to reuse.
                 None,
-                &mut |_| {},
+                &mut |progress| {
+                    if let Some(elapsed) = progress.waiting {
+                        let tick = (progress.index, elapsed.as_secs() / 5);
+                        if tick.1 > 0 && last_wait != Some(tick) {
+                            audio_wait::report("waiting", elapsed);
+                            last_wait = Some(tick);
+                        }
+                    }
+                },
                 &cancel,
             )?;
             let files: Vec<Value> = items

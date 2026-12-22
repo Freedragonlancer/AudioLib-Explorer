@@ -32,14 +32,19 @@ pub(super) fn local(lib: &Library, file: &AudioFile) -> Result<PathBuf> {
     );
     Ok(path)
 }
-pub(super) fn remote(lib: &Library, file: &AudioFile) -> Result<(DownloadCache, DownloadItem)> {
+pub(super) fn remote(
+    lib: &Library,
+    file: &AudioFile,
+) -> Result<(DownloadCache, DownloadItem, crate::audio_wait::AudioWait)> {
+    let client = lib.client()?;
     let item = DownloadItem {
-        source: lib.client()?.download_source(file.id),
+        source: client.download_source(file.id),
         file: file.clone(),
     };
     Ok((
         DownloadCache::new(lib.cfg.paths.cache.clone(), DEFAULT_DOWNLOAD_CACHE_BYTES),
         item,
+        crate::audio_wait::AudioWait::start(&client, &file.file_path),
     ))
 }
 
@@ -180,7 +185,7 @@ fn export_one(
     let mut short = false;
     let pinned;
     let original = if let Some(state) = &lib.state {
-        let (cache, download) = remote(lib, &file)?;
+        let (cache, download, _wait) = remote(lib, &file)?;
         let version = if let Some(etag) = selection["etag"].as_str() {
             let expected = OriginalVersion {
                 etag: etag.into(),
@@ -280,7 +285,7 @@ pub(super) fn run(lib: &Library, op: &str, input: &Value, cancel: &AtomicBool) -
         let file = lib.record(reference)?;
         ensure!(!file.missing, "STALE_ASSET: missing source");
         let path = if let Some(state) = &lib.state {
-            let (cache, item) = remote(lib, &file)?;
+            let (cache, item, _wait) = remote(lib, &file)?;
             cache.ensure(&state.library_id, &item, None, &mut |_, _| {}, cancel)?
         } else {
             local(lib, &file)?

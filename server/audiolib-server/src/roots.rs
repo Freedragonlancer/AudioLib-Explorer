@@ -59,7 +59,7 @@ pub enum RootState {
     Checking,
     /// Last check succeeded.
     Online,
-    /// A check after an online result is taking long, e.g. a disk spinning up (online).
+    /// A slow check or open, including recovery reported to a waiting audio client.
     Waking,
     /// Definite failure, or no answer for longer than [`RootPolicy::offline_after`].
     Offline,
@@ -257,7 +257,16 @@ impl RootMonitor {
 
     /// Cached status of root `index`; never touches the filesystem.
     pub fn status(&self, index: usize) -> RootStatus {
-        let state = self.slots[index].lock();
+        self.status_locked(&self.slots[index].lock(), false)
+    }
+
+    /// Show a slow recovery to GET /roots without letting scans or other opens
+    /// treat a previously failed root as available before the check succeeds.
+    pub(crate) fn reported_status(&self, index: usize) -> RootStatus {
+        self.status_locked(&self.slots[index].lock(), true)
+    }
+
+    fn status_locked(&self, state: &SlotState, report: bool) -> RootStatus {
         let pending = state.oldest_pending().map(|since| since.elapsed());
         let canonical = state.canonical.clone();
         let (last_ok, failure, checked_at) = match &state.last {
@@ -270,10 +279,16 @@ impl RootMonitor {
                 RootState::Offline,
                 Some(format!("Root has not answered for {} s", elapsed.as_secs())),
             ),
-            _ if failure.is_some() => (RootState::Offline, failure),
-            Some(elapsed) if last_ok && elapsed >= self.policy.waking_after => {
+            Some(elapsed)
+                if elapsed >= self.policy.waking_after
+                    && (last_ok
+                        || (report
+                            && !state.opens.is_empty()
+                            && state.pending_since.is_some())) =>
+            {
                 (RootState::Waking, None)
             }
+            _ if failure.is_some() => (RootState::Offline, failure),
             _ if last_ok => (RootState::Online, None),
             _ => (RootState::Checking, None),
         };
@@ -319,18 +334,69 @@ impl RootMonitor {
         self.status(index)
     }
 
+    /// Reserve a bounded open slot before waiting. Concurrent audio requests join
+    /// the same in-flight probe instead of queuing another check per request.
+    pub(crate) fn begin_audio_open(
+        &self,
+        index: usize,
+        limit: usize,
+        budget: Duration,
+    ) -> Result<OpenGuard, String> {
+        let slot = &self.slots[index];
+        let mut state = slot.lock();
+        if state.opens.len() >= limit {
+            return Err(format!(
+                "{} earlier file opens have not finished yet",
+                state.opens.len()
+            ));
+        }
+        let guard = Self::register_open(slot, &mut state);
+        if !self.status_locked(&state, false).online() {
+            let deadline = Instant::now() + budget.min(self.policy.offline_after);
+            let target = state.finished + 1;
+            if state.pending_since.is_none() {
+                state.requested = true;
+                slot.wake.notify_one();
+            }
+            while state.finished < target && !state.stopped {
+                let now = Instant::now();
+                if now >= deadline || self.status_locked(&state, false).online() {
+                    break;
+                }
+                state = slot
+                    .done
+                    .wait_timeout(state, deadline - now)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .0;
+            }
+            let status = self.status_locked(&state, false);
+            if !status.online() {
+                // OpenGuard also takes the slot lock on drop.
+                drop(state);
+                return Err(status.message.unwrap_or_default());
+            }
+            // A successful recheck supersedes older pending work. Start timing
+            // the actual file open now, keeping the same reserved slot.
+            state.opens.insert(guard.id, Instant::now());
+        }
+        Ok(guard)
+    }
+
     /// Register a stream file open under root `index` until the guard is dropped. While
     /// it runs it counts like a pending check (`waking`, then `offline`).
     pub fn begin_open(&self, index: usize) -> OpenGuard {
-        let slot = self.slots[index].clone();
-        let id = {
-            let mut state = slot.lock();
-            let id = state.next_open;
-            state.next_open += 1;
-            state.opens.insert(id, Instant::now());
-            id
-        };
-        OpenGuard { slot, id }
+        let slot = &self.slots[index];
+        Self::register_open(slot, &mut slot.lock())
+    }
+
+    fn register_open(slot: &Arc<Slot>, state: &mut SlotState) -> OpenGuard {
+        let id = state.next_open;
+        state.next_open += 1;
+        state.opens.insert(id, Instant::now());
+        OpenGuard {
+            slot: slot.clone(),
+            id,
+        }
     }
 
     /// Stream file opens currently in progress under root `index`.
@@ -344,6 +410,7 @@ impl RootMonitor {
         let mut state = self.slots[index].lock();
         log_transition(&self.roots[index].name, state.last.as_ref(), &result);
         state.store(result);
+        self.slots[index].done.notify_all();
     }
 
     /// Index of the configured root whose `server_path` lexically contains `path`
@@ -537,8 +604,11 @@ mod tests {
         assert!(offline.message.unwrap().contains("has not answered"));
         // A successful stream open proves the root is reachable even though the old
         // check still hangs.
+        let open = monitor.begin_open(0);
         monitor.record(0, Ok(PathBuf::from("/nas/A")));
         assert_eq!(monitor.status(0).state, RootState::Online);
+        assert_eq!(monitor.reported_status(0).state, RootState::Online);
+        drop(open);
         // The check finally answers: online again without any request.
         release(1);
         wait_for(&monitor, RootState::Online);
@@ -716,6 +786,57 @@ mod tests {
         );
         hang.store(false, Ordering::SeqCst);
         wait_for(&monitor, RootState::Offline);
+    }
+
+    #[test]
+    fn slow_file_open_is_still_tracked_after_a_successful_root_recheck() {
+        let calls = AtomicUsize::new(0);
+        let monitor = RootMonitor::start_with_probe(
+            &[root("A", Path::new("/nas/A"))],
+            policy(),
+            Arc::new(move |path| {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Err("volume unavailable".into());
+                }
+                Ok(path.to_owned())
+            }),
+        );
+        wait_for(&monitor, RootState::Offline);
+        let open = monitor
+            .begin_audio_open(0, 1, Duration::from_secs(1))
+            .unwrap();
+        // The directory answered, but accessing the audio file can still block.
+        wait_for(&monitor, RootState::Waking);
+        assert_eq!(monitor.reported_status(0).state, RootState::Waking);
+        wait_for(&monitor, RootState::Offline);
+        drop(open);
+        assert_eq!(monitor.status(0).state, RootState::Online);
+    }
+
+    #[test]
+    fn audio_recheck_timeout_releases_the_slot_and_preserves_offline_admission() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let monitor = RootMonitor::start_with_probe(
+            &[root("A", Path::new("/nas/A"))],
+            policy(),
+            Arc::new(move |_| {
+                if calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                Err("volume unavailable".into())
+            }),
+        );
+        wait_for(&monitor, RootState::Offline);
+        let started = Instant::now();
+        assert!(
+            monitor
+                .begin_audio_open(0, 1, Duration::from_millis(150))
+                .is_err()
+        );
+        assert!(started.elapsed() < Duration::from_millis(900));
+        assert_eq!(monitor.opens_in_progress(0), 0);
+        assert!(!monitor.status(0).online());
+        assert!(!monitor.reported_status(0).online());
     }
 
     #[test]

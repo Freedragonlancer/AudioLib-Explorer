@@ -52,7 +52,7 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
         let work;
         let original;
         let path = if let Some(state) = &lib.state {
-            let (cache, item) = assets::remote(lib, &file)?;
+            let (cache, item, _wait) = assets::remote(lib, &file)?;
             let version =
                 cache.original_version(&state.library_id, file.id, &item.source, cancel)?;
             ensure!(
@@ -97,6 +97,8 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
     } else if remote {
         let client = lib.client()?;
         let cached = input["quality"] == "cached";
+        let _wait =
+            (!cached).then(|| crate::audio_wait::AudioWait::start(&client, &file.file_path));
         let reply = if cached || input["quality"] == "auto" {
             match client.detail_waveform(file.id, &q, None, cached, cancel) {
                 Err(RemoteError::NotFound(_)) if cached => DetailReply::Miss,
