@@ -1673,7 +1673,8 @@ impl RemoteClient {
         self.read_cancellable(cancel, |client| client.capabilities())
     }
 
-    pub(crate) fn roots_cancellable(&self, cancel: &AtomicBool) -> Result<Vec<RemoteRoot>> {
+    /// Read cached root status, interrupting the HTTP exchange on cancellation.
+    pub fn roots_cancellable(&self, cancel: &AtomicBool) -> Result<Vec<RemoteRoot>> {
         self.read_cancellable(cancel, |client| client.roots())
     }
 

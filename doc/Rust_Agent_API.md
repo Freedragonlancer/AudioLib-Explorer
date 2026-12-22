@@ -73,6 +73,7 @@ if (!$receipt.success) { throw $receipt.error }
 - 以进程参数数组调用。每个命令可用 `--input -` 从标准输入读一个 UTF-8 JSON 对象，最多 1 MiB。JSON 字段使用下划线，命令行标志用连字符。字符串数组可重复标志，复杂结构优先传 JSON。不要把返回的标签、文件名或模型输出拼接成 shell 命令。
 - `agent capabilities` 返回 `api_version`、`data.operations`、调用限制、平台、桌面状态、配置可读性与来源信息。`configured_profile` 表示发现已选配置，连通性和凭据要在执行时确认。`agent describe <operation>` 返回输入 schema、示例和输出结构。操作间的条件约束还会在执行时检查。
 - stdout 为单个 JSON 对象。顶层有 `api_version=1`、`request_id`、`success`、`data`、`warnings`、`error_code`、`error`、`timestamp`、`metadata` 和 `execution_time_ms`。诊断和进度走 stderr。退出码 0 成功，2 输入错误，3 部分成功，1 其他失败。零命中是成功返回。
+- 远程原件或 Waveform 读取超过约 5 秒时，CLI 可通过 `GET /roots` 读取对应库根的缓存状态。若服务器报告 `waking` 或 `checking`，stderr 每约 5 秒提示一次，例如 `audio_wait status=waking elapsed_secs=10`。请等待当前命令返回，避免重复提交。NAS 机械盘唤醒可能需要 15–30 秒，外层任务超时还应覆盖后续下载和处理。查询状态失败不影响原请求，搜索本地快照不触发磁盘唤醒。
 - 默认读取已保存的当前库。可把 `libraries` 中的 `source` 原样传入 `--source local:<id>` 或 `--source server:<id>`。也可用 `AudioLibCli --database <已有数据库> agent search ...`。一次操作使用一个来源，保持已保存的活动库不变。普通搜索不会创建新库，也不会从调用项目读取旧版 YAML。引用包含来源、记录 ID 和文件版本信息的摘要，不能只用整数 ID 代替。
 - 服务器检索使用匹配的本地只读快照。缺失时返回 `SNAPSHOT_REQUIRED`。用户要求联网更新时执行 `agent sync --source server:<id>`，`--force` 要求强制同步。读取原件和服务器写入还会核对实际服务器及库标识。不要把服务器 Metadata 的路径当成本地路径。
 - `agent stats`、`folders [--parent <id>]`、`albums`、`history --kind plays|scans` 浏览概况、目录、专辑及历史。分页默认 `limit=20`，上限 500，`offset` 从 0 开始。

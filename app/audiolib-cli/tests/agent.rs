@@ -947,6 +947,13 @@ impl Drop for Server {
     }
 }
 fn mock(reply: impl Fn(&str) -> (Vec<u8>, String) + Send + 'static) -> Server {
+    mock_with_first_head_delay(std::time::Duration::ZERO, reply)
+}
+
+fn mock_with_first_head_delay(
+    mut delay: std::time::Duration,
+    reply: impl Fn(&str) -> (Vec<u8>, String) + Send + 'static,
+) -> Server {
     use std::{
         io::{BufRead, BufReader, Read},
         net::TcpListener,
@@ -998,12 +1005,20 @@ fn mock(reply: impl Fn(&str) -> (Vec<u8>, String) + Send + 'static) -> Server {
             let mut body = vec![0; length];
             input.read_exact(&mut body).unwrap();
             let (output, extra) = reply(&format!("{header}{}", String::from_utf8_lossy(&body)));
-            write!(
-                stream,
+            let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n\r\n",
                 output.len()
-            )
-            .unwrap();
+            );
+            if header.starts_with("HEAD ") && !delay.is_zero() {
+                // Leave the listener free to report root status during the cold open.
+                let wait = std::mem::take(&mut delay);
+                std::thread::spawn(move || {
+                    std::thread::sleep(wait);
+                    stream.write_all(response.as_bytes()).unwrap();
+                });
+                continue;
+            }
+            stream.write_all(response.as_bytes()).unwrap();
             if !header.starts_with("HEAD ") {
                 stream.write_all(&output).unwrap();
             }
@@ -1073,7 +1088,15 @@ fn server_snapshot_is_scoped_and_original_download_never_uses_preview() {
     let profile = root.join("profile");
     let original = fs::read(sounds.join("metal door 开.wav")).unwrap();
     let content = original.clone();
-    let api = mock(move |req| {
+    let server_path = audiolib_db::display_path(&sounds.canonicalize().unwrap());
+    let root_status = json!([{"name":"Sounds","server_path":server_path,"status":"waking"}]);
+    let api = mock_with_first_head_delay(std::time::Duration::from_secs(15), move |req| {
+        if req.starts_with("GET /api/v1/roots ") {
+            return (
+                root_status.to_string().into_bytes(),
+                "Content-Type: application/json".into(),
+            );
+        }
         if req.starts_with("GET /api/v1/library ") {
             return (
                 json!({"library_id":"owned-agent","schema_version":8,"revision":1})
@@ -1214,7 +1237,20 @@ fn server_snapshot_is_scoped_and_original_download_never_uses_preview() {
         assert_eq!(reply["data"]["origin"], origin);
         assert_eq!(reply["data"]["peaks"][0][0][2], 0.25);
     }
-    let path = call(root, &["agent", "resolve", "--ref", asset], None, 0);
+    let resolved = Command::new(env!("CARGO_BIN_EXE_AudioLibCli"))
+        .current_dir(root)
+        .env("AUDIOLIB_DATA_DIR", &profile)
+        .args(["agent", "resolve", "--ref", asset])
+        .output()
+        .unwrap();
+    let path: Value = serde_json::from_slice(&resolved.stdout).unwrap();
+    assert!(
+        resolved.status.success() && path["success"] == true,
+        "{path}"
+    );
+    let progress = String::from_utf8(resolved.stderr).unwrap();
+    assert!(progress.contains("audio_wait status=waking"), "{progress}");
+    assert!(!progress.contains("metal door") && !progress.contains("owned-agent"));
     assert_eq!(path["data"]["cached"], true);
     assert_eq!(
         fs::read(path["data"]["path"].as_str().unwrap()).unwrap(),

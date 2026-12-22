@@ -2631,6 +2631,45 @@ async fn hung_root_checks_never_block_requests_and_report_checking() {
 }
 
 #[tokio::test]
+async fn waking_root_keeps_probe_and_download_waiting_for_one_nas_spin_up() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let f = fixture();
+    let id = audio_id(&f, "door.wav");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let state = state_with_probe(
+        &f,
+        Arc::new(move |path| {
+            if path.ends_with("sounds") {
+                match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => return Err("Volume unavailable".into()),
+                    1 => std::thread::sleep(Duration::from_secs(15)),
+                    _ => {}
+                }
+            }
+            Ok(path.to_owned())
+        }),
+    );
+    wait_for_root(&state, 0, RootState::Offline).await;
+    let (addr, stop, task) = spawn_server(router(state.clone()), ServeOptions::default()).await;
+    let client = audiolib_remote::RemoteClient::new(&format!("http://{addr}"), TOKEN).unwrap();
+    let source = client.stream_source(id);
+    let probe = tokio::task::spawn_blocking(move || audiolib_remote::probe_stream(&source));
+    wait_for_root(&state, 0, RootState::Waking).await;
+    let download = tokio::task::spawn_blocking(move || {
+        audiolib_remote::probe_download(&client.download_source(id))
+    });
+    // The original 2 s recheck and 8 s probe budgets would both expire.
+    let result = probe.await.unwrap().unwrap();
+    assert_eq!((result.status, result.total), (206, Some(52)));
+    assert_eq!(download.await.unwrap().unwrap().length, Some(52));
+    assert_eq!(roots_of(&state).await[0].status, RootState::Online);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    stop.send(()).unwrap();
+    task.await.unwrap();
+}
+
+#[tokio::test]
 async fn offline_roots_keep_metadata_and_answer_streams_with_503() {
     let f = fixture();
     let online = Arc::new(std::sync::atomic::AtomicBool::new(false));

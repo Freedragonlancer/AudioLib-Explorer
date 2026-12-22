@@ -213,7 +213,7 @@ impl audiolib_render::Provider for Sources<'_> {
                 if let Some(o) = self.pins.get(reference) {
                     return Ok(o.path.clone());
                 }
-                let (cache, item) = assets::remote(lib, &f)?;
+                let (cache, item, _wait) = assets::remote(lib, &f)?;
                 let version =
                     cache.original_version(&state.library_id, f.id, &item.source, self.cancel)?;
                 ensure!(

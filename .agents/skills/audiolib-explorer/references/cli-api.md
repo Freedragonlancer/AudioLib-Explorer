@@ -4,6 +4,8 @@
 
 `--input -` 接收单个 UTF-8 JSON 对象，最多 1 MiB。标志用连字符，JSON 键用下划线。检查退出码、`success`、`error_code`、`error` 和 `warnings`。退出 2 为输入错误，3 为部分失败，1 为其他失败。批量结果逐项看 `data.items`。
 
+远程原件首次读取可能需要等 NAS 硬盘唤醒约 15–30 秒。看到 stderr 的 `audio_wait` 时继续等当前进程，按最终 stdout JSON 和退出码判断结果，避免重复启动下载或导出。给单次读取预留至少 120 秒的外层执行时间，大文件和批量操作另加传输与处理时间。
+
 ## 只读操作
 
 - `agent libraries` 返回可用的 `source`。默认跟随当前库。传 `--source` 可显式选择来源，无需改动当前库。切换来源后重新取得 ID 和引用。`source_key` 用于核对返回的库身份。
