@@ -1,19 +1,23 @@
 # Rust 验证报告
 
-## Windows 列表重绘（基于 `6d0261a`）
+## Windows 列表重绘（基于 `4bb7dab`）
 
-在 Windows x64 上为 Slint 启用 FemtoVG（OpenGL），保留软件渲染。未改动布局、数据库查询或音频路径。Rust 1.97.1 MSVC，默认功能，测试配置为 `opt-level=2`、`debug-assertions=false`、`overflow-checks=false`。格式、桌面端全目标严格 Clippy、Windows 普通和 ASIO 依赖清单校验通过。原版与改动版各通过 27 项列表、分页、目录、模式切换和重绘回归。未测试 ASIO 硬件。
+Windows x64，RTX 4080，Rust 1.97.1 MSVC，Slint 1.17.1。启用 ASIO，使用相同的优化测试程序，设置 `SLINT_EMIT_DEBUG_INFO=1`、`CARGO_PROFILE_RELEASE_OPT_LEVEL=2`、`CARGO_PROFILE_RELEASE_LTO=off` 和 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256`。先准备 ASIO SDK，再单独运行：
 
-单独运行 `cargo test --locked -p audiolib-desktop --bin AudioLibExplorer native_result_redraw_profile -- --ignored --nocapture --test-threads=1`。分别使用默认环境及 `SLINT_BACKEND=winit-software`，在默认主题和 `AUDIOLIB_GUI_BENCHMARK_THEME=studio` 下对比。用 `SLINT_DEBUG_PERFORMANCE=refresh_lazy,console` 确认实际后端，第二轮调换顺序。窗口请求 1600×900，交替替换两组各 1,000 行的模拟结果，再逐行移动视口。每阶段预热 10 次，采样 100 次。以下为两轮相邻原生重绘事件间隔的中位数，单位为毫秒。测试排除数据库和波形读取，未测物理屏幕呈现或真实鼠标输入的端到端延迟。
+```powershell
+cargo test --release --locked -p audiolib-desktop --features asio --bin AudioLibExplorer native_result_redraw_profile -- --ignored --nocapture --test-threads=1
+```
+
+本地会话下分别使用默认环境和 `SLINT_BACKEND=winit-software`。默认主题不设置 `AUDIOLIB_GUI_BENCHMARK_THEME`，Studio 设置为 `studio`。用 `SLINT_DEBUG_PERFORMANCE=refresh_lazy,console` 核实后端。请求 1600×900 窗口，先交替替换两组各 1,000 行的模拟结果，再逐行滚动。每阶段预热 10 次，采样 100 次。第二轮颠倒顺序，期间另有编译任务运行。表中为两轮相邻原生重绘事件间隔的中位数，单位为毫秒，越低越好。
 
 | 主题与操作 | 软件渲染 | FemtoVG |
 | --- | --- | --- |
-| 默认主题滚动 | 10.55 / 15.08 | 8.38 / 8.34 |
-| 默认主题整页替换 | 17.71 / 18.69 | 15.79 / 16.38 |
-| Studio 滚动 | 24.93 / 24.16 | 8.33 / 8.28 |
-| Studio 整页替换 | 33.13 / 29.22 | 18.17 / 16.22 |
+| 默认主题滚动 | 8.91 / 9.09 | 8.30 / 8.33 |
+| 默认主题整页替换 | 13.83 / 14.64 | 16.21 / 15.30 |
+| Studio 滚动 | 17.72 / 35.97 | 8.19 / 8.32 |
+| Studio 整页替换 | 24.29 / 26.03 | 16.43 / 16.37 |
 
-另用 `search-benchmark --records 1000000 --queries 100` 生成隔离合成库，100 次查询 P95 为 194.16 ms。两轮 `million_record_gui_navigation_benchmark` 使用 Slint 测试后端，20,001 个模拟目录节点的 400 次展开和折叠模型更新 P95 为 6.15 ms。首次全范围搜索 `metal` 至首屏和目录统计均发布的 P95 分别为 569.08 和 566.03 ms，20 次中有 10 次超过 500 ms，两轮均未通过该时间门槛。此项不包含窗口绘制。
+两轮 Studio 滚动和整页替换均有改善，但软件渲染的滚动耗时波动较大。默认主题整页替换在这台机器上使用软件渲染更快。测试排除了查询和波形读取，未测输入到显示器呈现的延迟。远程会话策略由单元测试覆盖，未实测远程桌面、核显、老旧驱动或 ASIO 硬件。Windows 下可用 `AudioLibExplorer.exe --software-renderer` 强制软件渲染。
 
 ## 全范围搜索与以声搜声刷新（2026-12-19）
 
