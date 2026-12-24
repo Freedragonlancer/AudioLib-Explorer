@@ -47,29 +47,17 @@ impl Mode {
     }
 }
 
-// Test an actual frame in a disposable child. A failed graphics driver must not
-// take down the parent or acquire a lock on the user's library.
+// Use a dedicated child so a driver crash cannot take the desktop down. Never
+// enter the application startup path, acquire a profile lock or show a window.
+pub const PROBE_FLAG: &str = "--probe-gpu";
+
 fn probe() -> Result<()> {
-    let dir = tempfile::Builder::new()
-        .prefix("audiolib-render-")
-        .tempdir()?;
-    let frame = dir.path().join("frame.png");
-    let settings = serde_json::json!({
-        "active_database":dir.path().join("library.db"),
-        "playback":{"volume":0.0}, "allowed_scan_roots":[], "data_source":{"mode":"local"}
-    });
-    std::fs::write(dir.path().join("settings.json"), settings.to_string())?;
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
     let mut child = Command::new(std::env::current_exe()?)
-        .env("AUDIOLIB_DATA_DIR", dir.path())
-        .env("SLINT_BACKEND", "winit-femtovg")
-        .args([
-            "--smoke-ui",
-            "--verify-gpu",
-            "--smoke-delay-ms",
-            "600",
-            "--screenshot",
-        ])
-        .arg(&frame)
+        .arg(PROBE_FLAG)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
@@ -77,7 +65,7 @@ fn probe() -> Result<()> {
     loop {
         if let Some(status) = child.try_wait()? {
             ensure!(status.success(), "GPU probe exited with {status}");
-            break;
+            return Ok(());
         }
         if start.elapsed() >= Duration::from_secs(12) {
             child.kill()?;
@@ -86,15 +74,92 @@ fn probe() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(40));
     }
-    let pixels = image::open(frame)?.into_rgba8();
-    ensure!(
-        pixels
-            .pixels()
-            .step_by(97)
-            .any(|p| p != pixels.get_pixel(0, 0)),
-        "Empty GPU frame"
-    );
+}
+
+slint::slint! {
+    export component ProbeWindow inherits Window { width: 64px; height: 64px; }
+}
+
+/// Exercise the context created by Slint without ever showing the probe window.
+pub fn verify_gpu() -> Result<()> {
+    use slint::winit_030::{
+        WinitWindowAccessor,
+        winit::{dpi::PhysicalSize, platform::windows::WindowAttributesExtWindows},
+    };
+    slint::BackendSelector::new()
+        .backend_name("winit-femtovg".into())
+        .with_winit_window_attributes_hook(|attrs| {
+            attrs
+                .with_visible(false)
+                .with_active(false)
+                .with_skip_taskbar(true)
+                .with_decorations(false)
+                .with_inner_size(PhysicalSize::new(64, 64))
+        })
+        .select()?;
+    let ui = ProbeWindow::new()?;
+    let passed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let result = passed.clone();
+    let _task = slint::spawn_local(async move {
+        let window = ui.window();
+        if let Ok(native) = window.winit_window().await
+            && native.is_visible() == Some(false)
+            && !native.has_focus()
+            && window.set_rendering_notifier(|_, _| {}).is_ok()
+            && verify_frame()
+        {
+            result.set(native.is_visible() == Some(false) && !native.has_focus());
+        }
+        let _ = slint::quit_event_loop();
+    })?;
+    slint::run_event_loop_until_quit()?;
+    ensure!(passed.get(), "Hidden GPU frame verification failed");
     Ok(())
+}
+
+// Winit skips redraw requests for hidden windows. Draw a two-colour frame on
+// the current FemtoVG context and check the back buffer before any swap.
+fn verify_frame() -> bool {
+    #[link(name = "opengl32")]
+    unsafe extern "system" {
+        fn wglGetCurrentContext() -> *mut std::ffi::c_void;
+        fn glClearColor(red: f32, green: f32, blue: f32, alpha: f32);
+        fn glClear(mask: u32);
+        fn glEnable(cap: u32);
+        fn glScissor(x: i32, y: i32, width: i32, height: i32);
+        fn glReadPixels(
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            format: u32,
+            ty: u32,
+            data: *mut u8,
+        );
+        fn glGetError() -> u32;
+    }
+    const COLOR_BUFFER_BIT: u32 = 0x4000;
+    const SCISSOR_TEST: u32 = 0x0c11;
+    const RGBA: u32 = 0x1908;
+    const UNSIGNED_BYTE: u32 = 0x1401;
+    let mut pixels = [0u8; 8];
+    // SAFETY: This child owns a fresh context on the event loop thread. Only
+    // read two RGBA8 pixels into eight bytes with default pixel packing. No
+    // other rendering or pixel transfer buffers are used in this process.
+    unsafe {
+        if wglGetCurrentContext().is_null() {
+            return false;
+        }
+        glEnable(SCISSOR_TEST);
+        glScissor(0, 0, 1, 1);
+        glClearColor(1., 0., 0., 1.);
+        glClear(COLOR_BUFFER_BIT);
+        glScissor(1, 0, 1, 1);
+        glClearColor(0., 0., 1., 1.);
+        glClear(COLOR_BUFFER_BIT);
+        glReadPixels(0, 0, 2, 1, RGBA, UNSIGNED_BYTE, pixels.as_mut_ptr());
+        glGetError() == 0 && pixels[..3] == [255, 0, 0] && pixels[4..7] == [0, 0, 255]
+    }
 }
 
 fn choose(
@@ -209,6 +274,57 @@ mod tests {
         );
         assert_eq!(choose(Mode::Auto, true, true, skip), Some("winit-software"));
         assert_eq!(choose(Mode::Software, false, true, skip), None);
+    }
+
+    #[test]
+    fn read_only_preference_restores_the_visible_combo_value() {
+        use i_slint_backend_testing::ElementHandle;
+        i_slint_backend_testing::init_no_event_loop();
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        let path = settings.with_file_name("renderer-mode.txt");
+        Mode::Software.save(&path).unwrap();
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut readonly = writable.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&path, readonly).unwrap();
+
+        let ui = AppWindow::new().unwrap();
+        bind_mode(&ui, &settings, Mode::load(&path), false);
+        ui.window().set_size(slint::LogicalSize::new(1600., 1000.));
+        ui.show().unwrap();
+        ui.invoke_open_global_settings(1);
+        ui.invoke_scroll_main_to_end();
+        let combo = ElementHandle::find_by_element_id(&ui, "AppWindow::appearance-renderer")
+            .next()
+            .unwrap();
+        let value = || combo.accessible_value().unwrap();
+        let previous = value();
+        assert!(!previous.is_empty());
+        let choose_gpu = || {
+            let pos = combo.absolute_position();
+            let size = combo.size();
+            crate::ui_tests::click_at(
+                &ui,
+                slint::LogicalPosition::new(pos.x + size.width / 2., pos.y + size.height / 2.),
+            );
+            crate::ui_tests::send_keys(&ui, &[slint::platform::Key::UpArrow.into()]);
+            crate::ui_tests::send_keys(&ui, &[slint::platform::Key::Return.into()]);
+        };
+        choose_gpu();
+        std::fs::set_permissions(&path, writable).unwrap();
+        assert!(ui.get_renderer_save_error());
+        assert_eq!(ui.get_renderer_index(), Mode::Software as i32);
+        assert_eq!(value(), previous);
+        assert_eq!(Mode::load(&path), Mode::Software);
+        assert!(!ui.get_renderer_pending());
+
+        choose_gpu();
+        assert!(!ui.get_renderer_save_error());
+        assert_eq!(ui.get_renderer_index(), Mode::Gpu as i32);
+        assert_ne!(value(), previous);
+        assert_eq!(Mode::load(&path), Mode::Gpu);
+        assert!(ui.get_renderer_pending());
     }
 
     #[test]

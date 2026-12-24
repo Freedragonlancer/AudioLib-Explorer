@@ -6860,7 +6860,13 @@ main-scroll := ScrollView {
                                                             enabled: root.renderer-available && root.settings-page == 1 && !root.settings-busy && !root.settings-close-confirm && !root.closing;
                                                             model: root.chinese ? ["自动", "GPU 加速", "软件渲染"] : ["Automatic", "GPU acceleration", "Software rendering"];
                                                             current-index <=> root.renderer-index;
-                                                            selected => { root.renderer-requested(self.current-index); }
+                                                            selected => {
+                                                                root.renderer-requested(self.current-index);
+                                                                // A synchronous rollback can coalesce both index changes.
+                                                                if root.renderer-save-error {
+                                                                    self.current-value = self.model[root.renderer-index];
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                     VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 2px * Theme.ui-scale;

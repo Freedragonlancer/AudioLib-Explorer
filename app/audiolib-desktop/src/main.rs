@@ -107,6 +107,14 @@ impl DesktopInstanceGuard {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args_os().skip(1).eq([renderer::PROBE_FLAG]) {
+        if let Err(error) = renderer::verify_gpu() {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args()
         .skip(1)
         .any(|argument| argument == "--version" || argument == "-V")
@@ -347,12 +355,7 @@ fn run() -> Result<()> {
         .context("Initialize desktop cursor backend")?;
     let ui = AppWindow::new().context("Create desktop window")?;
     #[cfg(windows)]
-    {
-        renderer::bind(&ui, &config.paths.settings, &selection);
-        if arguments.iter().any(|arg| arg == "--verify-gpu") {
-            anyhow::ensure!(ui.get_renderer_gpu(), "GPU renderer unavailable");
-        }
-    }
+    renderer::bind(&ui, &config.paths.settings, &selection);
     waveform_cursor::install(&ui);
     #[cfg(target_os = "macos")]
     let _native_quit_guard = {
