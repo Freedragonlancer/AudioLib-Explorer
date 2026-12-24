@@ -22,6 +22,8 @@ mod panic_diagnostics;
 #[cfg(test)]
 mod playback_repaint_tests;
 mod progressive_waveform;
+#[cfg(windows)]
+mod renderer;
 #[cfg(test)]
 mod responsive_layout_tests;
 #[cfg(test)]
@@ -336,7 +338,7 @@ fn run() -> Result<()> {
     // Preserve the normal backend/renderer selection while allowing the winit
     // event-loop owner to install native Waveform cursor images after input.
     #[cfg(windows)]
-    let backend = windows_backend(arguments.iter().any(|arg| arg == SOFTWARE_RENDERER_FLAG));
+    let (selection, backend) = renderer::select(&config.paths.settings, &arguments);
     #[cfg(not(windows))]
     let backend = slint::BackendSelector::new();
     backend
@@ -344,6 +346,13 @@ fn run() -> Result<()> {
         .select()
         .context("Initialize desktop cursor backend")?;
     let ui = AppWindow::new().context("Create desktop window")?;
+    #[cfg(windows)]
+    {
+        renderer::bind(&ui, &config.paths.settings, &selection);
+        if arguments.iter().any(|arg| arg == "--verify-gpu") {
+            anyhow::ensure!(ui.get_renderer_gpu(), "GPU renderer unavailable");
+        }
+    }
     waveform_cursor::install(&ui);
     #[cfg(target_os = "macos")]
     let _native_quit_guard = {
@@ -488,6 +497,7 @@ fn run() -> Result<()> {
                         .into(),
                     );
                 }
+                "display" => ui.invoke_open_global_settings(1),
                 "output" => {
                     ui.set_settings_visible(true);
                     ui.invoke_devices_requested(ui.get_backend_index());
@@ -765,6 +775,9 @@ fn run() -> Result<()> {
             Duration::from_millis(900),
             move || {
                 if let Some(ui) = selection_ui.upgrade() {
+                    if smoke_view == "display" {
+                        ui.invoke_scroll_main_to_end();
+                    }
                     ui.set_selected_row(0);
                     ui.invoke_select_requested(0);
                     if matches!(

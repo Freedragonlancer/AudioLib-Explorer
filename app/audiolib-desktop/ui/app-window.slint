@@ -2401,6 +2401,13 @@ export component AppWindow inherits Window {
     // Appearance interface scale: 0 = automatic (follow system), 1..5 = 100%..200% in 25% steps.
     in-out property <int> ui-scale-index: 0;
     callback ui-scale-requested(int);
+    in property <bool> renderer-available;
+    in-out property <int> renderer-index;
+    in property <bool> renderer-gpu;
+    in property <bool> renderer-overridden;
+    in property <bool> renderer-pending;
+    in property <bool> renderer-save-error;
+    callback renderer-requested(int);
     // Appearance theme choice (display names from Rust) and font sizes in pixels (10-24).
     in property <[string]> theme-names: ["Default"];
     in property <[string]> theme-names-cn: ["默认"];
@@ -2480,8 +2487,8 @@ export component AppWindow inherits Window {
     out property <length> settings-content-top: settings-scroll.absolute-position.y;
     out property <length> settings-content-bottom: settings-scroll.absolute-position.y + settings-scroll.height;
     out property <length> settings-page-bottom: root.settings-page == 0 ? audio-page.absolute-position.y + audio-page.height : root.settings-page == 1 ? appearance-page.absolute-position.y + appearance-page.height : root.settings-page == 2 ? search-settings-page.absolute-position.y + search-settings-page.height : root.settings-page == 3 ? sync-settings-page.absolute-position.y + sync-settings-page.height : cache-settings-page.absolute-position.y + cache-settings-page.height;
-    out property <bool> settings-hidden-page-focused: (root.settings-page != 0 && (settings-first.has-focus || settings-device.has-focus || settings-rate.has-focus || settings-buffer.has-focus || settings-source.has-focus || settings-pair.has-focus || settings-apply.has-focus || audio-single-click.has-focus || export-first.has-focus)) || (root.settings-page != 1 && (appearance-first.has-focus || appearance-scale.has-focus || appearance-language.has-focus || appearance-covers.has-focus)) || (root.settings-page != 2 && (search-settings-first.has-focus || pagination-check.has-focus || pagination-size.has-focus)) || (root.settings-page != 3 && (sync-settings-first.has-focus || sync-auto-check.has-focus || sync-save-action.has-focus || hold-waveform-batches-check.has-focus)) || (root.settings-page != 4 && (cache-settings-first.has-focus || cache-cover-precache-check.has-focus || cache-cover-refresh.has-focus));
-    out property <bool> settings-visible-page-focused: (root.settings-page == 0 && (settings-first.has-focus || settings-device.has-focus || settings-rate.has-focus || settings-buffer.has-focus || settings-source.has-focus || settings-pair.has-focus || settings-apply.has-focus || audio-single-click.has-focus || export-first.has-focus)) || (root.settings-page == 1 && (appearance-first.has-focus || appearance-scale.has-focus || appearance-language.has-focus || appearance-covers.has-focus)) || (root.settings-page == 2 && (search-settings-first.has-focus || pagination-check.has-focus || pagination-size.has-focus)) || (root.settings-page == 3 && (sync-settings-first.has-focus || sync-auto-check.has-focus || sync-save-action.has-focus || hold-waveform-batches-check.has-focus)) || (root.settings-page == 4 && (cache-settings-first.has-focus || cache-cover-precache-check.has-focus || cache-cover-refresh.has-focus)) || settings-nav-general.has-focus || settings-nav-search.has-focus || settings-nav-audio.has-focus || settings-nav-sync.has-focus || settings-nav-cache.has-focus || settings-title-close.has-focus || appearance-close.has-focus || settings-footer-apply.has-focus || settings-close-return.has-focus;
+    out property <bool> settings-hidden-page-focused: (root.settings-page != 0 && (settings-first.has-focus || settings-device.has-focus || settings-rate.has-focus || settings-buffer.has-focus || settings-source.has-focus || settings-pair.has-focus || settings-apply.has-focus || audio-single-click.has-focus || export-first.has-focus)) || (root.settings-page != 1 && (appearance-first.has-focus || appearance-scale.has-focus || appearance-language.has-focus || appearance-renderer.has-focus || appearance-covers.has-focus)) || (root.settings-page != 2 && (search-settings-first.has-focus || pagination-check.has-focus || pagination-size.has-focus)) || (root.settings-page != 3 && (sync-settings-first.has-focus || sync-auto-check.has-focus || sync-save-action.has-focus || hold-waveform-batches-check.has-focus)) || (root.settings-page != 4 && (cache-settings-first.has-focus || cache-cover-precache-check.has-focus || cache-cover-refresh.has-focus));
+    out property <bool> settings-visible-page-focused: (root.settings-page == 0 && (settings-first.has-focus || settings-device.has-focus || settings-rate.has-focus || settings-buffer.has-focus || settings-source.has-focus || settings-pair.has-focus || settings-apply.has-focus || audio-single-click.has-focus || export-first.has-focus)) || (root.settings-page == 1 && (appearance-first.has-focus || appearance-scale.has-focus || appearance-language.has-focus || appearance-renderer.has-focus || appearance-covers.has-focus)) || (root.settings-page == 2 && (search-settings-first.has-focus || pagination-check.has-focus || pagination-size.has-focus)) || (root.settings-page == 3 && (sync-settings-first.has-focus || sync-auto-check.has-focus || sync-save-action.has-focus || hold-waveform-batches-check.has-focus)) || (root.settings-page == 4 && (cache-settings-first.has-focus || cache-cover-precache-check.has-focus || cache-cover-refresh.has-focus)) || settings-nav-general.has-focus || settings-nav-search.has-focus || settings-nav-audio.has-focus || settings-nav-sync.has-focus || settings-nav-cache.has-focus || settings-title-close.has-focus || appearance-close.has-focus || settings-footer-apply.has-focus || settings-close-return.has-focus;
     // Test-only: scroll the main view and the settings dialog to their bottom-right corner.
     public function scroll-main-to-end() {
         if Theme.modern-style { studio-main-scroll.viewport-y = min(0px, (Theme.modern-style ? studio-main-scroll.visible-height : main-scroll.visible-height) - (Theme.modern-style ? studio-main-scroll.viewport-height : main-scroll.viewport-height)); } else { main-scroll.viewport-y = min(0px, (Theme.modern-style ? studio-main-scroll.visible-height : main-scroll.visible-height) - (Theme.modern-style ? studio-main-scroll.viewport-height : main-scroll.viewport-height)); }
@@ -6781,7 +6788,7 @@ main-scroll := ScrollView {
                                         alignment: start;
                                         SettingsPageHeader {
                                             title: root.chinese ? "外观与个性化" : "Appearance and personalization";
-                                            subtitle: root.chinese ? "调整主题配色、界面语言、缩放与封面显示；所有更改立即生效并自动保存。" : "Customize theme palettes, language, scaling and covers. Changes take effect and save immediately.";
+                                            subtitle: root.chinese ? "调整主题配色、界面语言、缩放与显示偏好。更改会自动保存。" : "Customize the theme, language, scale and display preferences. Changes save automatically.";
                                         }
                                         appearance-first := AppearanceEditor {
                                             chinese: root.chinese;
@@ -6843,6 +6850,35 @@ main-scroll := ScrollView {
                                                     }
                                                 }
                                                 Rectangle { height: 1px; background: Theme.border; }
+                                                HorizontalLayout {
+                                                    visible: root.renderer-available;
+                                                    spacing: 12px * Theme.ui-scale;
+                                                    HorizontalLayout { horizontal-stretch: 1; spacing: 8px * Theme.ui-scale;
+                                                        Text { text: root.chinese ? "渲染模式" : "Rendering mode"; color: Theme.text(5, 1, Theme.dim); font-size: Theme.font(11.5); vertical-alignment: center; }
+                                                        appearance-renderer := ComboBox {
+                                                            horizontal-stretch: 1;
+                                                            enabled: root.renderer-available && root.settings-page == 1 && !root.settings-busy && !root.settings-close-confirm && !root.closing;
+                                                            model: root.chinese ? ["自动", "GPU 加速", "软件渲染"] : ["Automatic", "GPU acceleration", "Software rendering"];
+                                                            current-index <=> root.renderer-index;
+                                                            selected => { root.renderer-requested(self.current-index); }
+                                                        }
+                                                    }
+                                                    VerticalLayout { horizontal-stretch: 1; alignment: center; spacing: 2px * Theme.ui-scale;
+                                                        Text {
+                                                            text: root.renderer-gpu ? (root.chinese ? "当前：GPU 加速" : "Active: GPU acceleration")
+                                                                : (root.chinese ? "当前：软件渲染" : "Active: Software rendering");
+                                                            color: Theme.text(5, 1, Theme.dim);
+                                                            font-size: Theme.font(11.5);
+                                                            wrap: word-wrap;
+                                                        }
+                                                        SettingsHint {
+                                                            text: root.renderer-save-error ? (root.chinese ? "保存失败，请检查写入权限" : "Save failed. Check write access.")
+                                                                : root.renderer-overridden ? (root.chinese ? "本次启动已指定模式，正常重启后使用偏好" : "Startup override active. Restart normally to use your preference.")
+                                                                : root.renderer-pending ? (root.chinese ? "已保存，重启应用后生效" : "Saved. Restart the app to apply.")
+                                                                : (root.chinese ? "更改后需重启应用" : "Changes require a restart.");
+                                                        }
+                                                    }
+                                                }
                                                 appearance-covers := CheckBox {
                                                     text-module: 5;
                                                     wrap: true;
