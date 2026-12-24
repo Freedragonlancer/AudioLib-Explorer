@@ -178,20 +178,21 @@ fn report_fatal_error(error: &anyhow::Error) {
 }
 
 #[cfg(windows)]
-fn use_software_renderer(force: bool, remote: bool, backend: Option<&str>) -> bool {
-    force || (remote && backend.is_none_or(str::is_empty))
+const SOFTWARE_RENDERER_FLAG: &str = "--software-renderer";
+
+#[cfg(windows)]
+fn use_software_renderer(force: bool, backend: Option<&str>) -> bool {
+    force || backend.is_none_or(|name| name.trim().is_empty())
 }
 
 #[cfg(windows)]
 fn windows_backend(force_software: bool) -> slint::BackendSelector {
     let selector = slint::BackendSelector::new();
-    if use_software_renderer(
-        force_software,
-        audiolib_windows::remote_session(),
-        std::env::var("SLINT_BACKEND").ok().as_deref(),
-    ) {
+    let backend = std::env::var("SLINT_BACKEND").ok();
+    if use_software_renderer(force_software, backend.as_deref()) {
         selector.backend_name("winit-software".into())
     } else {
+        // Let Slint interpret explicit backend names, including winit-femtovg.
         selector
     }
 }
@@ -199,13 +200,11 @@ fn windows_backend(force_software: bool) -> slint::BackendSelector {
 #[cfg(all(windows, test))]
 #[test]
 fn windows_renderer_selection() {
-    assert!(!use_software_renderer(false, false, None));
-    assert!(use_software_renderer(false, true, None));
-    assert!(use_software_renderer(false, true, Some("")));
-    // Respect explicit Slint settings even under RDP, unless recovery was requested.
-    assert!(!use_software_renderer(false, true, Some("winit-femtovg")));
-    assert!(use_software_renderer(true, false, Some("winit-femtovg")));
-    assert!(use_software_renderer(true, true, Some("winit-femtovg")));
+    for backend in [None, Some(""), Some("  ")] {
+        assert!(use_software_renderer(false, backend));
+    }
+    assert!(!use_software_renderer(false, Some("winit-femtovg")));
+    assert!(use_software_renderer(true, Some("winit-femtovg")));
 }
 
 fn run() -> Result<()> {
@@ -337,7 +336,7 @@ fn run() -> Result<()> {
     // Preserve the normal backend/renderer selection while allowing the winit
     // event-loop owner to install native Waveform cursor images after input.
     #[cfg(windows)]
-    let backend = windows_backend(arguments.iter().any(|arg| arg == "--software-renderer"));
+    let backend = windows_backend(arguments.iter().any(|arg| arg == SOFTWARE_RENDERER_FLAG));
     #[cfg(not(windows))]
     let backend = slint::BackendSelector::new();
     backend

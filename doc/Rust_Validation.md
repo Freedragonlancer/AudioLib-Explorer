@@ -8,16 +8,16 @@ Windows x64，RTX 4080，Rust 1.97.1 MSVC，Slint 1.17.1。启用 ASIO，使用�
 cargo test --release --locked -p audiolib-desktop --features asio --bin AudioLibExplorer native_result_redraw_profile -- --ignored --nocapture --test-threads=1
 ```
 
-本地会话下分别使用默认环境和 `SLINT_BACKEND=winit-software`。默认主题不设置 `AUDIOLIB_GUI_BENCHMARK_THEME`，Studio 设置为 `studio`。用 `SLINT_DEBUG_PERFORMANCE=refresh_lazy,console` 核实后端。请求 1600×900 窗口，先交替替换两组各 1,000 行的模拟结果，再逐行滚动。每阶段预热 10 次，采样 100 次。第二轮颠倒顺序，期间另有编译任务运行。表中为两轮相邻原生重绘事件间隔的中位数，单位为毫秒，越低越好。
+Windows 本地和远程会话均默认使用软件渲染。对比时分别显式设置 `SLINT_BACKEND=winit-software` 和 `SLINT_BACKEND=winit-femtovg`。默认主题不设置 `AUDIOLIB_GUI_BENCHMARK_THEME`，Studio 设置为 `studio`。用 `SLINT_DEBUG_PERFORMANCE=refresh_lazy,console` 核实后端。请求 1600×900 窗口，先交替替换两组各 1,000 行的模拟结果，再逐行滚动。每阶段预热 10 次，采样 100 次。第一轮按默认主题、Studio 的顺序分别先测软件再测 GPU，第二轮反转全部四组的顺序。表中为两轮相邻原生重绘事件间隔的中位数，单位为毫秒，越低越好。
 
 | 主题与操作 | 软件渲染 | FemtoVG |
 | --- | --- | --- |
-| 默认主题滚动 | 8.91 / 9.09 | 8.30 / 8.33 |
-| 默认主题整页替换 | 13.83 / 14.64 | 16.21 / 15.30 |
-| Studio 滚动 | 17.72 / 35.97 | 8.19 / 8.32 |
-| Studio 整页替换 | 24.29 / 26.03 | 16.43 / 16.37 |
+| 默认主题滚动 | 10.962 / 11.546 | 8.285 / 8.299 |
+| 默认主题整页替换 | 19.668 / 15.983 | 17.421 / 16.311 |
+| Studio 滚动 | 20.290 / 20.142 | 8.316 / 8.391 |
+| Studio 整页替换 | 27.069 / 25.520 | 16.599 / 16.158 |
 
-两轮 Studio 滚动和整页替换均有改善，但软件渲染的滚动耗时波动较大。默认主题整页替换在这台机器上使用软件渲染更快。测试排除了查询和波形读取，未测输入到显示器呈现的延迟。远程会话策略由单元测试覆盖，未实测远程桌面、核显、老旧驱动或 ASIO 硬件。Windows 下可用 `AudioLibExplorer.exe --software-renderer` 强制软件渲染。
+两轮中 GPU 均缩短了两种主题的滚动间隔和 Studio 的整页替换间隔。默认主题整页替换第一轮 GPU 快约 2.25 ms，第二轮软件渲染快约 0.33 ms。测试排除了查询和波形读取，未测输入到显示器呈现的延迟。选择策略覆盖未设置、空值、显式 GPU 和强制软件渲染，未实测远程桌面、核显、老旧驱动或 ASIO 硬件。Windows 下可用 `AudioLibExplorer.exe --software-renderer` 强制软件渲染，搜索诊断也遵循相同优先级。单独验证 GUI 搜索诊断时，未设置后端、显式 GPU、显式 GPU 加强制软件参数三种启动日志均符合预期。窗口捕获校准超时，未取得有效的搜索延迟样本。
 
 ## 全范围搜索与以声搜声刷新（2026-12-19）
 

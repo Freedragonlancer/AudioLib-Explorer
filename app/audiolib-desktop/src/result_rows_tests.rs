@@ -369,7 +369,8 @@ fn profile_files() -> Vec<AudioFile> {
 }
 
 /// Compare native Windows redraw intervals using the same optimized test binary.
-/// Run alone with --ignored --nocapture, then repeat with SLINT_BACKEND=winit-software.
+/// Run alone with --ignored --nocapture and explicitly select each SLINT_BACKEND:
+/// winit-software and winit-femtovg. An unset backend uses software rendering.
 /// This includes event dispatch and presentation waits, but excludes database I/O.
 #[cfg(windows)]
 #[test]
