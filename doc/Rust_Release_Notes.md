@@ -7,6 +7,8 @@
 
 GPU 渲染在部分硬件上可能遇到驱动问题。当前版本没有主窗口崩溃后的自动重启恢复。已有业务库和音色索引无需重建。
 
+[下载 1.7.11](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.11) · [1.7.11 发布记录](Rust_Release_1.7.11.md)
+
 # 1.7.10 改善休眠 NAS 的远程音频读取
 
 程序 1.7.10 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
