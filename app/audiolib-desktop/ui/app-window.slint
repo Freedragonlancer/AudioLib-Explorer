@@ -1784,6 +1784,12 @@ export component AppWindow inherits Window {
         else if action == 1 { root.folder-clicked(index); }
         else { root.folder-requested(index); }
     }
+    function click-folder-disclosure(index: int, expanded: bool) {
+        if !root.browsing-matches && !expanded && root.sidebar-folder-index != index {
+            root.folder-requested(index);
+        }
+        root.browse-folder(index, 2);
+    }
     function browse-all() {
         if root.browsing-matches { root.timbre-browse(0, ""); }
         else { root.design-theme-id = ""; root.favorites-only = false; root.all-library-requested(); }
@@ -4532,7 +4538,7 @@ main-scroll := ScrollView {
                                             source: folder.has-children ? (folder.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg")) : @image-url("icons/folder.svg");
                                             colorize: disclosure-hit.has-hover || root.sidebar-folder-index == index ? Theme.accent : Theme.dim; accessible-role: none;
                                         }
-                                        disclosure-hit := TouchArea { mouse-cursor: pointer; clicked => { folder-focus.focus(); if folder.has-children { root.browse-folder(index, 2); } else { root.browse-folder(index, 1); } } }
+                                        disclosure-hit := TouchArea { mouse-cursor: pointer; clicked => { folder-focus.focus(); if folder.has-children { root.click-folder-disclosure(index, folder.expanded); } else { root.browse-folder(index, 1); } } }
                                     }
                                     RatedFolderName { name: folder.name;
                                         ink: Theme.text(1, root.sidebar-folder-index == index ? 5 : folder-hit.has-hover ? 4 : 0, Theme.text(1,0,Theme.ink));
@@ -5427,7 +5433,7 @@ main-scroll := ScrollView {
                                     studio-folder-indent := Rectangle { width: clamp(folder.depth * 10px * Theme.ui-scale, 0px, max(0px, parent.width - max(28px * Theme.ui-scale, studio-folder-count.preferred-width) - root.folder-row-right-padding - 17px * Theme.ui-scale - 30px * Theme.ui-scale - 40px * Theme.ui-scale)); }
                                     Rectangle { width: 17px * Theme.ui-scale;
                                         Image { visible: folder.has-children; source: folder.expanded ? @image-url("icons/sidebar-chevron-down.svg") : @image-url("icons/sidebar-chevron-right.svg"); colorize: Theme.dim; x: 5px * Theme.ui-scale; y: (parent.height - self.height) / 2; width: 7px * Theme.ui-scale; height: 7px * Theme.ui-scale; image-fit: contain; accessible-role: none; }
-                                        TouchArea { mouse-cursor: pointer; clicked => { studio-folder-focus.focus(); if folder.has-children { root.browse-folder(index, 2); } else { root.browse-folder(index, 1); } } }
+                                        TouchArea { mouse-cursor: pointer; clicked => { studio-folder-focus.focus(); if folder.has-children { root.click-folder-disclosure(index, folder.expanded); } else { root.browse-folder(index, 1); } } }
                                     }
                                     Image { width: 14px * Theme.ui-scale; source: @image-url("icons/folder.svg"); colorize: root.sidebar-folder-index == index ? Theme.accent : Theme.dim; image-fit: contain; accessible-role: none; }
                                     RatedFolderName { name: folder.name;

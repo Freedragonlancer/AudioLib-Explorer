@@ -5917,7 +5917,10 @@ impl Controller {
                 return;
             };
             let id = folder.id;
-            let expanded = *children && ui.get_folder_auto_expand() && tree.expanded.insert(id);
+            let expanded = *children
+                && ui.get_folder_auto_expand()
+                && ui.get_query().trim().is_empty()
+                && tree.expanded.insert(id);
             (id, tree.selected == Some(id), expanded)
         };
         if !selected {
