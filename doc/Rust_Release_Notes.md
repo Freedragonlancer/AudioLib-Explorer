@@ -8,6 +8,8 @@
 
 本次同时提供客户端与服务端。已有库和索引无需重建。
 
+[下载 1.7.12](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.12) · [1.7.12 发布记录](Rust_Release_1.7.12.md)
+
 # 1.7.11 新增 Windows 渲染模式选择
 
 程序 1.7.11 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
