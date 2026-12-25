@@ -8,6 +8,8 @@
 
 **AI agents** can use the CLI to search your library, analyze waveforms and retrieve original WAVs or frame-accurate clips. Pair it with an end-to-end audio model such as [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) to build a [sound design pipeline](#ai-agents-and-sound-design) from source selection through editing, layering and quality checks.
 
+**[What's new in v1.7.11](doc/Rust_Release_1.7.11.md)** Choose software rendering, GPU acceleration or automatic detection on Windows. Software rendering is the default for reliable startup.
+
 **[What's new in v1.7.8](doc/Rust_Release_1.7.8.md)** Open a similarity match in its source folder from the context menu while keeping the original search and references. The CLI skill puts common tasks up front and links to detailed guides.
 
 **[What's new in v1.7.7](doc/Rust_Release_1.7.7.md)** Full-scope searches show results and folder counts faster. Similarity and text searches retain their own selections, filters and scroll positions. This release also fixes Waveform scaling, history refresh and paging.
