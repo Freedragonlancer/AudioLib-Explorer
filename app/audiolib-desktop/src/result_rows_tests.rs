@@ -255,23 +255,7 @@ fn gui_refresh_profile() {
         crate::theme::apply_theme(&ui, &theme);
     }
     ui.show().unwrap();
-    let files = (1..=2000)
-        .map(|id| {
-            AudioFile::from(audiolib_core::AudioFileData {
-                id,
-                filename: format!("Metal chain on concrete {id:04}.wav"),
-                file_path: format!("C:/Fixtures/Metal/Metal chain on concrete {id:04}.wav"),
-                tags: "Metal, Field recording".into(),
-                attributes: serde_json::json!({"wav_metadata":{"fields":{
-                    "keywords":"metal, Chain, Foley", "category":"Metal, heavy"}}}),
-                sample_rate: 48000,
-                channels: 2,
-                bit_depth: 24,
-                duration: id as f64 * 0.123,
-                ..Default::default()
-            })
-        })
-        .collect::<Vec<_>>();
+    let files = profile_files();
     let mut buffer = vec![PremultipliedRgbaColor::default(); 1600 * 900];
     let mut measure = |name: &str, action: &mut dyn FnMut(usize)| {
         let mut publish = Vec::new();
@@ -361,5 +345,109 @@ fn gui_refresh_profile() {
                 studio,
             ));
         });
+    }
+}
+
+fn profile_files() -> Vec<AudioFile> {
+    (1..=2000)
+        .map(|id| {
+            AudioFile::from(audiolib_core::AudioFileData {
+                id,
+                filename: format!("Metal chain on concrete {id:04}.wav"),
+                file_path: format!("C:/Fixtures/Metal/Metal chain on concrete {id:04}.wav"),
+                tags: "Metal, Field recording".into(),
+                attributes: serde_json::json!({"wav_metadata":{"fields":{
+                    "keywords":"metal, Chain, Foley", "category":"Metal, heavy"}}}),
+                sample_rate: 48000,
+                channels: 2,
+                bit_depth: 24,
+                duration: id as f64 * 0.123,
+                ..Default::default()
+            })
+        })
+        .collect::<Vec<_>>()
+}
+
+/// Compare native Windows redraw intervals using the same optimized test binary.
+/// Run alone with --ignored --nocapture and explicitly select each SLINT_BACKEND:
+/// winit-software and winit-femtovg. An unset backend uses software rendering.
+/// This includes event dispatch and presentation waits, but excludes database I/O.
+#[cfg(windows)]
+#[test]
+#[ignore = "opens a native benchmark window"]
+fn native_result_redraw_profile() {
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+
+    const WARMUP: usize = 10;
+    const SAMPLES: usize = 100;
+    const PHASE: usize = WARMUP + SAMPLES;
+    crate::windows_backend(false).select().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let config = AppConfig::load_in(root.path().to_path_buf()).unwrap();
+    let provider = Arc::new(SqliteProvider::open(&config.paths.database).unwrap());
+    let playback = PlaybackConfig::default();
+    let engine = audiolib_audio::AudioEngine::new(playback.clone()).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let controller = Controller::new(&ui, provider, engine.handle(), config, playback);
+    ui.on_result_window_changed(|_, _| {});
+    ui.window().set_size(slint::PhysicalSize::new(1600, 900));
+    if let Ok(theme) = std::env::var("AUDIOLIB_GUI_BENCHMARK_THEME") {
+        crate::theme::apply_theme(&ui, &theme);
+    }
+
+    let files = profile_files();
+    let intervals = Rc::new(RefCell::new(Vec::new()));
+    let samples = intervals.clone();
+    let weak = ui.as_weak();
+    let publisher = controller.clone();
+    let mut previous = None;
+    ui.window().on_winit_window_event(move |_, event| {
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            return EventResult::Propagate;
+        }
+        let now = Instant::now();
+        if let Some(last) = previous.replace(now) {
+            samples
+                .borrow_mut()
+                .push(now.duration_since(last).as_micros());
+        }
+        let i = samples.borrow().len();
+        let ui = weak.upgrade().unwrap();
+        if i < PHASE {
+            let start = (i % 2) * 1000;
+            publisher.publish_result_records(&ui, files[start..start + 1000].to_vec(), false);
+        } else if i < 2 * PHASE {
+            let y = -((i - PHASE + 1) as f32) * ui.get_task_result_row_height();
+            ui.invoke_restore_result_window_viewport(y);
+        } else {
+            slint::quit_event_loop().unwrap();
+            return EventResult::Propagate;
+        }
+        let next = ui.as_weak();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(ui) = next.upgrade() {
+                ui.window().request_redraw();
+            }
+        });
+        EventResult::Propagate
+    });
+    slint::Timer::single_shot(Duration::from_secs(45), || {
+        slint::quit_event_loop().unwrap()
+    });
+    ui.run().unwrap();
+    controller.shutdown();
+    assert!(ui.get_task_result_scroll_y() < -500.0);
+    assert!(intervals.borrow().len() >= 2 * PHASE);
+    for (phase, name) in ["page_1000", "scroll"].iter().enumerate() {
+        let start = phase * PHASE + WARMUP;
+        let mut times = intervals.borrow()[start..start + SAMPLES].to_vec();
+        times.sort_unstable();
+        println!(
+            "{name} median_us={} p95_us={} over_60hz={}/{}",
+            times[SAMPLES / 2],
+            times[SAMPLES * 95 / 100 - 1],
+            times.iter().filter(|&&us| us > 16_667).count(),
+            SAMPLES
+        );
     }
 }

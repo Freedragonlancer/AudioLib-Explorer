@@ -514,6 +514,8 @@ pub(super) fn folders_published(ui: &AppWindow, generation: u64, folders: Arc<Ve
 }
 
 struct Options {
+    #[cfg(windows)]
+    force_software: bool,
     expected: SearchRequest,
     source: PathBuf,
     report: PathBuf,
@@ -527,6 +529,8 @@ impl Options {
         let mut request = None;
         let mut source = None;
         let mut report = None;
+        #[cfg(windows)]
+        let mut force_software = false;
         let mut interactive = false;
         let mut chinese = true;
         let mut pointer_overlay_process = None;
@@ -581,6 +585,8 @@ impl Options {
                         }
                     }
                 }
+                #[cfg(windows)]
+                crate::SOFTWARE_RENDERER_FLAG => force_software = true,
                 "--gui-search-interactive" => {
                     ensure!(!interactive, "duplicate interactive flag");
                     interactive = true;
@@ -595,6 +601,8 @@ impl Options {
             serde_json::from_str(&raw).context("Parse benchmark SearchRequest")?;
         validate_request(&expected)?;
         Ok(Self {
+            #[cfg(windows)]
+            force_software,
             expected,
             source: source.context("--gui-search-database is required")?,
             report: report.context("--gui-search-report is required")?,
@@ -1635,6 +1643,10 @@ fn measure(options: &Options) -> Result<Value> {
     let playback = PlaybackConfig::default();
     let engine =
         AudioEngine::new(playback.clone()).context("Initialize isolated GUI audio engine")?;
+    #[cfg(windows)]
+    crate::windows_backend(options.force_software)
+        .select()
+        .context("Initialize GUI search renderer")?;
     let ui = AppWindow::new().context("Create actual benchmark window")?;
     crate::window_repaint::install(ui.window(), ui.as_weak());
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
@@ -2173,6 +2185,14 @@ mod tests {
         arguments.extend(["--gui-search-report".into(), "new-report.json".into()]);
         assert!(!Options::parse(&arguments).unwrap().interactive);
         assert!(Options::parse(&arguments).unwrap().chinese);
+        #[cfg(windows)]
+        {
+            assert!(!Options::parse(&arguments).unwrap().force_software);
+            arguments.insert(0, "--software-renderer".into());
+            assert!(Options::parse(&arguments).unwrap().force_software);
+            arguments.rotate_left(1);
+            assert!(Options::parse(&arguments).unwrap().force_software);
+        }
         arguments.push("--gui-search-interactive".into());
         assert!(Options::parse(&arguments).unwrap().interactive);
         arguments.push("--unknown".into());

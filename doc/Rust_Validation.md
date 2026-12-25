@@ -1,5 +1,28 @@
 # Rust 验证报告
 
+## Windows 列表重绘（基于 `4bb7dab`）
+
+Windows x64，RTX 4080，Rust 1.97.1 MSVC，Slint 1.17.1。启用 ASIO，使用相同的优化测试程序，设置 `SLINT_EMIT_DEBUG_INFO=1`、`CARGO_PROFILE_RELEASE_OPT_LEVEL=2`、`CARGO_PROFILE_RELEASE_LTO=off` 和 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256`。先准备 ASIO SDK，再单独运行：
+
+```powershell
+cargo test --release --locked -p audiolib-desktop --features asio --bin AudioLibExplorer native_result_redraw_profile -- --ignored --nocapture --test-threads=1
+```
+
+Windows 本地和远程会话均默认使用软件渲染。对比时分别显式设置 `SLINT_BACKEND=winit-software` 和 `SLINT_BACKEND=winit-femtovg`。默认主题不设置 `AUDIOLIB_GUI_BENCHMARK_THEME`，Studio 设置为 `studio`。用 `SLINT_DEBUG_PERFORMANCE=refresh_lazy,console` 核实后端。请求 1600×900 窗口，先交替替换两组各 1,000 行的模拟结果，再逐行滚动。每阶段预热 10 次，采样 100 次。第一轮按默认主题、Studio 的顺序分别先测软件再测 GPU，第二轮反转全部四组的顺序。表中为两轮相邻原生重绘事件间隔的中位数，单位为毫秒，越低越好。
+
+| 主题与操作 | 软件渲染 | FemtoVG |
+| --- | --- | --- |
+| 默认主题滚动 | 10.962 / 11.546 | 8.285 / 8.299 |
+| 默认主题整页替换 | 19.668 / 15.983 | 17.421 / 16.311 |
+| Studio 滚动 | 20.290 / 20.142 | 8.316 / 8.391 |
+| Studio 整页替换 | 27.069 / 25.520 | 16.599 / 16.158 |
+
+两轮中 GPU 均缩短了两种主题的滚动间隔和 Studio 的整页替换间隔。默认主题整页替换第一轮 GPU 快约 2.25 ms，第二轮软件渲染快约 0.33 ms。测试排除了查询和波形读取，未测输入到显示器呈现的延迟。选择策略覆盖未设置、空值、显式 GPU 和强制软件渲染，未实测远程桌面、核显、老旧驱动或 ASIO 硬件。Windows 下可用 `AudioLibExplorer.exe --software-renderer` 强制软件渲染，搜索诊断也遵循相同优先级。单独验证 GUI 搜索诊断时，未设置后端、显式 GPU、显式 GPU 加强制软件参数三种启动日志均符合预期。窗口捕获校准超时，未取得有效的搜索延迟样本。
+
+新增渲染偏好后，Windows ASIO 桌面构建的 `renderer` 筛选测试共 3 项通过，覆盖选择优先级、自动检测回退、偏好读写与保存失败恢复。集成相同设置代码的本地预览构建以自动模式启动，使用隔离数据目录确认实际启用了 FemtoVG。另以中英文设置页截图及 Slint 日志核对显式 GPU、软件渲染和已选 GPU 时的强制软件启动。该预览构建的初始偏好为自动，上游常规构建默认软件渲染。以上列表基准取自设置页加入前的显式后端复测。
+
+针对自动模式临时窗口和只读偏好文件的回归，在 Windows x64、RTX 4080、启用 ASIO 的开发构建上运行 `renderer` 筛选测试。将临时 `renderer-mode.txt` 设为只读后，测试点击软件渲染下拉框，按上箭头选择 GPU 并回车收起，核对显示文字、索引和文件仍为软件渲染，恢复写权限后再次选择并验证保存。原生检测可单独运行 `AudioLibExplorer.exe --probe-gpu`，成功返回 0。连续运行 5 次，并按子进程 ID 枚举 Windows 顶层窗口、检查可见性与前台窗口归属，5 次均通过双色像素回读，Slint 检测窗口始终隐藏，未观察到检测进程占用前台。Windows 标记为可见的仅有 Winit 内部 14×14 的事件窗口（`Winit Thread Event Target`）。另以隔离配置保存 `auto`，清空 `SLINT_BACKEND` 后正常启动，核对主窗口使用 GPU。
+
 ## 全范围搜索与以声搜声刷新（2026-12-19）
 
 基于 `a6d47ea`。Windows x64、Ryzen 7 9800X3D、Rust 1.97.1 MSVC、SQLite FTS5。基准使用隔离的 1,000,000 条合成记录，未清空操作系统页缓存。目标为 **P95 latency <500ms for 1M+ records**。
