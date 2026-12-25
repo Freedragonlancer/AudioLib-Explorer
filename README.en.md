@@ -2,7 +2,11 @@
 
 <img src="resources/icons/AudioLibExplorer.png" align="right" width="96" height="96" alt="AudioLib Explorer icon">
 
-[中文](README.md) · **English** · [Download](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/latest) · [Quick start](#download-and-quick-start) · [Agent CLI](#ai-agents-and-sound-design)
+<!-- BEGIN RELEASE DOWNLOADS -->
+**Latest stable releases** [Client v1.7.11](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.11) · [Server v1.7.11](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.11)
+<!-- END RELEASE DOWNLOADS -->
+
+[中文](README.md) · **English** · [Quick start](#download-and-quick-start) · [Agent CLI](#ai-agents-and-sound-design)
 
 **AudioLib Explorer is an open-source alternative to Soundminer for sound designers, game audio teams and Foley artists.** Search, audition and organize local or server-based sound effects libraries on Windows and macOS.
 
@@ -71,7 +75,7 @@ An external agent can pass selected clips to an audio model to compare timbre or
 
 ## Download and quick start
 
-Choose your platform on [GitHub Releases](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/latest). Both desktop clients include `AudioLibCli`. The optional Agent Skill package provides instructions for your agent. Use the version that matches your client.
+Use the client or server release link at the top of the page to find your platform. Both desktop clients include `AudioLibCli`. The optional Agent Skill package provides instructions for your agent. Use the version that matches your client.
 
 > [!IMPORTANT]
 > Verify each archive against its `.sha256` file before extracting it. The macOS client is ad-hoc signed unless that release's notes name a Developer ID, and it is not Apple-notarized. Do not commit or print server tokens or provider API keys.
