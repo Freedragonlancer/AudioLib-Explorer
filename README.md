@@ -2,7 +2,11 @@
 
 <img src="resources/icons/AudioLibExplorer.png" align="right" width="96" height="96" alt="AudioLib Explorer 图标">
 
-**中文** · [English](README.en.md) · [下载最新版](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/latest) · [快速开始](#下载与快速开始) · [Agent CLI](#ai-agent-与声音制作管线)
+<!-- BEGIN RELEASE DOWNLOADS -->
+**最新正式版**　[客户端 v1.7.11](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.11) · [服务端 v1.7.11](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.11)
+<!-- END RELEASE DOWNLOADS -->
+
+**中文** · [English](README.en.md) · [快速开始](#下载与快速开始) · [Agent CLI](#ai-agent-与声音制作管线)
 
 **AudioLib Explorer 是一款开源音效库管理工具**，面向声音设计、游戏音频和影视拟音，可作为 Soundminer 的替代方案。你可以在 Windows 和 macOS 上搜索、试听和整理本地或服务器上的音效。
 
@@ -71,7 +75,7 @@ AudioLibCli agent search --query "ice crack" --query "ice break" --limit 5
 
 ## 下载与快速开始
 
-从 [GitHub Releases](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/latest) 下载对应平台的程序包。桌面客户端已包含 `AudioLibCli`。同版本的可选 Skill 包为 Agent 提供操作指南和参数示例。
+从页首对应的客户端或服务端入口下载程序包。桌面客户端已包含 `AudioLibCli`。同版本的可选 Skill 包为 Agent 提供操作指南和参数示例。
 
 > [!IMPORTANT]
 > 解压前用对应的 `.sha256` 文件核对每个归档。macOS 客户端采用 ad-hoc 签名，除非该版本的发布说明写明了 Developer ID；它没有经过 Apple 公证。不要把服务器令牌或供应商 API Key 提交到仓库，也不要把它打印出来。
