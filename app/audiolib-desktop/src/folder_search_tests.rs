@@ -1,6 +1,8 @@
 // app/audiolib-desktop/src/folder_search_tests.rs
 //! Exercise directory facets through the real workers and Slint event loop.
 use super::*;
+use crate::ui_tests::{click_at, click_label};
+use i_slint_backend_testing::ElementHandle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -395,15 +397,34 @@ fn child_search_navigation() {
                     let generation = c.tree_generation.load(Ordering::Acquire);
                     ui.invoke_locate_folder_requested();
                     assert_eq!(generation, c.tree_generation.load(Ordering::Acquire));
-                    ui.invoke_folder_toggle_requested(1);
+                    click_label(&ui, "Folder: gore");
                 }
-                3 if expected(&[("sounds", "3"), ("gore", "3"), ("deep", "1")]) => {
+                3 if expected(&[("sounds", "3"), ("gore", "3")])
+                    && ui.get_rows().row_count() == 3 =>
+                {
+                    assert!(ui.get_selected_folder_path().ends_with("gore"));
+                    assert!(!ui.get_folders().row_data(1).unwrap().expanded);
                     *cached_folders.borrow_mut() = Some(c.tree.lock().unwrap().matches.clone());
-                    ui.invoke_folder_requested(1)
+                    ui.invoke_all_library_requested();
+                    assert!(ui.get_selected_folder_id().is_empty());
+                    let row = ElementHandle::find_by_accessible_label(&ui, "Folder: gore")
+                        .next()
+                        .unwrap();
+                    let disclosure = row
+                        .query_descendants()
+                        .match_id("AppWindow::disclosure-hit")
+                        .find_first()
+                        .unwrap();
+                    let mut position = disclosure.absolute_position();
+                    position.x += disclosure.size().width / 2.0;
+                    position.y += disclosure.size().height / 2.0;
+                    click_at(&ui, position);
                 }
                 4 if expected(&[("sounds", "3"), ("gore", "3"), ("deep", "1")])
                     && ui.get_rows().row_count() == 3 =>
                 {
+                    assert!(ui.get_selected_folder_path().ends_with("gore"));
+                    assert_eq!(ui.get_query(), "gore");
                     assert!(
                         Arc::ptr_eq(
                             cached_folders.borrow().as_ref().unwrap(),
