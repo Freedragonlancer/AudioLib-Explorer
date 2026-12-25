@@ -1592,11 +1592,16 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
                 .collect::<Vec<_>>()
         };
         let tinted = [0, 1, 2, 3].map(preview);
-        // The tab keeps the sidebars and player interactive, without moving the underlying list.
+        // Match results own a separate folder model. Mirror the controller's
+        // viewport handoff when returning to the text search.
         let window = ui.as_weak();
         ui.on_timbre_action(move |action, _| match action {
             0 => window.unwrap().set_timbre_visible(true),
-            1 => window.unwrap().set_timbre_visible(false),
+            1 => {
+                let ui = window.unwrap();
+                ui.set_timbre_visible(false);
+                ui.invoke_restore_search_task_viewport(0.0, 0.0, y, 0.0, 0.0);
+            }
             _ => {}
         });
         click_label(
@@ -1610,9 +1615,15 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
         ui.window().take_snapshot().unwrap();
         assert!(ui.get_timbre_visible() && !ui.get_background_blocked());
         assert!(!ui.get_can_locate_folder());
-        assert_eq!(ui.get_task_folder_scroll_y(), y);
+        assert_eq!(ui.get_timbre_folders().row_count(), 0);
+        assert_eq!(ui.get_task_folder_scroll_y(), 0.0);
         ui.invoke_timbre_action(1, 0);
         ui.window().take_snapshot().unwrap();
+        for _ in 0..2 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+            ui.window().take_snapshot().unwrap();
+        }
+        assert!(!ui.get_task_restoring());
         assert!(ui.get_can_locate_folder());
         assert_eq!(ui.get_task_folder_scroll_y(), y);
         assert_eq!(ui.get_selected_row(), 2);
