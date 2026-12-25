@@ -1648,6 +1648,8 @@ fn measure(options: &Options) -> Result<Value> {
         .select()
         .context("Initialize GUI search renderer")?;
     let ui = AppWindow::new().context("Create actual benchmark window")?;
+    #[cfg(windows)]
+    crate::renderer::install_gpu_menu_guard(&ui);
     crate::window_repaint::install(ui.window(), ui.as_weak());
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     ui.set_perf_marker_enabled(true);
