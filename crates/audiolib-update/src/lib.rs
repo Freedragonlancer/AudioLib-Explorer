@@ -24,6 +24,7 @@ const RELEASES_API: &str =
 const MAX_JSON: u64 = 8 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
 const EMPTY_LIST_RETRIES: u32 = 2;
+const CLIENT_ONLY_RELEASE: &str = "<!-- audiolib-release: client-only -->";
 
 /// Selects a product's exact release asset, independent of the active library.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -349,6 +350,19 @@ impl UpdateClient {
                 continue;
             }
             if selected.as_ref().is_some_and(|(best, _)| best >= &version) {
+                continue;
+            }
+            // Intentional desktop releases do not count as missing server updates.
+            if self.product == Product::Server
+                && release.body.as_deref().and_then(|body| body.lines().next())
+                    == Some(CLIENT_ONLY_RELEASE)
+                && !release.assets.iter().any(|asset| {
+                    asset
+                        .name
+                        .get(.."AudioLibServer-".len())
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("AudioLibServer-"))
+                })
+            {
                 continue;
             }
             let names = asset_names_for_platform(self.product, &release.tag_name, platform)?;

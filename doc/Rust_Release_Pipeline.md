@@ -91,6 +91,22 @@ Windows 随后执行目录打包和 portable 验收。未打标签的正式版�
 
 晋级前核对两端计划状态和当前候选。每端的两份收据应匹配版本、候选提交、技能树、打包器和该端预演 ZIP 的 SHA256。失败、缺证或输入变化时在对应主机用原计划续跑。确认合并树与已验收树一致后再打标签。预演文件不得上传，正式包仍在最终标签上用 `tools/package-agent-skill.ps1 -Tag <tag>` 生成并核验。不同提交的 ZIP 时间戳可能不同。
 
+### 选择是否发布服务端
+
+准备版本前运行 `./tools/get-release-products.ps1 -Candidate HEAD | ConvertTo-Json -Depth 5`。工具从 GitHub 已发布的稳定版本中分别找出带完整客户端或服务端文件对的最新标签。它将候选与**最新服务端标签**直接比较，覆盖期间跳过的所有改动。纯客户端、Agent Skill 和版本记录改动可以只发客户端。服务器、共享代码、实际依赖、打包输入及未归类的改动都会把服务端纳入发布。Cargo 工作区的版本号递增单独识别。即使工具建议只发客户端，涉及客户端要求升级服务端的协议变化时仍发布完整版本。
+
+只发客户端时，把正式标签到保留服务端标签的映射纳入版本准备 PR 的 `tools/release-scopes.json`，例如：
+
+```json
+{"v1.7.13": "v1.7.12"}
+```
+
+以实际在线标签为准。版本预检会重新比较冻结源码。完整发布与历史标签沿用原有资产清单。每次只发客户端仍交付 Windows、Mac、CLI Skill 和 CLAP 共四份归档及各自的 SHA256。使用原有客户端计划。Mac 全平台计划自动省略服务端阶段，独立服务端计划会拒绝该标签。此时不派发 Linux 和 Docker，Windows 客户端完成后按预算清理编译缓存。
+
+客户端发布说明第一行必须是 `<!-- audiolib-release: client-only -->`，正文应带所保留的服务端发布链接。创建空草稿后沿用 `-AllPairs` 和 `--publish-staged`，核验八项资产即可。包含 AMD64 镜像的完整发布继续提供 AMD64 清理收据。带标记的客户端发布只供客户端更新器使用。首次使用前，全量交付包含相应更新器修复的服务端版本，以便已升级的服务器可以正确忽略该标记。
+
+正式发布并核验后运行 `./tools/get-release-products.ps1 -UpdateReadme`，在发布记录 PR 一并提交中英文首页。客户端和服务端各有版本号和具体发布链接。GitHub 自带的 Latest 仍指本仓库最近的正式发布。
+
 ### 固定安装目录与版本来源
 
 两个 Windows 客户端计划（`windows-client` / `windows-local`）都声明 `InstallDestination` 和 `VersionManifest` 两个变量，默认分别为当前源码根的 `local_release/` 与 `Cargo.toml`。隔离 worktree 试用或发布时，用 `-VariablesFile` 指向私有 JSON，将安装目录设为原仓库的固定 `local_release/`，版本来源仍绑定最终交付源码的 manifest；不再复制或改写安装器：
@@ -316,6 +332,8 @@ pwsh -NoProfile -File tools/release-pipeline.ps1 \
 候选计划依次执行版本与[技能包预检](#beta-技能包验收)、所选源码检查、依赖许可证预检、原生构建和技能包导出比对。`build.json` 和两份技能包收据位于 `.rust-validation/release-pipeline/<tag>/macos-client-beta/`。
 
 ### macOS 正式发布顺序
+
+仅交付客户端时，`macos-release.json` 在 `package-accept` 通过后直接执行缓存维护。完整发布按以下顺序进行。
 
 在同一发布 checkout 切到正式标签后，以 `macos-release.json` 预览并开始正式交付。运行时需要已登录的 Mac 桌面。共享 target 先用于客户端，从正式标签执行构建、签名打包和原生验收。客户端验收通过后才进入服务端的许可证预检、构建、打包及验收。两份正式包均通过后，管线统一执行一次 8 GiB 缓存维护。
 

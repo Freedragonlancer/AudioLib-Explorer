@@ -3,6 +3,7 @@
   "name": "unix-server",
   "host": "any",
   "require_tag": true,
+  "server_only": true,
   "environment_tools": ["rustc", "cargo"],
   "environment_variables": ["AUDIOLIB_RELEASE_AMD64_BUILD_INPUTS_SHA256"],
   "variables": {"Target": "x86_64-unknown-linux-gnu", "Suffix": "linux-x64"},
