@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-ai"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "audiolib-core",
  "audiolib-windows",
@@ -505,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-audio"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "audioadapter-buffers",
  "audiolib-core",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-clap"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "anyhow",
  "audiolib-dsp",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-cli"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "anyhow",
  "audiolib-ai",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-core"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "schemars",
  "semver",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-db"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "audiolib-audio",
  "audiolib-core",
@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-desktop"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "anyhow",
  "audiolib-ai",
@@ -638,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-dsp"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "anyhow",
  "audio-stretch",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-ipc"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "audiolib-core",
  "libc",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-remote"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "audiolib-ai",
  "audiolib-audio",
@@ -687,7 +687,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-render"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "anyhow",
  "audiolib-audio",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-server"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "anyhow",
  "audiolib-ai",
@@ -741,7 +741,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-update"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "anyhow",
  "flate2",
@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "audiolib-windows"
-version = "1.7.11"
+version = "1.7.12"
 dependencies = [
  "audiolib-core",
  "audiolib-db",
