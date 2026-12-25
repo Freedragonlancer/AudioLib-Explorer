@@ -317,7 +317,8 @@ switch -Exact ($scriptName) {
     }
     'package-macos-client.ps1' {
         $proof = Get-Content -LiteralPath $BuildReport -Raw | ConvertFrom-Json
-        if ($Tag -cne 'v0.0.1' -or !$ValidateRuntime -or $SigningIdentity -cne '-' -or $proof.commit -cne $ExpectedCommit -or !$proof.warmed) {
+        $tagCommit = & git -C $fixtureRoot rev-parse "refs/tags/$Tag^{commit}"
+        if ($tagCommit -cne $ExpectedCommit -or !$ValidateRuntime -or $SigningIdentity -cne '-' -or $proof.commit -cne $ExpectedCommit -or !$proof.warmed) {
             throw 'Formal Mac packaging did not request native acceptance with fresh proof on the warmed target.'
         }
         if (Test-Path -LiteralPath (Join-Path $fixtureTarget 'fail-macos-package')) { throw 'Synthetic Mac client acceptance failure.' }
@@ -698,11 +699,12 @@ $proof | ConvertTo-Json -Compress
     Write-Host 'PASS: formal Mac client acceptance gates server work, native fingerprint logging is forwarded, and resumed delivery cleans once at the selected budget.'
 
     # Freeze a synthetic client-only tag and run the same Mac plan without any server stage.
-    [IO.File]::WriteAllText((Join-Path $taskRoot 'tools/release-scopes.json'), '{"v0.0.2":"v0.0.1"}')
-    Invoke-FixtureGit @('add','tools/release-scopes.json')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'verify-release-assets.ps1') -Destination (Join-Path $taskRoot 'tools/verify-release-assets.ps1')
+    [IO.File]::WriteAllText((Join-Path $taskRoot 'tools/release-scopes.json'), '{"v1.7.13":"v1.7.12"}')
+    Invoke-FixtureGit @('add','tools/release-scopes.json','tools/verify-release-assets.ps1')
     Invoke-FixtureGit @('commit','-qm','Client-only scope')
-    Invoke-FixtureGit @('tag','v0.0.2')
-    $taskTag = 'v0.0.2'
+    $taskTag = 'v1.7.13'
+    Invoke-FixtureGit @('tag',$taskTag)
     $taskRun = Join-Path $taskRoot '.rust-validation/release-pipeline/macos-client-only'
     $taskPreview = Invoke-Pipeline 'Plan' -WithCleanup | ConvertFrom-Json
     if (($taskPreview.stages.id -join ',') -cne 'preflight,license-preflight,build,package-accept,build-cache-cleanup') {

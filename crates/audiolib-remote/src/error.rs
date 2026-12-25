@@ -969,10 +969,10 @@ impl RemoteError {
 fn peer_message(reason: PeerIncompatibility, detail: &str, chinese: bool) -> String {
     let text = match (reason, chinese) {
         (PeerIncompatibility::ServerUpgradeRequired, false) => {
-            "The server is too old for this client. Upgrade AudioLib Server to the same or a newer release; the local cache was kept."
+            "The server is too old for this client. Upgrade AudioLib Server to a release that supports this client's API protocol; the local cache was kept."
         }
         (PeerIncompatibility::ServerUpgradeRequired, true) => {
-            "服务器版本过旧，与本客户端不兼容。请将 AudioLib Server 升级到相同或更新的版本；本地缓存已保留。"
+            "服务器版本过旧，与本客户端不兼容。请将 AudioLib Server 升级到支持本客户端 API 协议的版本；本地缓存已保留。"
         }
         (PeerIncompatibility::ClientUpgradeRequired, false) => {
             "The server requires a newer client. Update AudioLib Explorer; the local cache was kept."
@@ -981,10 +981,10 @@ fn peer_message(reason: PeerIncompatibility, detail: &str, chinese: bool) -> Str
             "服务器要求更新的客户端。请更新 AudioLib Explorer；本地缓存已保留。"
         }
         (PeerIncompatibility::Blocked, false) => {
-            "This client or server version is known to be faulty and was refused. Upgrade both to the latest release; the local cache was kept."
+            "This client or server version is known to be faulty and was refused. Update the affected product to a compatible release; the local cache was kept."
         }
         (PeerIncompatibility::Blocked, true) => {
-            "该客户端或服务器版本存在已知问题，已被拒绝。请将两端都升级到最新版本；本地缓存已保留。"
+            "该客户端或服务器版本存在已知问题，已被拒绝。请将受影响的一端更新到兼容版本；本地缓存已保留。"
         }
         (PeerIncompatibility::Inconsistent, false) => {
             "The server reported inconsistent version information. Restart or reinstall the server; the local cache was kept."
@@ -996,10 +996,10 @@ fn peer_message(reason: PeerIncompatibility, detail: &str, chinese: bool) -> Str
             "This client sent invalid compatibility information. Restart or reinstall AudioLib Explorer; the local cache was kept."
         }
         (PeerIncompatibility::ProtocolUnsupported, false) => {
-            "The server and this client speak incompatible API protocols. Upgrade both to the latest release; the local cache was kept."
+            "The server and this client speak incompatible API protocols. Choose a compatible client and server release; the local cache was kept."
         }
         (PeerIncompatibility::ProtocolUnsupported, true) => {
-            "服务器与本客户端的 API 协议不兼容。请将两端都升级到最新版本；本地缓存已保留。"
+            "服务器与本客户端的 API 协议不兼容。请选择相互兼容的客户端和服务端版本；本地缓存已保留。"
         }
         (PeerIncompatibility::ClientCatalogInvalid, true) => {
             "本客户端发送的兼容性信息无效。请重启或重新安装 AudioLib Explorer；本地缓存已保留。"
