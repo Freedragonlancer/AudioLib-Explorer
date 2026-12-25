@@ -125,6 +125,13 @@ verify_amd64_cleanup() {
   pwsh -NoLogo -NoProfile -File "$root/tools/verify-release-amd64-cleanup.ps1" -Receipt "$amd64_cleanup_receipt" \
     -Tag "$tag" -Commit "$commit" "${native_input[@]}" || die 'AMD64 cache cleanup verification failed'
 }
+if [ "$resume" = 0 ] && [ -f "$root/tools/release-scopes.json" ]; then
+  # A client-only final release must follow the exact-set draft verifier.
+  expected_assets=$(pwsh -NoLogo -NoProfile -File "$root/tools/verify-release-assets.ps1" -Tag "$tag" -ListExpectedAssets -NotesPath "${notes[1]}") || die 'Release scope or notes are invalid'
+  if [[ $expected_assets != *"AudioLibServer-$tag-"* ]]; then
+    [ "$draft" = 1 ] && [ "${assets[*]+set}" != set ] || die 'Create an empty draft for client-only publication'
+  fi
+fi
 if [ "$resume" = 0 ] && [ "$draft" = 0 ]; then verify_amd64_cleanup; fi
 # A create preview is intentionally fully offline. Resume previews need the
 # existing draft's read-only identity to distinguish matching/missing assets.
@@ -238,7 +245,7 @@ if [ "${assets[*]+set}" != set ]; then
 fi
 [ -f "${notes[1]}" ] && [ ! -L "${notes[1]}" ] || die 'Resume notes must be a regular, unlinked file'
 
-expected_text=$(pwsh -NoLogo -NoProfile -File "$root/tools/verify-release-assets.ps1" -Tag "$tag" -ListExpectedAssets) || die 'Cannot obtain the official expected asset set (resume requires PowerShell 7)'
+expected_text=$(pwsh -NoLogo -NoProfile -File "$root/tools/verify-release-assets.ps1" -Tag "$tag" -ListExpectedAssets -NotesPath "${notes[1]}") || die 'Cannot obtain the official expected asset set (resume requires PowerShell 7)'
 expected_names=(); expected_count=0
 while IFS= read -r expected_name; do
   expected_name=${expected_name%$'\r'}

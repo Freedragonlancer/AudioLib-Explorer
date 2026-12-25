@@ -196,5 +196,13 @@ if ($errors.Count -gt 0) {
     foreach ($e in $errors) { Write-Host "ERROR: $e" }
     throw "Release check failed for $Tag with $($errors.Count) error(s)."
 }
+# The shipping scope is checked against the frozen source, independently of the last client tag.
+if (Test-Path -LiteralPath (Join-Path $Root 'tools/release-scopes.json')) {
+    $scope = & (Join-Path $Root 'tools/verify-release-assets.ps1') -Tag $Tag -DescribeScope
+    if ($scope.client_only) {
+        $server = & (Join-Path $Root 'tools/release-server-changes.ps1') -Root $Root -ServerTag $scope.server_tag
+        if ($server.server_required) { throw "Client-only release changes server or shared inputs: $($server.changed_server_inputs -join ', ')." }
+    }
+}
 $changedText = if ($null -eq $schemaChanged) { 'n/a' } else { $schemaChanged }
 Write-Host "Release check passed: $Tag program=$($program.Text) api=$api schema=$($schema.Current) serverSchema=$($schema.Server) snapshot=$($schema.Min)..=$($schema.Max) base=$BaseTag schemaChanged=$changedText"

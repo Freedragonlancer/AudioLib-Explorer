@@ -893,7 +893,7 @@ fn child_table_controller_preferences() {
                     let request = timer_controller.request.lock().unwrap().clone();
                     assert_eq!((request.offset, request.limit), (0, 200));
                     assert_names(&ui, (805..1005).rev());
-                    ui.set_folder_auto_expand(false);
+                    ui.set_folder_show_rating(false);
                     ui.invoke_pane_layout_changed();
                     drag(&ui, "table-duration-divider", 40.0);
                     near(ui.get_table_duration_width(), 110.0);
@@ -902,7 +902,7 @@ fn child_table_controller_preferences() {
                 12 => {
                     let saved = AppConfig::load_in(saved_preferences.clone()).unwrap();
                     if saved.audio_table.duration_width != 110.0
-                        || saved.window_layout.folder_auto_expand != Some(false)
+                        || saved.window_layout.folder_show_rating != Some(false)
                         || saved.audio_table.order_by != SortOrder::Filename
                         || !saved.audio_table.descending
                     {
@@ -958,7 +958,7 @@ fn child_table_controller_preferences() {
     let saved = AppConfig::load_in(preferences).unwrap();
     assert!(!saved.audio_table.waveform_seek_enabled);
     assert!(!saved.audio_table.tint_played_waveforms);
-    assert_eq!(saved.window_layout.folder_auto_expand, Some(false));
+    assert_eq!(saved.window_layout.folder_show_rating, Some(false));
     assert_eq!(saved.audio_table.tags_width, 280.0);
     assert_eq!(saved.audio_table.duration_width, 110.0);
     assert_eq!(saved.audio_table.order_by, SortOrder::Filename);

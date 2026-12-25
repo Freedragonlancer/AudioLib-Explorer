@@ -21,6 +21,10 @@ pub mod gui_capture;
 #[cfg(windows)]
 pub mod gui_geometry;
 
+/// Preserve the visible OpenGL surface during native menu updates.
+#[cfg(windows)]
+pub mod gpu_menu;
+
 /// Native exposure record for the desktop window's partial software repaint.
 #[cfg(windows)]
 pub mod paint_exposure;

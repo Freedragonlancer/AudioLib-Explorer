@@ -96,6 +96,70 @@ fn releases_obey_numeric_beta_order_and_stable_channel() {
 }
 
 #[test]
+fn client_only_release_keeps_latest_server_update_and_is_offered_to_windows_clients() {
+    let server = UpdateClient::new(Product::Server, Channel::Stable, "1.7.11").unwrap();
+    let desktop = UpdateClient::new(Product::Desktop, Channel::Stable, "1.7.11").unwrap();
+    let client_only = || {
+        let mut release = release_for_platform(
+            Product::Desktop,
+            "v1.7.13",
+            false,
+            false,
+            Platform::WindowsX64,
+        );
+        release.body = Some(format!("{CLIENT_ONLY_RELEASE}\r\nClient release notes"));
+        release
+    };
+    assert!(
+        server
+            .select_for_platform(vec![client_only()], Platform::WindowsX64)
+            .unwrap()
+            .is_none()
+    );
+    let server_update = release_for_platform(
+        Product::Server,
+        "v1.7.12",
+        false,
+        false,
+        Platform::WindowsX64,
+    );
+    let update = server
+        .select_for_platform(vec![client_only(), server_update], Platform::WindowsX64)
+        .unwrap()
+        .unwrap();
+    assert_eq!(update.tag, "v1.7.12");
+    assert!(update.skipped_releases.is_empty());
+    assert_eq!(
+        desktop
+            .select_for_platform(vec![client_only()], Platform::WindowsX64)
+            .unwrap()
+            .unwrap()
+            .tag,
+        "v1.7.13"
+    );
+
+    let mut incomplete = client_only();
+    incomplete.assets.push(
+        release_for_platform(
+            Product::Server,
+            "v1.7.13",
+            false,
+            false,
+            Platform::WindowsX64,
+        )
+        .assets
+        .remove(0),
+    );
+    assert!(
+        server
+            .select_for_platform(vec![incomplete], Platform::WindowsX64)
+            .unwrap_err()
+            .to_string()
+            .contains("no valid package")
+    );
+}
+
+#[test]
 fn wrong_repository_duplicate_and_incomplete_assets_are_reported() {
     let client = UpdateClient::new(NATIVE_PRODUCT, Channel::Stable, "0.6.1").unwrap();
     let mut wrong = release("v0.6.2", false, false);

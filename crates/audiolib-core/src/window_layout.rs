@@ -55,7 +55,7 @@ pub struct WindowLayoutPreferences {
     /// Show available ratings immediately after the folder name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder_show_rating: Option<bool>,
-    /// Expand a parent folder when its row is clicked. Absent means enabled.
+    /// Legacy row expansion preference retained for older clients.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder_auto_expand: Option<bool>,
     /// Whether the library/album section is expanded.

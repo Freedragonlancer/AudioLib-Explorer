@@ -1,12 +1,14 @@
 # tools/verify-release-assets.ps1
 # Read-only release identity and asset/checksum verification. Metadata is the JSON
-# from `gh release view <tag> --json tagName,name,isPrerelease,assets`.
+# from `gh release view <tag> --json tagName,name,isPrerelease,body,assets`.
 [CmdletBinding(DefaultParameterSetName = 'Verify')]
 param(
     [Parameter(Mandatory)][string]$Tag,
     [Parameter(Mandatory, ParameterSetName = 'Verify')][string]$ReleaseJsonPath,
     [Parameter(ParameterSetName = 'Verify')][string]$AssetDirectory,
-    [Parameter(Mandatory, ParameterSetName = 'List')][switch]$ListExpectedAssets
+    [Parameter(Mandatory, ParameterSetName = 'List')][switch]$ListExpectedAssets,
+    [Parameter(ParameterSetName = 'List')][string]$NotesPath,
+    [Parameter(Mandatory, ParameterSetName = 'Describe')][switch]$DescribeScope
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -35,8 +37,40 @@ if ($includesWindowsServer) { $packages += "AudioLibServer-$Tag-win-x64.zip" }
 # CLI Skill distribution starts at 1.2.0, including its beta/rc tags.
 if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 2)) { $packages += "AudioLibExplorer-$Tag-cli-skill.zip" }
 if ($major -gt 1 -or ($major -eq 1 -and $minor -ge 4)) { $packages += "AudioLibDSP-$Tag-win-x64-clap.zip" }
+# The frozen checkout records only exceptions to the historical complete asset set.
+$scopePath = Join-Path $PSScriptRoot 'release-scopes.json'
+$serverTag = $null
+if (Test-Path -LiteralPath $scopePath) {
+    $scopeText = [IO.File]::ReadAllText($scopePath)
+    if (!$scopeText.TrimStart().StartsWith('{', [StringComparison]::Ordinal)) { throw 'Release scopes must be a JSON object.' }
+    $scopes = $scopeText | ConvertFrom-Json -AsHashtable
+    $stablePattern = '\Av(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\z'
+    foreach ($entry in $scopes.GetEnumerator()) {
+        if ($entry.Key -cnotmatch $stablePattern -or $entry.Value -isnot [string] -or $entry.Value -cnotmatch $stablePattern -or
+            [version]$entry.Key.Substring(1) -le [version]$entry.Value.Substring(1) -or $scopes.Contains($entry.Value)) {
+            throw 'A client-only tag must name an older full server release tag.'
+        }
+    }
+    $serverTag = $scopes[$Tag]
+}
+if ($serverTag) { $packages = @($packages | Where-Object { $_ -cnotlike 'AudioLibServer-*' }) }
 $expectedAssets = @($packages | ForEach-Object { $_; "$_.sha256" })
+if ($DescribeScope) {
+    [pscustomobject]@{ client_only = [bool]$serverTag; server_tag = $serverTag; packages = $packages }
+    return
+}
+
+function Assert-ReleaseNotes([string]$Body) {
+    $marker = '<!-- audiolib-release: client-only -->'
+    $normalized = $Body.Replace("`r`n", "`n")
+    $declaresClientOnly = $normalized.StartsWith("$marker`n", [StringComparison]::Ordinal)
+    if ($declaresClientOnly -ne [bool]$serverTag) { throw 'Release notes and the tag release scope disagree.' }
+    if ($serverTag -and !$normalized.Contains("https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/$serverTag)")) {
+        throw 'Client-only release notes must link to the retained server release.'
+    }
+}
 if ($PSCmdlet.ParameterSetName -eq 'List') {
+    if ($NotesPath) { Assert-ReleaseNotes ([IO.File]::ReadAllText([IO.Path]::GetFullPath($NotesPath))) }
     # Offline public contract: every archive and sidecar, one basename per line.
     $expectedAssets
     return
@@ -52,6 +86,9 @@ foreach ($property in @('tagName', 'name', 'isPrerelease', 'assets')) {
 if ($release.tagName -isnot [string] -or $release.tagName -cne $Tag) { throw 'Release tag does not match the requested tag.' }
 if ($release.name -isnot [string] -or $release.name -cne "AudioLib Explorer $Tag") { throw 'Release title does not match the tag.' }
 if ($release.isPrerelease -isnot [bool] -or $release.isPrerelease -ne $expectsPrerelease) { throw 'Release prerelease flag does not match the tag suffix.' }
+
+if ($release.PSObject.Properties.Name -ccontains 'body') { Assert-ReleaseNotes ([string]$release.body) }
+elseif ($serverTag) { throw 'Client-only release metadata must include its notes (body).' }
 
 $assetNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $caseInsensitiveNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

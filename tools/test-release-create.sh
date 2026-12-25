@@ -182,8 +182,11 @@ if [ "${4##*/}" = verify-release-amd64-cleanup.ps1 ]; then
   fi
   exec "$AUDIOLIB_RELEASE_CREATE_REAL_PWSH" "$@"
 fi
-[ "$#" = 7 ] && [ "$1" = -NoLogo ] && [ "$2" = -NoProfile ] && [ "$3" = -File ] && [ "$5" = -Tag ] && [ "$7" = -ListExpectedAssets ] || exit 97
+[ "$#" = 9 ] && [ "$1" = -NoLogo ] && [ "$2" = -NoProfile ] && [ "$3" = -File ] && [ "$5" = -Tag ] && [ "$7" = -ListExpectedAssets ] && [ "$8" = -NotesPath ] || exit 97
 [ "${AUDIOLIB_RESUME_EXPECTED_FAIL:-0}" = 0 ] || exit 13
+if [ ! -f "$AUDIOLIB_RELEASE_CREATE_STATE/expected" ]; then
+  exec "$AUDIOLIB_RELEASE_CREATE_REAL_PWSH" "$@"
+fi
 cat "$AUDIOLIB_RELEASE_CREATE_STATE/expected"
 FAKE_PWSH
 chmod +x "$test_root/bin/gh" "$test_root/bin/git" "$test_root/bin/pwsh"

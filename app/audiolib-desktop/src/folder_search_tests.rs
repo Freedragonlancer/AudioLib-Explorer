@@ -1,6 +1,8 @@
 // app/audiolib-desktop/src/folder_search_tests.rs
 //! Exercise directory facets through the real workers and Slint event loop.
 use super::*;
+use crate::ui_tests::{click_at, click_label};
+use i_slint_backend_testing::ElementHandle;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -145,6 +147,34 @@ fn remove_test_dir(root: &std::path::Path) {
     }
 }
 
+fn click_disclosure(ui: &AppWindow, label: &str) {
+    let row = ElementHandle::find_by_accessible_label(ui, label)
+        .next()
+        .unwrap();
+    let disclosure = row
+        .query_descendants()
+        .match_id("AppWindow::disclosure-hit")
+        .find_first()
+        .unwrap();
+    let mut position = disclosure.absolute_position();
+    position.x += disclosure.size().width / 2.0;
+    position.y += disclosure.size().height / 2.0;
+    click_at(ui, position);
+}
+
+fn assert_gore_hits(ui: &AppWindow) {
+    assert!(ui.get_selected_folder_path().ends_with("gore"));
+    assert_eq!(ui.get_query(), "hit");
+    let hits = ui
+        .get_rows()
+        .iter()
+        .map(|row| row.name.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(hits.len(), 2);
+    assert!(hits.iter().any(|name| name.contains("gore one hit")));
+    assert!(hits.iter().any(|name| name.contains("gore three hit")));
+}
+
 #[test]
 #[ignore = "Slint event-loop proxy requires an isolated child process"]
 fn child_search_navigation() {
@@ -175,10 +205,10 @@ fn child_search_navigation() {
     wav.extend(2u32.to_le_bytes());
     wav.extend(0i16.to_le_bytes());
     for path in [
-        "gore/gore one.wav",
+        "gore/gore one hit.wav",
         "gore/gore two.wav",
-        "gore/deep/gore three.wav",
-        "wind/wind.wav",
+        "gore/deep/gore three hit.wav",
+        "wind/wind hit.wav",
     ] {
         std::fs::write(sounds.join(path), &wav).unwrap();
     }
@@ -226,6 +256,7 @@ fn child_search_navigation() {
     let mut config = AppConfig::load_in(root.join("preferences")).unwrap();
     provider.rebuild_directory_search().unwrap();
     config.search_scope = "all".into();
+    config.window_layout.folder_auto_expand = Some(true);
     // The navigation checks below assert English status messages.
     config.language = "en".into();
     let controller = Controller::new(
@@ -360,7 +391,12 @@ fn child_search_navigation() {
             }
             let step = check_stage.get();
             match step {
-                0 if expected(&[("sounds", "4")]) => ui.invoke_folder_clicked(0),
+                0 if expected(&[("sounds", "4")]) => {
+                    click_label(&ui, "Folder: sounds");
+                    assert_eq!(ui.get_selected_folder(), 0);
+                    assert!(c.tree.lock().unwrap().expanded.is_empty());
+                    click_disclosure(&ui, "Folder: sounds");
+                }
                 1 if expected(&[("sounds", "4"), ("gore", "3"), ("wind", "1")]) => {
                     assert_eq!(ui.get_selected_folder(), 0);
                     let generation = c.search_generation.load(Ordering::Acquire);
@@ -395,15 +431,36 @@ fn child_search_navigation() {
                     let generation = c.tree_generation.load(Ordering::Acquire);
                     ui.invoke_locate_folder_requested();
                     assert_eq!(generation, c.tree_generation.load(Ordering::Acquire));
-                    ui.invoke_folder_toggle_requested(1);
+                    ui.set_query("hit".into());
+                    ui.invoke_search_requested(true);
                 }
-                3 if expected(&[("sounds", "3"), ("gore", "3"), ("deep", "1")]) => {
-                    *cached_folders.borrow_mut() = Some(c.tree.lock().unwrap().matches.clone());
-                    ui.invoke_folder_requested(1)
-                }
-                4 if expected(&[("sounds", "3"), ("gore", "3"), ("deep", "1")])
-                    && ui.get_rows().row_count() == 3 =>
+                3 if expected(&[("sounds", "3"), ("gore", "2"), ("wind", "1")])
+                    && ui.get_rows().row_count() == 1 =>
                 {
+                    assert!(ui.get_rows().row_data(0).unwrap().name.contains("wind"));
+                    click_label(&ui, "Folder: gore");
+                }
+                4 if expected(&[("sounds", "3"), ("gore", "2"), ("wind", "1")])
+                    && ui.get_rows().row_count() == 2 =>
+                {
+                    assert_gore_hits(&ui);
+                    assert!(!ui.get_folders().row_data(1).unwrap().expanded);
+                    *cached_folders.borrow_mut() = Some(c.tree.lock().unwrap().matches.clone());
+                    click_label(&ui, "Folder: wind");
+                }
+                5 if ui.get_rows().row_count() == 1 && ui.get_selected_folder() == 2 => {
+                    assert!(ui.get_rows().row_data(0).unwrap().name.contains("wind"));
+                    click_disclosure(&ui, "Folder: gore");
+                }
+                6 if expected(&[("sounds", "3"), ("gore", "2"), ("deep", "1"), ("wind", "1")])
+                    && ui.get_rows().row_count() == 2 =>
+                {
+                    assert_gore_hits(&ui);
+                    click_label(&ui, "Folder: gore");
+                }
+                7 if ui.get_folders().row_count() == 4 && ui.get_rows().row_count() == 2 => {
+                    assert_gore_hits(&ui);
+                    assert!(ui.get_folders().row_data(1).unwrap().expanded);
                     assert!(
                         Arc::ptr_eq(
                             cached_folders.borrow().as_ref().unwrap(),
@@ -414,7 +471,7 @@ fn child_search_navigation() {
                     ui.set_favorites_only(true);
                     ui.invoke_filter_requested();
                 }
-                5 if expected(&[("sounds", "1"), ("gore", "1")])
+                8 if expected(&[("sounds", "1"), ("gore", "1")])
                     && ui.get_rows().row_count() == 1 =>
                 {
                     if ui.get_folders().row_data(1).unwrap().has_children {
@@ -426,11 +483,11 @@ fn child_search_navigation() {
                     ui.set_query("no-such-sound".into());
                     ui.invoke_search_requested(true);
                 }
-                6 if folders.is_empty() && ui.get_rows().row_count() == 0 => {
+                9 if folders.is_empty() && ui.get_rows().row_count() == 0 => {
                     ui.set_query("".into());
                     ui.invoke_reset_filters();
                 }
-                7 if expected(&[("sounds", "4"), ("gore", "3"), ("deep", "1"), ("wind", "1")]) => {
+                10 if expected(&[("sounds", "4"), ("gore", "3"), ("deep", "1"), ("wind", "1")]) => {
                     // Queue an old tree publication, then replace several pending queries.
                     c.reload_tree();
                     for query in ["gore", "no-such-sound", "wind"] {
@@ -439,17 +496,17 @@ fn child_search_navigation() {
                     }
                     ui.invoke_all_library_requested();
                 }
-                8 if expected(&[("sounds", "1"), ("wind", "1")])
+                11 if expected(&[("sounds", "1"), ("wind", "1")])
                     && ui.get_rows().row_count() == 1 =>
                 {
                     ui.invoke_folder_toggle_requested(0)
                 }
-                9 if expected(&[("sounds", "1")]) => ui.invoke_folder_toggle_requested(0),
-                10 if expected(&[("sounds", "1"), ("wind", "1")]) => {
+                12 if expected(&[("sounds", "1")]) => ui.invoke_folder_toggle_requested(0),
+                13 if expected(&[("sounds", "1"), ("wind", "1")]) => {
                     ui.set_favorites_only(true);
                     ui.invoke_filter_requested();
                 }
-                11 if folders.is_empty() && ui.get_rows().row_count() == 0 => {
+                14 if folders.is_empty() && ui.get_rows().row_count() == 0 => {
                     let file = c
                         .provider()
                         .search(&SearchRequest {
@@ -472,7 +529,7 @@ fn child_search_navigation() {
                     c.request_search(&ui, true, false);
                     ui.invoke_all_library_requested();
                 }
-                12 if expected(&[("sounds", "1"), ("wind", "1")])
+                15 if expected(&[("sounds", "1"), ("wind", "1")])
                     && ui.get_rows().row_count() == 1 =>
                 {
                     // A separate provider models a CLI/other instance committing an edit.
@@ -497,8 +554,8 @@ fn child_search_navigation() {
                         .unwrap();
                     ui.invoke_all_library_requested();
                 }
-                13 if folders.is_empty() && ui.get_rows().row_count() == 0 => {
-                    check_stage.set(14);
+                16 if folders.is_empty() && ui.get_rows().row_count() == 0 => {
+                    check_stage.set(17);
                     slint::quit_event_loop().ok();
                     return;
                 }
@@ -530,7 +587,7 @@ fn child_search_navigation() {
     let error = failure.borrow().clone();
     remove_test_dir(&root);
     assert!(error.is_none(), "{error:?}");
-    assert_eq!(stage.get(), 14);
+    assert_eq!(stage.get(), 17);
 }
 
 #[test]
