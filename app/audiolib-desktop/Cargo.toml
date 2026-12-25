@@ -36,6 +36,10 @@ tracing-appender.workspace = true
 tempfile.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 
+# Windows users can opt into OpenGL with SLINT_BACKEND=winit-femtovg.
+[target.'cfg(windows)'.dependencies]
+slint = { workspace = true, features = ["renderer-femtovg"] }
+
 [build-dependencies]
 slint-build.workspace = true
 winresource = "=0.1.31"

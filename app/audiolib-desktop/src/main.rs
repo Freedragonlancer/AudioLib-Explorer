@@ -22,6 +22,8 @@ mod panic_diagnostics;
 #[cfg(test)]
 mod playback_repaint_tests;
 mod progressive_waveform;
+#[cfg(windows)]
+mod renderer;
 #[cfg(test)]
 mod responsive_layout_tests;
 #[cfg(test)]
@@ -105,6 +107,14 @@ impl DesktopInstanceGuard {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args_os().skip(1).eq([renderer::PROBE_FLAG]) {
+        if let Err(error) = renderer::verify_gpu() {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args()
         .skip(1)
         .any(|argument| argument == "--version" || argument == "-V")
@@ -175,6 +185,36 @@ fn report_fatal_error(error: &anyhow::Error) {
     {
         audiolib_windows::show_error_dialog(&diagnostic);
     }
+}
+
+#[cfg(windows)]
+const SOFTWARE_RENDERER_FLAG: &str = "--software-renderer";
+
+#[cfg(windows)]
+fn use_software_renderer(force: bool, backend: Option<&str>) -> bool {
+    force || backend.is_none_or(|name| name.trim().is_empty())
+}
+
+#[cfg(windows)]
+fn windows_backend(force_software: bool) -> slint::BackendSelector {
+    let selector = slint::BackendSelector::new();
+    let backend = std::env::var("SLINT_BACKEND").ok();
+    if use_software_renderer(force_software, backend.as_deref()) {
+        selector.backend_name("winit-software".into())
+    } else {
+        // Let Slint interpret explicit backend names, including winit-femtovg.
+        selector
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn windows_renderer_selection() {
+    for backend in [None, Some(""), Some("  ")] {
+        assert!(use_software_renderer(false, backend));
+    }
+    assert!(!use_software_renderer(false, Some("winit-femtovg")));
+    assert!(use_software_renderer(true, Some("winit-femtovg")));
 }
 
 fn run() -> Result<()> {
@@ -305,11 +345,17 @@ fn run() -> Result<()> {
     };
     // Preserve the normal backend/renderer selection while allowing the winit
     // event-loop owner to install native Waveform cursor images after input.
-    slint::BackendSelector::new()
+    #[cfg(windows)]
+    let (selection, backend) = renderer::select(&config.paths.settings, &arguments);
+    #[cfg(not(windows))]
+    let backend = slint::BackendSelector::new();
+    backend
         .with_winit_custom_application_handler(waveform_cursor::application_handler())
         .select()
         .context("Initialize desktop cursor backend")?;
     let ui = AppWindow::new().context("Create desktop window")?;
+    #[cfg(windows)]
+    renderer::bind(&ui, &config.paths.settings, &selection);
     waveform_cursor::install(&ui);
     #[cfg(target_os = "macos")]
     let _native_quit_guard = {
@@ -454,6 +500,7 @@ fn run() -> Result<()> {
                         .into(),
                     );
                 }
+                "display" => ui.invoke_open_global_settings(1),
                 "output" => {
                     ui.set_settings_visible(true);
                     ui.invoke_devices_requested(ui.get_backend_index());
@@ -731,6 +778,9 @@ fn run() -> Result<()> {
             Duration::from_millis(900),
             move || {
                 if let Some(ui) = selection_ui.upgrade() {
+                    if smoke_view == "display" {
+                        ui.invoke_scroll_main_to_end();
+                    }
                     ui.set_selected_row(0);
                     ui.invoke_select_requested(0);
                     if matches!(
