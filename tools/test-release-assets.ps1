@@ -332,6 +332,96 @@ if ($null -ne $body) { [IO.File]::WriteAllText("$dest/SKILL.md",$body) }
     Rejected 'wrong tag checkout' { & $pack -Tag v1.2.0 } 'Switch to the release commit'
     Rejected 'private path inside tracked content' { & $pack -Tag v1.2.1 } 'machine-specific path'
 
+    # Exercise the exact client-only contract without changing a published tag.
+    $tag = 'v1.7.13'
+    $serverTag = 'v1.7.12'
+    $scopedVerifier = Join-Path $tools 'verify-release-assets.ps1'
+    [IO.File]::WriteAllText((Join-Path $tools 'release-scopes.json'), '{"v1.7.13":"v1.7.12"}')
+    $scope = & $scopedVerifier -Tag $tag -DescribeScope
+    $clientPackages = @("AudioLibExplorer-$tag-win-x64-portable.zip","AudioLibExplorer-$tag-macos-arm64.zip",
+        "AudioLibExplorer-$tag-cli-skill.zip","AudioLibDSP-$tag-win-x64-clap.zip")
+    if (!$scope.client_only -or $scope.server_tag -cne $serverTag -or
+        (Compare-Object $clientPackages @($scope.packages) -CaseSensitive)) { throw 'Wrong client-only scope.' }
+    $notes = Join-Path $testRoot 'client-notes.md'
+    $notesBody = '<!-- audiolib-release: client-only -->' + [char]10 +
+        '[Latest server](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.12)'
+    [IO.File]::WriteAllText($notes,$notesBody)
+    if (@(& $scopedVerifier -Tag $tag -ListExpectedAssets -NotesPath $notes).Count -ne 8 -or
+        @(& $scopedVerifier -Tag $serverTag -ListExpectedAssets).Count -ne 18) { throw 'Historical or client-only asset count drifted.' }
+    $metadata = Manifest $tag @(AssetNames $clientPackages)
+    Rejected 'client-only response needs notes' { & $scopedVerifier -Tag $tag -ReleaseJsonPath $metadata } 'must include its notes'
+    $json = Get-Content -LiteralPath $metadata -Raw | ConvertFrom-Json -AsHashtable
+    $json.body = $notesBody
+    $json | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $metadata -Encoding utf8NoBOM
+    $dir = Join-Path $testRoot 'client-payload'
+    Payloads $dir $clientPackages
+    if (@(& $scopedVerifier -Tag $tag -ReleaseJsonPath $metadata -AssetDirectory $dir).Count -ne 4) { throw 'Client-only payload rejected.' }
+    $json.assets += @{ name = "AudioLibServer-$tag-win-x64.zip" }
+    $json | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $metadata -Encoding utf8NoBOM
+    Rejected 'client-only response rejects extra server asset' { & $scopedVerifier -Tag $tag -ReleaseJsonPath $metadata } 'Unexpected release assets'
+    [IO.File]::WriteAllText($notes,'missing scope marker')
+    Rejected 'client-only notes without marker' { & $scopedVerifier -Tag $tag -ListExpectedAssets -NotesPath $notes } 'scope disagree'
+    [IO.File]::WriteAllText($notes,($notesBody.Replace('v1.7.12','v1.7.10')))
+    Rejected 'client-only notes with wrong server link' { & $scopedVerifier -Tag $tag -ListExpectedAssets -NotesPath $notes } 'retained server release'
+    $script:assertionCount += 3
+
+    $comparison = Join-Path $PSScriptRoot 'release-server-changes.ps1'
+    $manifest = "[workspace.package]" + [char]10 + 'version = "1.7.12"'
+    $lock = "[[package]]" + [char]10 + 'name = "audiolib-server"' + [char]10 + 'version = "1.7.12"'
+    [IO.File]::WriteAllText((Join-Path $repo 'Cargo.toml'), $manifest)
+    [IO.File]::WriteAllText((Join-Path $repo 'Cargo.lock'), $lock)
+    $clientPath = Join-Path $repo 'app/audiolib-desktop/src'
+    $sharedPath = Join-Path $repo 'crates/audiolib-core/src'
+    $null = New-Item -ItemType Directory -Path $clientPath,$sharedPath -Force
+    [IO.File]::WriteAllText((Join-Path $clientPath 'fixture.rs'), '// older client')
+    [IO.File]::WriteAllText((Join-Path $sharedPath 'fixture.rs'), '// shipped shared component')
+    $gitConfig = @('-C',$repo,'-c','user.name=Fixture','-c','user.email=test@example.invalid','-c','commit.gpgSign=false')
+    & git @gitConfig add -- Cargo.toml Cargo.lock app crates tools/release-scopes.json
+    & git @gitConfig commit -qm 'Complete release baseline'
+    & git -C $repo -c tag.gpgSign=false tag $serverTag
+    [IO.File]::WriteAllText((Join-Path $repo 'Cargo.toml'), $manifest.Replace('1.7.12','1.7.13'))
+    [IO.File]::WriteAllText((Join-Path $repo 'Cargo.lock'), $lock.Replace('1.7.12','1.7.13'))
+    [IO.File]::WriteAllText((Join-Path $clientPath 'fixture.rs'), '// newer client')
+    & git @gitConfig add -- Cargo.toml Cargo.lock app
+    & git @gitConfig commit -qm 'Client changes and workspace version bump'
+    if ((& $comparison -Root $repo -ServerTag $serverTag).server_required) { throw 'Client-only change incorrectly required a server build.' }
+    & git -C $repo -c tag.gpgSign=false tag $tag
+    [IO.File]::WriteAllText((Join-Path $sharedPath 'fixture.rs'), '// new shared behavior')
+    & git @gitConfig commit -qam 'Shared changes after the client release'
+    & git @gitConfig commit --allow-empty -qm 'Later release candidate'
+    $result = & $comparison -Root $repo -ServerTag $serverTag
+    if (!$result.server_required -or ($result.changed_server_inputs -join ',') -cne 'crates/audiolib-core/src/fixture.rs') {
+        throw 'Shared change after a skipped server release was lost.'
+    }
+    $script:assertionCount += 2
+
+    $newestTag = 'v1.7.14'
+    $olderAssets = @(& $scopedVerifier -Tag $serverTag -ListExpectedAssets)
+    $newerAssets = @(& $scopedVerifier -Tag $tag -ListExpectedAssets)
+    $incompleteAssets = @($newerAssets[0].Replace($tag,$newestTag))
+    $published = @(
+        @{tag=$newestTag; assets=$incompleteAssets}
+        @{tag=$tag; assets=$newerAssets}
+        @{tag=$serverTag; assets=$olderAssets}
+    )
+    $productScript = Join-Path $tools 'get-release-products.ps1'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'get-release-products.ps1') -Destination $productScript
+    foreach ($readme in 'README.md','README.en.md') {
+        [IO.File]::WriteAllLines((Join-Path $repo $readme), @('<!-- BEGIN RELEASE DOWNLOADS -->','<!-- END RELEASE DOWNLOADS -->'))
+    }
+    $products = & {
+        function gh { $published | ForEach-Object { $_ | ConvertTo-Json -Compress } }
+        & $productScript -UpdateReadme
+    }
+    if ($products.client_tag -cne $tag -or $products.server_tag -cne $serverTag) { throw 'Latest product discovery did not split the release versions.' }
+    foreach ($readme in 'README.md','README.en.md') {
+        $readmeText = [IO.File]::ReadAllText((Join-Path $repo $readme))
+        if (!$readmeText.Contains("/releases/tag/$tag)") -or !$readmeText.Contains("/releases/tag/$serverTag)")) {
+            throw "$readme did not get both exact release links."
+        }
+    }
+    $script:assertionCount += 3
+
     Write-Host "Release asset regression passed: $script:assertionCount checks; historical four/six and 0.8.4 twelve and 0.8.5 fourteen and 1.2–1.3 sixteen and 1.4+ eighteen assets, tag/title/prerelease identity and SHA256 boundaries."
 } finally {
     $resolvedRoot = [IO.Path]::GetFullPath($testRoot)

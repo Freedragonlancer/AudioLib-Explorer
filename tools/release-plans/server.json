@@ -3,6 +3,7 @@
   "name": "windows-server",
   "host": "windows",
   "require_tag": true,
+  "server_only": true,
   "environment_tools": ["rustc", "cargo"],
   "variables": {"Target": "x86_64-pc-windows-msvc", "Suffix": "win-x64"},
   "stages": [

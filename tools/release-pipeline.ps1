@@ -199,6 +199,13 @@ try {
         $variables.Asio = !$variables.WithoutAsio
     }
     $steps = @($plan.stages)
+    if ($Tag -and (Test-Path -LiteralPath (Join-Path $Root 'tools/release-scopes.json'))) {
+        $scope = & (Join-Path $Root 'tools/verify-release-assets.ps1') -Tag $Tag -DescribeScope
+        if ($scope.client_only) {
+            if ($plan.Contains('server_only') -and $plan.server_only) { throw "$Tag carries client packages only. Server plan is out of scope." }
+            $steps = @($steps | Where-Object { !$_.Contains('server_only') -or !$_.server_only })
+        }
+    }
     if (!$steps.Count) { throw 'A release plan must contain stages.' }
     if ($ChecksFile) {
         $checks = @(Get-Content -LiteralPath (Resolve-PathValue $ChecksFile) -Raw | ConvertFrom-Json -AsHashtable)

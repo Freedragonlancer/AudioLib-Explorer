@@ -396,7 +396,27 @@ mod tests {
     fn live_upgrade_is_rechecked_by_poll_probe_and_every_write() {
         use crate::{CachedIdentity, RevisionCheck, check_revision, test_connection};
         use audiolib_core::{MetadataPatch, config::DataSourceSettings};
-        for rejection in ["version", "unmarked", "protocol", "format"] {
+        // An older server patch remains usable when it advertises the same contract.
+        const SERVER_VERSION: &str = "1.7.10";
+        assert_ne!(SERVER_VERSION, env!("CARGO_PKG_VERSION"));
+        for (rejection, expected_en, expected_zh) in [
+            (
+                "version",
+                "inconsistent version information",
+                "版本信息不一致",
+            ),
+            (
+                "unmarked",
+                "supports this client's API protocol",
+                "支持本客户端 API 协议",
+            ),
+            (
+                "protocol",
+                "Update AudioLib Explorer",
+                "请更新 AudioLib Explorer",
+            ),
+            ("format", "unsupported", "未替换本地缓存"),
+        ] {
             let upgraded = Arc::new(AtomicBool::new(false));
             let changed = upgraded.clone();
             let writes = Arc::new(AtomicUsize::new(0));
@@ -405,10 +425,11 @@ mod tests {
                 let upgraded = changed.load(Ordering::Acquire);
                 match (request.method.as_str(), request.path.as_str()) {
                     ("GET", "/api/v1/health") => TestResponse::json(200, &serde_json::json!({
-                        "status":"ok", "version": if upgraded && rejection == "version" { "99.0.0" } else { env!("CARGO_PKG_VERSION") },
+                        "status":"ok", "version": if upgraded && rejection == "version" { "99.0.0" } else { SERVER_VERSION },
                     }).to_string()),
                     ("GET", "/api/v1/capabilities") => {
                         let mut catalog = compatibility_manifest();
+                        catalog.application_version = SERVER_VERSION.into();
                         if upgraded && rejection == "unmarked" {
                             catalog.marker_revision = None;
                         }
@@ -456,6 +477,12 @@ mod tests {
                 client.patch_metadata(1, &patch),
                 Err(RemoteError::Validation(_))
             ));
+            let settings = DataSourceSettings {
+                server_url: server.url.clone(),
+                ..Default::default()
+            };
+            let secrets = crate::RemoteSecrets::default();
+            assert!(test_connection(&settings, &secrets, None, false).ok());
             upgraded.store(true, Ordering::Release);
             assert!(
                 matches!(
@@ -464,20 +491,20 @@ mod tests {
                 ),
                 "{rejection}"
             );
-            let settings = DataSourceSettings {
-                server_url: server.url.clone(),
-                ..Default::default()
-            };
-            let report = test_connection(&settings, &crate::RemoteSecrets::default(), None, false);
-            assert!(!report.ok(), "{rejection}");
-            assert!(
-                report
+            for (chinese, expected) in [(false, expected_en), (true, expected_zh)] {
+                let report = test_connection(&settings, &secrets, None, chinese);
+                assert!(!report.ok(), "{rejection}");
+                let step = report
                     .steps
                     .iter()
-                    .any(|step| step.step == crate::ProbeStep::Library
-                        && !step.ok
-                        && !step.skipped)
-            );
+                    .find(|step| step.step == crate::ProbeStep::Library)
+                    .unwrap();
+                assert!(
+                    !step.ok && !step.skipped && step.message.contains(expected),
+                    "{rejection}: {}",
+                    step.message
+                );
+            }
             for error in [
                 client.patch_metadata(1, &patch).unwrap_err(),
                 client.remove_audio(&[1]).unwrap_err(),

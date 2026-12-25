@@ -43,11 +43,12 @@ Invoke-FixtureGit @('commit','-qm','fixture')
 $taskRun=Join-Path $taskRoot '.rust-validation/release-pipeline/test'
 $taskRunner=Join-Path $PSScriptRoot 'release-pipeline.ps1'
 $taskPwsh=Join-Path $PSHOME ('pwsh'+$(if($IsWindows){'.exe'}else{''}))
+$taskTag = 'v0.0.1'
 function Invoke-Pipeline([string]$Action='Run',[int]$ExpectedExit=0,[string[]]$ExtraArguments=@(),[switch]$WithCleanup) {
     # These routing fixtures contain synthetic call logs in target, not a real
     # Cargo cache. Actual default cleanup/resume is covered by test-build-artifacts.
     $taskCleanupArguments=@(if(!$WithCleanup){'-CleanBuildArtifacts:$false'})
-    $taskOutput=& $taskPwsh -NoProfile -File $taskRunner -Root $taskRoot -PlanFile $taskPlanPath -RunDirectory $taskRun -Tag v0.0.1 -Action $Action @taskCleanupArguments @ExtraArguments 2>&1
+    $taskOutput=& $taskPwsh -NoProfile -File $taskRunner -Root $taskRoot -PlanFile $taskPlanPath -RunDirectory $taskRun -Tag $taskTag -Action $Action @taskCleanupArguments @ExtraArguments 2>&1
     if($LASTEXITCODE -ne $ExpectedExit){throw "Unexpected pipeline exit: $($taskOutput -join ' ')"}
     if(@($taskOutput).Count -gt (($taskPlan.stages.Count+2)*2+1)){throw ('Runner leaked stage output: ' + (($taskOutput | Select-Object -First 12) -join ' '))}
     return $taskOutput
@@ -72,7 +73,7 @@ try {
         $env:CARGO_TARGET_DIR=$null
         $taskManagedTarget=Get-AudioLibTargetDirectory $taskRoot
         $taskManagedTargetExisted=Test-Path -LiteralPath $taskManagedTarget
-        $taskDefaultPlanOutput=& $taskPwsh -NoProfile -File $taskRunner -Root $taskRoot -PlanFile $taskPlanPath -RunDirectory $taskRun -Tag v0.0.1 -Action Plan 2>&1
+        $taskDefaultPlanOutput=& $taskPwsh -NoProfile -File $taskRunner -Root $taskRoot -PlanFile $taskPlanPath -RunDirectory $taskRun -Tag $taskTag -Action Plan 2>&1
         if($LASTEXITCODE -ne 0){throw 'Default non-Rust plan preview failed.'}
         $taskDefaultPlan=($taskDefaultPlanOutput -join [Environment]::NewLine)|ConvertFrom-Json
         if($taskDefaultPlan.stages.Count -ne $taskPlan.stages.Count -or @($taskDefaultPlan.stages|Where-Object id -eq 'build-cache-cleanup').Count -or
@@ -316,7 +317,8 @@ switch -Exact ($scriptName) {
     }
     'package-macos-client.ps1' {
         $proof = Get-Content -LiteralPath $BuildReport -Raw | ConvertFrom-Json
-        if ($Tag -cne 'v0.0.1' -or !$ValidateRuntime -or $SigningIdentity -cne '-' -or $proof.commit -cne $ExpectedCommit -or !$proof.warmed) {
+        $tagCommit = & git -C $fixtureRoot rev-parse "refs/tags/$Tag^{commit}"
+        if ($tagCommit -cne $ExpectedCommit -or !$ValidateRuntime -or $SigningIdentity -cne '-' -or $proof.commit -cne $ExpectedCommit -or !$proof.warmed) {
             throw 'Formal Mac packaging did not request native acceptance with fresh proof on the warmed target.'
         }
         if (Test-Path -LiteralPath (Join-Path $fixtureTarget 'fail-macos-package')) { throw 'Synthetic Mac client acceptance failure.' }
@@ -695,6 +697,29 @@ $proof | ConvertTo-Json -Compress
     if (($taskCalls.script -join ',') -cne 'check-release-licenses.ps1,check-release-licenses.ps1,clean-build-artifacts.ps1' -or
         $taskCalls[-1].max_gib -ne 6.5) { throw 'Explicit CLI cache budget did not override only the plan default.' }
     Write-Host 'PASS: formal Mac client acceptance gates server work, native fingerprint logging is forwarded, and resumed delivery cleans once at the selected budget.'
+
+    # Freeze a synthetic client-only tag and run the same Mac plan without any server stage.
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'verify-release-assets.ps1') -Destination (Join-Path $taskRoot 'tools/verify-release-assets.ps1')
+    [IO.File]::WriteAllText((Join-Path $taskRoot 'tools/release-scopes.json'), '{"v1.7.13":"v1.7.12"}')
+    Invoke-FixtureGit @('add','tools/release-scopes.json','tools/verify-release-assets.ps1')
+    Invoke-FixtureGit @('commit','-qm','Client-only scope')
+    $taskTag = 'v1.7.13'
+    Invoke-FixtureGit @('tag',$taskTag)
+    $taskRun = Join-Path $taskRoot '.rust-validation/release-pipeline/macos-client-only'
+    $taskPreview = Invoke-Pipeline 'Plan' -WithCleanup | ConvertFrom-Json
+    if (($taskPreview.stages.id -join ',') -cne 'preflight,license-preflight,build,package-accept,build-cache-cleanup') {
+        throw 'Client-only Mac plan retained server stages or lost acceptance/cleanup.'
+    }
+    [IO.File]::WriteAllText($taskCallsPath, '')
+    $null = Invoke-Pipeline 'Run' -WithCleanup
+    $taskCalls = Get-Content -LiteralPath $taskCallsPath | ForEach-Object { $_ | ConvertFrom-Json }
+    if (($taskCalls.script -join ',') -cne 'check-release.ps1,check-release-licenses.ps1,build-macos-client.ps1,package-macos-client.ps1,clean-build-artifacts.ps1' -or
+        $taskCalls[-1].max_gib -ne 8 -or (Read-State).stages.'build-cache-cleanup'.status -cne 'passed') {
+        throw 'Client-only Mac release reached server stages or changed the cleanup budget.'
+    }
+    $taskPlanPath = Join-Path $PSScriptRoot 'release-plans/server-unix.json'
+    if ((Invoke-Pipeline 'Plan' 1) -notmatch 'Server plan is out of scope') { throw 'Client-only tag was accepted by the server plan.' }
+    Write-Host 'PASS: client-only Mac release accepted the client, skipped the server and kept the 8 GiB cleanup.'
 } finally {
     [Environment]::SetEnvironmentVariable('AUDIOLIB_PIPELINE_TEST',$taskSaved)
     $env:GH_TOKEN=$taskSavedGhToken
