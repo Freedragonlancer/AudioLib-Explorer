@@ -1,3 +1,4 @@
+// app/audiolib-desktop/src/renderer.rs
 //! Select the Windows renderer before Slint creates its event loop.
 use crate::{AppWindow, SOFTWARE_RENDERER_FLAG};
 use anyhow::{Result, ensure};
@@ -220,14 +221,28 @@ pub fn bind(ui: &AppWindow, settings: &Path, selection: &Selection) {
     bind_mode(ui, settings, selection.mode, selection.overridden);
 }
 
+/// Only the shipped FemtoVG backend supports rendering notifications. Install
+/// the native menu guard once the real HWND exists, including after recreation.
+pub(super) fn install_gpu_menu_guard(ui: &AppWindow) -> bool {
+    let weak = ui.as_weak();
+    ui.window()
+        .set_rendering_notifier(move |state, _| {
+            if matches!(state, slint::RenderingState::RenderingSetup)
+                && let Some(ui) = weak.upgrade()
+                && !audiolib_windows::gpu_menu::install(crate::dialogs::owner_handle(ui.window()))
+            {
+                tracing::warn!("Could not install the GPU menu redraw guard");
+            }
+        })
+        .is_ok()
+}
+
 fn bind_mode(ui: &AppWindow, settings: &Path, initial: Mode, overridden: bool) {
     let path = settings.with_file_name("renderer-mode.txt");
     ui.set_renderer_available(true);
     ui.set_renderer_index(initial as i32);
     ui.set_renderer_overridden(overridden);
-    // Of the shipped winit renderers only FemtoVG supports native rendering
-    // notifications. Inspect the window's renderer, not the saved preference.
-    let accelerated = ui.window().set_rendering_notifier(|_, _| {}).is_ok();
+    let accelerated = install_gpu_menu_guard(ui);
     ui.set_renderer_gpu(accelerated);
     tracing::info!(?initial, accelerated, overridden, "Desktop renderer");
     let weak = ui.as_weak();
