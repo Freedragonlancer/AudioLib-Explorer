@@ -40,6 +40,7 @@ AI 智能搜索、可编辑 Skill 与设置使用见 [Rust AI Search](Rust_AI_Se
 | [Large-library GUI Search](Rust_GUI_Search_Performance.md) | Query cancellation, directory facet reuse, virtualized tree models and GUI benchmark |
 | [Release Notes](Rust_Release_Notes.md) | Candidate changes and published client/server release history |
 | [1.7.8 release record](Rust_Release_1.7.8.md) | Source-folder navigation from similarity matches and Beta CLI skill verification |
+| [1.7.11 release record](Rust_Release_1.7.11.md) | Windows renderer selection and release validation |
 | [1.7.7 release record](Rust_Release_1.7.7.md) | Search performance, similarity views and CLI skill verification |
 | [1.7.5 release record](Rust_Release_1.7.5.md) | Folder tree navigation, album tag filtering and package verification |
 | [1.7.4 release record](Rust_Release_1.7.4.md) | Multi-folder indexing, compressed Style transfers and package verification |
