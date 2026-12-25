@@ -1636,22 +1636,22 @@ fn folder_locator_and_played_preview_repaint_only_their_own_views() {
         let toggle = ElementHandle::find_by_accessible_label(
             &ui,
             if chinese {
-                "单击目录时自动展开"
+                "显示评分"
             } else {
-                "Expand folders on click"
+                "Show ratings"
             },
         )
         .next()
         .unwrap();
-        assert!(ui.get_folder_auto_expand());
+        assert!(ui.get_folder_show_rating());
         let captured = Rc::new(std::cell::Cell::new(None));
         let observed = captured.clone();
         let window = ui.as_weak();
         ui.on_pane_layout_changed(move || {
-            observed.set(Some(window.unwrap().get_folder_auto_expand()));
+            observed.set(Some(window.unwrap().get_folder_show_rating()));
         });
         toggle.invoke_accessible_default_action();
-        assert!(!ui.get_folder_auto_expand());
+        assert!(!ui.get_folder_show_rating());
         assert_eq!(captured.get(), Some(false));
         assert_eq!(ui.get_task_folder_scroll_y(), y);
         crate::ui_scale_tests::save_snapshot(&ui, &format!("folder-options-{theme}.png"));
