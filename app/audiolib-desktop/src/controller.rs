@@ -2115,7 +2115,9 @@ impl Controller {
         let c = self.clone();
         ui.on_folder_requested(move |index| c.choose_folder(index));
         let c = self.clone();
-        ui.on_folder_clicked(move |index| c.click_folder(index));
+        ui.on_folder_clicked(move |index| c.click_folder(index, false));
+        let c = self.clone();
+        ui.on_folder_disclosure_clicked(move |index| c.click_folder(index, true));
         let c = self.clone();
         ui.on_locate_folder_requested(move || c.locate_folder());
         let c = self.clone();
@@ -5907,28 +5909,32 @@ impl Controller {
         }
     }
 
-    fn click_folder(self: &Arc<Self>, index: i32) {
-        let Some(ui) = self.ui.upgrade().filter(|_| self.available()) else {
+    fn click_folder(self: &Arc<Self>, index: i32, disclosure: bool) {
+        let Some(ui) = self
+            .ui
+            .upgrade()
+            .filter(|ui| self.available() && !ui.get_timbre_visible())
+        else {
             return;
         };
-        let (id, selected, expanded) = {
+        let (id, selected, toggle) = {
             let mut tree = self.tree.lock().unwrap();
             let Some((folder, _, children)) = tree.visible.get(index as usize) else {
                 return;
             };
             let id = folder.id;
-            let expanded = *children
-                && ui.get_folder_auto_expand()
-                && ui.get_query().trim().is_empty()
-                && tree.expanded.insert(id);
-            (id, tree.selected == Some(id), expanded)
+            let toggle = disclosure && *children;
+            if toggle && !tree.expanded.remove(&id) {
+                tree.expanded.insert(id);
+            }
+            (id, tree.selected == Some(id), toggle)
         };
         if !selected {
             self.navigate_index(SidebarIndex::Folder(id));
         }
-        // Use the existing facets immediately even if fetching results takes time.
-        // A rejected search already schedules its own tree refresh.
-        if expanded && (selected || ui.get_searching()) {
+        // Navigation invalidates previous tree publications. Publish the new
+        // branch after it starts, unless a rejected search already did so.
+        if toggle && (selected || ui.get_searching()) {
             self.reload_tree();
         }
     }

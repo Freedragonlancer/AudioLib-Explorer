@@ -309,7 +309,6 @@ fn child_locate_folder() {
                 stage.set(4);
             }
             4 if ui.get_folders().row_count() == 1 => {
-                ui.set_folder_auto_expand(false);
                 ui.invoke_folder_clicked(0);
                 assert!(!c.tree.lock().unwrap().expanded.contains(&1));
                 return true;
