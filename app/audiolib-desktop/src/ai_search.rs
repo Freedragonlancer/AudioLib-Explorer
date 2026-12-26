@@ -4,7 +4,10 @@ use super::*;
 use audiolib_ai::verify::ai_query_key;
 use audiolib_ai::{
     AiError, ConfigField,
-    config::{ApiKey, DEFAULT_PROMPT, Profile, Protocol, RequestMode, validate_instruction},
+    config::{
+        ApiKey, DEFAULT_PROMPT, GenerationOptions, Profile, Protocol, ReasoningEffort, RequestMode,
+        validate_instruction,
+    },
     reference::ReferenceIndex,
     storage::ProfileStore,
 };
@@ -217,7 +220,7 @@ enum Reply {
     Loaded,
     Plan(AiQueryPlan, String),
     Models(Vec<String>),
-    Probed,
+    Probed(String),
     Saved,
     Removed,
     PromptSaved,
@@ -509,6 +512,7 @@ impl Controller {
                             return;
                         }
                         ui.set_ai_endpoint(protocol.default_url().into());
+                        ui.set_ai_reasoning_effort(ReasoningEffort::Auto.index());
                         ui.set_ai_model(if protocol == Protocol::Jev {
                             "jev-latest".into()
                         } else {
@@ -1065,6 +1069,8 @@ impl Controller {
         ui.set_ai_request_mode(p.request_mode.index());
         ui.set_ai_go_authorized(p.go_use_authorized);
         ui.set_ai_timeout(p.timeout_seconds as i32);
+        ui.set_ai_max_output_tokens(p.generation.max_output_tokens as i32);
+        ui.set_ai_reasoning_effort(p.generation.reasoning_effort.index());
         ui.set_ai_models(ModelRc::default());
         ui.set_ai_dirty(false);
     }
@@ -1081,6 +1087,7 @@ impl Controller {
             base_url: ui.get_ai_endpoint().to_string(),
             model: ui.get_ai_model().to_string(),
             timeout_seconds: ui.get_ai_timeout().max(0) as u64,
+            generation: generation_draft(ui).unwrap_or_default(),
             request_mode: RequestMode::from_index(ui.get_ai_request_mode()).unwrap_or_default(),
             go_use_authorized: ui.get_ai_go_authorized(),
             ..Default::default()
@@ -1182,6 +1189,32 @@ impl Controller {
         }
         self.refresh_ai_name_hint(ui);
     }
+    fn ai_output_usage(&self, p: &Profile, used: u64) -> String {
+        // The model may omit usage. An older relay receiving the legacy default
+        // request can also apply a different cap, so don't infer headroom there.
+        if used == 0 || p.protocol == Protocol::Jev {
+            return String::new();
+        }
+        let limit = u64::from(p.generation.max_output_tokens);
+        if used > limit
+            || (p.request_mode == RequestMode::Server
+                && p.generation == GenerationOptions::default())
+        {
+            return self
+                .localized(
+                    &format!("输出 {used} tokens"),
+                    &format!("Output {used} tokens"),
+                )
+                .to_string();
+        }
+        let left = limit - used;
+        self.localized(
+            &format!("输出 {used}/{limit} tokens，余量 {left}"),
+            &format!("Output {used}/{limit} tokens, {left} left"),
+        )
+        .to_string()
+    }
+
     fn publish_ai_usage(&self, ui: &AppWindow, store: &ProfileStore, p: &Profile) {
         let u = store.usage(&p.id);
         ui.set_ai_usage(
@@ -1240,6 +1273,7 @@ impl Controller {
                 ConfigField::Url => self.localized("API 地址无效：请填写完整 HTTPS Base URL；本机服务可用 HTTP，私网 HTTP 网关请选择 Magpie", "Invalid API URL: use a full HTTPS Base URL; HTTP is allowed for localhost, or private gateways with Magpie"),
                 ConfigField::Model => self.localized("模型 ID 无效：请先获取并选择模型，或填写最多 120 字节的模型 ID", "Invalid model ID: fetch and select a model, or enter a model ID up to 120 bytes"),
                 ConfigField::Name => self.localized("供应商名称需为 1–80 字符", "Provider name must contain 1–80 characters"),
+                ConfigField::OutputTokens => self.localized("输出上限须为 512–32768 tokens", "Output limit must be 512–32768 tokens"),
                 ConfigField::Timeout => self.localized("请求超时需为 2–600 秒", "Request timeout must be 2–600 seconds"),
                 ConfigField::Key => self.localized("API Key 含无效字符或过长：请只粘贴密钥，不含 Bearer 前缀或内部换行", "Invalid API key characters or length: paste only the key, without a Bearer prefix or embedded line breaks"),
                 ConfigField::Identity => self.localized("供应商配置标识无效；请新建供应商配置", "Invalid provider profile identity; create a new provider profile"),
@@ -1248,6 +1282,7 @@ impl Controller {
             },
             AiError::Invalid=>self.localized("配置或输入无效；检查模型 ID、URL、长度，更换地址须重新输入密钥", "Invalid input/config: check model, URL, limits; re-enter key after changing endpoint"),
             AiError::Uncertain=>self.localized("Jev 判断不够确定；请细化描述或切换本地词表", "Jev decision uncertain; refine the description or use local reference"),
+            AiError::Truncated=>self.localized("AI 输出已截断。请在供应商的高级选项中提高输出上限或降低推理强度，保存后重试。", "AI output was truncated. In provider advanced options, raise the output limit or lower reasoning effort, save and retry."),
             AiError::Response=>self.localized("未找到合适词条，或供应商结果未通过校验；请细化描述", "No matching reference or invalid provider result; refine the description"),
             AiError::Storage=>self.localized("AI 配置保存/读取失败；原配置已保留", "AI configuration could not be read/saved; original retained"),
             AiError::Transport=>self.localized("连接失败；检查地址、网络和密钥", "Connection failed; check endpoint, network and key"),
@@ -1261,6 +1296,7 @@ impl Controller {
             AiError::Http(429)=>self.localized("供应商限流或额度不足（429）；请稍后重试或检查账户", "Provider rate/quota limit (429); retry later or check the account"),
             AiError::RelayUnavailable=>self.localized("请先在音库服务器设置中配置服务器地址和访问令牌，再使用 AI 服务器模式", "Configure an AudioLib server address and access token in library server settings before using server AI mode"),
             AiError::RelayTransport=>self.localized("无法连接 AI 转发服务器；请检查 AudioLib 音库服务器连接", "Cannot reach the AI relay; check the AudioLib library server connection"),
+            AiError::RelayHttp(400 | 422)=>self.localized("转发服务器拒绝了请求。请检查配置和服务器版本，自定义生成参数需要新版服务器。", "Relay rejected the request. Check settings and server version. Custom generation settings need an updated relay."),
             AiError::RelayHttp(401)=>self.localized("音库服务器认证失败（401）；请检查服务器访问令牌", "AudioLib server authentication failed (401); check its access token"),
             AiError::RelayHttp(403)=>self.localized("音库服务器未允许此 AI 供应商地址；请在服务器配置中启用 AI 转发并允许该地址", "The AudioLib server has not allowed this provider endpoint; enable AI relay and allow the endpoint in its configuration"),
             AiError::RelayHttp(404)=>self.localized("音库服务器不支持 AI 转发（404）；请升级服务器", "The AudioLib server does not support AI relay (404); upgrade the server"),
@@ -1556,7 +1592,9 @@ impl Controller {
                                     )?;
                                 }
                             }
-                            Ok(Reply::Probed)
+                            Ok(Reply::Probed(
+                                c.ai_output_usage(&profile, output.output_tokens),
+                            ))
                         }
                         Job::Generate(profile, intent, layers, guidance) => {
                             let guidance =
@@ -1626,6 +1664,9 @@ impl Controller {
                                 )
                             })
                             .unwrap_or_default();
+                            if detail.is_empty() {
+                                detail = c.ai_output_usage(&profile, output.output_tokens);
+                            }
                             if accounting.is_err() {
                                 detail.push_str(" · Token accounting could not be saved");
                             }
@@ -1780,10 +1821,10 @@ impl Controller {
                             c.localized("已获取模型列表；请选择模型并测试调用。列表不代表密钥或订阅有效。", "Models retrieved; select a model and test it. A catalogue does not verify the key or subscription.")
                         });
                     }
-                    Ok(Reply::Probed) => ui.set_ai_status(c.localized(
-                        "模型测试成功：认证、生成和结构化解析均通过；可保存配置",
-                        "Model test passed: authentication, generation and structured parsing; ready to save",
-                    )),
+                    Ok(Reply::Probed(usage)) => {
+                        let success = c.localized("模型测试成功，可保存配置", "Model test passed. Ready to save.");
+                        ui.set_ai_status(format!("{success} {usage}").trim().into());
+                    }
                     Ok(Reply::Saved) => {
                         c.ai.drafts.lock().unwrap().remove(ui.get_ai_profile_id().as_str());
                         let index = c
@@ -1889,6 +1930,13 @@ fn same_batch_controls(left: &BatchControls, right: &BatchControls, restoring: b
         && (restoring || left.scroll == right.scroll)
 }
 
+fn generation_draft(ui: &AppWindow) -> audiolib_ai::Result<GenerationOptions> {
+    Ok(GenerationOptions {
+        max_output_tokens: ui.get_ai_max_output_tokens().max(0) as u32,
+        reasoning_effort: ReasoningEffort::from_index(ui.get_ai_reasoning_effort())?,
+    })
+}
+
 fn draft(ui: &AppWindow, model_required: bool) -> audiolib_ai::Result<Profile> {
     let mut p = Profile {
         name: if ui.get_ai_profile_name().trim().is_empty() {
@@ -1900,6 +1948,7 @@ fn draft(ui: &AppWindow, model_required: bool) -> audiolib_ai::Result<Profile> {
         base_url: ui.get_ai_endpoint().trim().trim_end_matches('/').into(),
         model: ui.get_ai_model().trim().into(),
         timeout_seconds: ui.get_ai_timeout().max(0) as u64,
+        generation: generation_draft(ui)?,
         request_mode: RequestMode::from_index(ui.get_ai_request_mode())?,
         go_use_authorized: ui.get_ai_go_authorized(),
         ..Default::default()

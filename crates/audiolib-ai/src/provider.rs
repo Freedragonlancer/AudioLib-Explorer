@@ -2,7 +2,10 @@
 //! Bounded blocking transport, called only from a desktop background worker.
 use crate::{
     AiError, Result, check_cancel,
-    config::{ApiKey, Profile, Protocol, valid_model_id, validate_guidance, validate_session},
+    config::{
+        ApiKey, Profile, Protocol, ReasoningEffort, valid_model_id, validate_guidance,
+        validate_session,
+    },
     jev,
     reference::ReferenceIndex,
 };
@@ -142,14 +145,20 @@ fn chat_body(profile: &Profile, model: &str, instructions: &str, content: &str) 
         "max_completion_tokens"
     } else {
         "max_tokens"
-    }] = json!(1800);
+    }] = json!(profile.generation.max_output_tokens);
     if profile.protocol == Protocol::DeepSeek {
         // The native API uses its own thinking toggle.
         body["thinking"] = json!({"type":"disabled"});
+    } else if profile.generation.reasoning_effort != ReasoningEffort::Auto {
+        body["reasoning_effort"] = json!(profile.generation.reasoning_effort);
     } else if profile.protocol == Protocol::OpenCodeGo && model.starts_with("deepseek-") {
         // Go translates the compatible Chat reasoning control. Keep this
         // bounded keyword request's budget for its final JSON.
         body["reasoning_effort"] = json!("none");
+    } else if profile.protocol == Protocol::OpenCodeGo && model == "gemini-4-argon" {
+        // This Go model shares its final JSON budget with reasoning. Other
+        // gateways and Gemini model IDs may not accept this Chat option.
+        body["reasoning_effort"] = json!("low");
     }
     body
 }
@@ -215,7 +224,7 @@ fn generation_payload(
     let instructions =
         format!("{guidance}\n\nRequired response contract (always applies):\n{instructions}");
     let mut ids = Vec::new();
-    let (suffix, body) = match profile.protocol {
+    let (suffix, mut body) = match profile.protocol {
         Protocol::ChatCompletions
         | Protocol::OpenCodeGo
         | Protocol::DeepSeek
@@ -239,11 +248,11 @@ fn generation_payload(
         ),
         Protocol::Responses | Protocol::OpenAiOfficial => (
             "/responses".into(),
-            json!({"model":profile.model,"instructions":instructions,"input":content,"store":false,"max_output_tokens":1800,"text":{"format":{"type":"json_schema","name":"audio_search_plan","strict":true,"schema":schema()}}}),
+            json!({"model":profile.model,"instructions":instructions,"input":content,"store":false,"max_output_tokens":profile.generation.max_output_tokens,"text":{"format":{"type":"json_schema","name":"audio_search_plan","strict":true,"schema":schema()}}}),
         ),
         Protocol::Anthropic => (
             "/messages".into(),
-            json!({"model":profile.model,"max_tokens":1800,"system":instructions,"messages":[{"role":"user","content":content}],"tools":[{"name":"emit_search_plan","description":"Return safe audio-library keyword suggestions","input_schema":schema()}],"tool_choice":{"type":"tool","name":"emit_search_plan"}}),
+            json!({"model":profile.model,"max_tokens":profile.generation.max_output_tokens,"system":instructions,"messages":[{"role":"user","content":content}],"tools":[{"name":"emit_search_plan","description":"Return safe audio-library keyword suggestions","input_schema":schema()}],"tool_choice":{"type":"tool","name":"emit_search_plan"}}),
         ),
         Protocol::Gemini => {
             let model = profile.model.trim_start_matches("models/");
@@ -255,7 +264,7 @@ fn generation_payload(
             }
             (
                 format!("/models/{model}:generateContent"),
-                json!({"systemInstruction":{"parts":[{"text":instructions}]},"contents":[{"role":"user","parts":[{"text":content}]}],"generationConfig":{"maxOutputTokens":1800,"responseMimeType":"application/json","responseJsonSchema":schema()}}),
+                json!({"systemInstruction":{"parts":[{"text":instructions}]},"contents":[{"role":"user","parts":[{"text":content}]}],"generationConfig":{"maxOutputTokens":profile.generation.max_output_tokens,"responseMimeType":"application/json","responseJsonSchema":schema()}}),
             )
         }
         Protocol::Jev => {
@@ -264,6 +273,13 @@ fn generation_payload(
             ("/systemone".into(), body)
         }
     };
+    if matches!(
+        profile.protocol,
+        Protocol::Responses | Protocol::OpenAiOfficial
+    ) && profile.generation.reasoning_effort != ReasoningEffort::Auto
+    {
+        body["reasoning"] = json!({"effort":profile.generation.reasoning_effort});
+    }
     Ok((suffix, body, ids))
 }
 
@@ -336,12 +352,20 @@ fn decode(
             | Protocol::DeepSeek
             | Protocol::Magpie => {
                 let choice = &value["choices"][0];
+                if choice["finish_reason"] == "length" {
+                    return Err(AiError::Truncated);
+                }
                 if choice["finish_reason"] != "stop" || !choice["message"]["refusal"].is_null() {
                     return Err(AiError::Response);
                 }
                 parse_text(&choice["message"]["content"])?
             }
             Protocol::Responses | Protocol::OpenAiOfficial => {
+                if value["status"] == "incomplete"
+                    && value["incomplete_details"]["reason"] == "max_output_tokens"
+                {
+                    return Err(AiError::Truncated);
+                }
                 if value["status"] != "completed" {
                     return Err(AiError::Response);
                 }
@@ -365,6 +389,9 @@ fn decode(
                 parse_text(&texts[0]["text"])?
             }
             Protocol::Anthropic => {
+                if value["stop_reason"] == "max_tokens" {
+                    return Err(AiError::Truncated);
+                }
                 if value["stop_reason"] != "tool_use" {
                     return Err(AiError::Response);
                 }
@@ -381,6 +408,9 @@ fn decode(
             }
             Protocol::Gemini => {
                 let candidate = &value["candidates"][0];
+                if candidate["finishReason"] == "MAX_TOKENS" {
+                    return Err(AiError::Truncated);
+                }
                 if candidate["finishReason"] != "STOP" {
                     return Err(AiError::Response);
                 }
@@ -523,6 +553,89 @@ mod jev_http_tests;
 mod tests {
     use super::*;
     #[test]
+    fn explicit_limits_and_effort_follow_the_selected_protocol() {
+        for protocol in [
+            Protocol::OpenCodeGo,
+            Protocol::ChatCompletions,
+            Protocol::Magpie,
+            Protocol::Responses,
+            Protocol::OpenAiOfficial,
+            Protocol::Anthropic,
+            Protocol::Gemini,
+            Protocol::DeepSeek,
+        ] {
+            let p = Profile {
+                protocol,
+                base_url: protocol.default_url().into(),
+                model: "gemini-4-argon".into(),
+                generation: crate::config::GenerationOptions {
+                    max_output_tokens: 8192,
+                    reasoning_effort: ReasoningEffort::Medium,
+                },
+                ..Default::default()
+            };
+            let (_, body, _) =
+                generation_payload(&p, "wind", false, crate::config::DEFAULT_PROMPT).unwrap();
+            match protocol {
+                Protocol::Responses | Protocol::OpenAiOfficial => {
+                    assert_eq!(body["max_output_tokens"], 8192);
+                    assert_eq!(body["reasoning"]["effort"], "medium");
+                    assert!(body.get("reasoning_effort").is_none());
+                }
+                Protocol::Gemini => {
+                    assert_eq!(body["generationConfig"]["maxOutputTokens"], 8192);
+                    assert!(body.get("reasoning_effort").is_none());
+                }
+                Protocol::DeepSeek | Protocol::Anthropic => {
+                    assert_eq!(body["max_tokens"], 8192);
+                    assert!(body.get("reasoning_effort").is_none());
+                }
+                _ => {
+                    let field = if protocol == Protocol::ChatCompletions {
+                        "max_completion_tokens"
+                    } else {
+                        "max_tokens"
+                    };
+                    assert_eq!(body[field], 8192);
+                    assert_eq!(body["reasoning_effort"], "medium");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exhausted_budget_is_distinct_from_invalid_output_and_never_publishes_partials() {
+        for (protocol, value) in [
+            (
+                Protocol::OpenCodeGo,
+                json!({"choices":[{"finish_reason":"length","message":{"content":"{"}}],"usage":{"completion_tokens":1800,"completion_tokens_details":{"reasoning_tokens":1521}}}),
+            ),
+            (
+                Protocol::Responses,
+                json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}),
+            ),
+            (
+                Protocol::OpenAiOfficial,
+                json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}),
+            ),
+            (
+                Protocol::Gemini,
+                json!({"candidates":[{"finishReason":"MAX_TOKENS"}]}),
+            ),
+            (Protocol::Anthropic, json!({"stop_reason":"max_tokens"})),
+        ] {
+            assert!(matches!(
+                decode(protocol, &value, &[], "巨剑技能起手cast的音效设计", true),
+                Err(AiError::Truncated)
+            ));
+            assert!(matches!(
+                decode(protocol, &json!({}), &[], "wind", false),
+                Err(AiError::Response)
+            ));
+        }
+    }
+
+    #[test]
     fn official_entry_reuses_responses_payload_and_completed_output_validation() {
         let official = Profile {
             protocol: Protocol::OpenAiOfficial,
@@ -552,7 +665,10 @@ mod tests {
         assert!(ids.is_empty());
         assert_eq!(body["model"], "owned-model");
         assert_eq!(body["store"], false);
-        assert_eq!(body["max_output_tokens"], 1800);
+        assert_eq!(
+            body["max_output_tokens"],
+            crate::config::DEFAULT_OUTPUT_TOKENS
+        );
         assert_eq!(body["text"]["format"]["type"], "json_schema");
         assert_eq!(body["text"]["format"]["strict"], true);
         assert_eq!(body["text"]["format"]["schema"], schema());
@@ -568,7 +684,7 @@ mod tests {
             assert_eq!(output.plan, plan);
             assert_eq!((output.input_tokens, output.output_tokens), (10, 20));
             for rejected in [
-                json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":reply["output"].clone()}),
+                json!({"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":reply["output"].clone()}),
                 json!({"status":"completed","output":[{"content":[{"type":"refusal","refusal":"fixture refusal"}]}]}),
                 json!({"status":"completed","output":[{"content":[{"type":"output_text","text":"{}"},{"type":"output_text","text":"{}"}]}]}),
             ] {
@@ -593,7 +709,10 @@ mod tests {
             let serialized = serde_json::to_vec(&body).unwrap();
             let wire: Value = serde_json::from_slice(&serialized).unwrap();
             assert_eq!(wire["model"], model);
-            assert_eq!(wire["max_completion_tokens"], 1800);
+            assert_eq!(
+                wire["max_completion_tokens"],
+                crate::config::DEFAULT_OUTPUT_TOKENS
+            );
             assert!(wire.get("max_tokens").is_none());
             assert!(wire.get("reasoning_effort").is_none());
             assert_eq!(wire["response_format"]["type"], "json_object");
@@ -620,7 +739,7 @@ mod tests {
             };
             profile.validate_request().unwrap();
             let body = chat_body(&profile, &profile.model, "instructions", "JSON input");
-            assert_eq!(body["max_tokens"], 1800);
+            assert_eq!(body["max_tokens"], crate::config::DEFAULT_OUTPUT_TOKENS);
             assert!(body.get("max_completion_tokens").is_none());
         }
     }
@@ -1081,6 +1200,9 @@ mod tests {
                             .unwrap()
                             .contains("Example JSON output:")
                     );
+                } else if protocol == Protocol::OpenCodeGo && expected_model == "gemini-4-argon" {
+                    assert_eq!(body["max_tokens"], 16_384);
+                    assert_eq!(body["reasoning_effort"], "low");
                 } else {
                     assert!(body.get("thinking").is_none());
                     assert!(body.get("reasoning_effort").is_none());
@@ -1213,7 +1335,7 @@ mod tests {
                         let body: Value = serde_json::from_slice(&bytes).unwrap();
                         assert_eq!(body["model"], model);
                         assert_eq!(body["response_format"]["type"], "json_object");
-                        assert_eq!(body["max_tokens"], 1800);
+                        assert_eq!(body["max_tokens"], crate::config::DEFAULT_OUTPUT_TOKENS);
                         assert!(body.get("thinking").is_none());
                         let plan = ReferenceIndex::embedded()
                             .local_plan("wind", false)

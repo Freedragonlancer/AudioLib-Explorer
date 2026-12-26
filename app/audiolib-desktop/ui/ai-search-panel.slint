@@ -337,6 +337,9 @@ export component AiSearchPanel inherits Rectangle {
     in-out property <bool> go-authorized;
     in-out property <int> request-mode: 0;
     in-out property <int> timeout: 180;
+    in-out property <int> max-output-tokens: 16384;
+    in-out property <int> reasoning-effort: 0;
+    private property <bool> effort-supported: root.protocol == 0 || root.protocol == 1 || root.protocol == 5 || root.protocol == 7 || root.protocol == 8;
     in-out property <[string]> models;
     in property <string> usage;
     // 0 open, 1 close, 2 generate, 3 cancel/invalidate, 4 profile selection,
@@ -447,15 +450,47 @@ export component AiSearchPanel inherits Rectangle {
                 Text { text: root.chinese ? "测试调用会发送固定示例并消耗供应商额度。" : "Model testing sends a fixed example and uses provider quota."; color: Theme.text(6, 2, Theme.muted); font-size: Theme.font(11); wrap: word-wrap; }
                 Button { text: root.advanced ? (root.chinese ? "收起高级选项" : "Hide advanced options") : (root.chinese ? "高级选项" : "Advanced options"); clicked => { root.advanced = !root.advanced; } }
                 if root.advanced: HorizontalLayout {
-                    Text { text: root.chinese ? "超时 / 秒" : "Timeout / s"; color: Theme.text(6, 1, Theme.dim); font-size: Theme.font(12); }
+                    Text { text: root.chinese ? "超时 / 秒" : "Timeout / s"; width: (root.chinese ? 78px : 116px) * Theme.ui-scale; vertical-alignment: center; color: Theme.text(6, 1, Theme.dim); font-size: Theme.font(12); }
                     SpinBox { value <=> root.timeout; minimum: 2; maximum: 600; accessible-label: root.chinese ? "AI 超时秒数" : "AI timeout seconds"; enabled: !root.busy; edited(value) => { root.profile-edited(); } }
                 }
                 if root.advanced: Text { text: root.chinese ? "默认 180 秒，最多 600 秒；修改后保存配置" : "Default 180 seconds, maximum 600; save the profile after changes."; color: Theme.text(6, 2, Theme.muted); font-size: Theme.font(11); wrap: word-wrap; }
                 if root.advanced: HorizontalLayout {
-                    Text { text: root.chinese ? "AI 请求模式" : "AI request mode"; color: Theme.text(6, 1, Theme.dim); font-size: Theme.font(12); }
+                    Text { text: root.chinese ? "AI 请求模式" : "AI request mode"; width: (root.chinese ? 78px : 116px) * Theme.ui-scale; vertical-alignment: center; color: Theme.text(6, 1, Theme.dim); font-size: Theme.font(12); }
                     ComboBox { min-width: 0px; horizontal-stretch: 1; model: root.chinese ? ["客户端", "服务器"] : ["Client", "Server"]; current-index <=> root.request-mode; accessible-label: root.chinese ? "AI 请求模式" : "AI request mode"; enabled: !root.busy; selected(value) => { root.profile-edited(); } }
                 }
                 if root.advanced: Text { text: root.request-mode == 1 ? (root.chinese ? "复用当前或最近使用的音库服务器，转发模型列表、测试和生成；供应商密钥随请求发送给该服务器。需服务器允许此供应商地址。" : "Uses the current or most recent library server for models, tests and generation. The provider key is sent with each request. The server must allow this provider endpoint.") : (root.chinese ? "由本机直接请求 AI 供应商。" : "This device calls the AI provider directly."); color: Theme.text(6, 2, Theme.muted); font-size: Theme.font(11); wrap: word-wrap; }
+                if root.advanced && root.protocol != 4: HorizontalLayout {
+                    Text { text: root.chinese ? "输出上限" : "Output limit"; width: (root.chinese ? 78px : 116px) * Theme.ui-scale; vertical-alignment: center; color: Theme.text(6, 1, Theme.dim); font-size: Theme.font(12); }
+                    SpinBox { value <=> root.max-output-tokens; minimum: 512; maximum: 32768;
+                        accessible-label: root.chinese ? "AI 输出上限" : "AI output limit"; enabled: !root.busy;
+                        edited(value) => { root.profile-edited(); }
+                    }
+                    Rectangle { width: 6px * Theme.ui-scale; }
+                    Button { min-width: 52px * Theme.ui-scale; text: root.max-output-tokens > 16384 ? (root.chinese ? "最大" : "Max") : "×2";
+                        accessible-label: root.chinese ? "增加输出余量" : "Increase output limit";
+                        enabled: !root.busy && root.max-output-tokens < 32768;
+                        clicked => { root.max-output-tokens = min(32768, root.max-output-tokens * 2); root.profile-edited(); }
+                    }
+                }
+                if root.advanced && root.protocol != 4: Text {
+                    text: root.chinese ? "512–32768 tokens，默认 16384。推理可能占用输出额度，请为标签留出余量。提高上限可能增加费用。"
+                        : "512–32768 tokens, default 16384. Reasoning may share this limit. Leave room for tags. Higher limits may cost more.";
+                    color: Theme.text(6, 2, Theme.muted); font-size: Theme.font(11); wrap: word-wrap;
+                }
+                if root.advanced && root.effort-supported: HorizontalLayout {
+                    Text { text: root.chinese ? "推理强度" : "Reasoning effort"; width: (root.chinese ? 78px : 116px) * Theme.ui-scale; vertical-alignment: center; color: Theme.text(6, 1, Theme.dim); font-size: Theme.font(12); }
+                    ComboBox { min-width: 0px; horizontal-stretch: 1;
+                        model: root.chinese ? ["自动", "关闭", "低", "中", "高"] : ["Auto", "None", "Low", "Medium", "High"];
+                        current-index <=> root.reasoning-effort;
+                        accessible-label: root.chinese ? "AI 推理强度" : "AI reasoning effort";
+                        enabled: !root.busy; selected(value) => { root.profile-edited(); }
+                    }
+                }
+                if root.advanced && root.effort-supported: Text {
+                    text: root.chinese ? "支持的档位因模型而异。生成较慢时可试“低”，参数不兼容时选“自动”。"
+                        : "Levels vary by model. Try Low for faster generation or Auto if the model rejects a level.";
+                    color: Theme.text(6, 2, Theme.muted); font-size: Theme.font(11); wrap: word-wrap;
+                }
                 if root.protocol == 5: Text { text: root.chinese ? "Go：使用 Console 中已订阅工作区的个人 API Key。官方定位为编码 Agent 服务，是否接受音效检索请求由供应商决定。公开模型列表不验证订阅。" : "Go: use a personal API key from a subscribed Console workspace. Go is intended for coding agents; acceptance of sound-search requests is up to the provider. Its public catalogue does not verify subscriptions."; color: Theme.text(6, 1, Theme.dim); font-size: Theme.font(11); wrap: word-wrap; }
                 if root.protocol == 4: Text { text: root.chinese ? "Jev：Choice 选配方、Score 评估匹配、Noul 判断是否需澄清。低置信度不自动采用。" : "Jev: Choice selects recipes, Score rates fit, Noul estimates clarification. Uncertain decisions are not applied."; color: Theme.text(6, 1, Theme.dim); wrap: word-wrap; font-size: Theme.font(11); }
                 Text { text: root.usage; color: Theme.text(6, 2, Theme.muted); font-size: Theme.font(11); wrap: word-wrap; }
