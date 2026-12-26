@@ -8,6 +8,8 @@
 
 本版同时提供客户端和服务端。现有配置、音效库和索引可继续使用，无需重建。
 
+[下载 1.7.15](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.15) · [1.7.15 发布记录](Rust_Release_1.7.15.md)
+
 # 1.7.14 AI 搜索生成参数与界面体验改进
 
 程序 1.7.14 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
