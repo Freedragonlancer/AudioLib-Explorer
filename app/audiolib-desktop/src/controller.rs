@@ -2899,6 +2899,10 @@ impl Controller {
             self.freeze_search_workspace();
         }
         ui.set_library_operation_stage("".into());
+        ui.set_single_label_write(matches!(
+            &operation,
+            LibraryOperation::Theme(change) if change.ids().len() == 1
+        ));
         ui.set_library_busy(true);
         let operation_started = Instant::now();
         let opening_cache = matches!(
@@ -3500,9 +3504,14 @@ impl Controller {
                     };
                     ui.set_library_feedback(notice.clone().into());
                     c2.resume_search(&ui, Some(notice));
+                } else if ui.get_single_label_write() {
+                    // Membership filters still need a fresh page. Keep the write
+                    // result visible while the existing rows remain on screen.
+                    c2.resume_search(&ui, Some(ui.get_status().to_string()));
                 } else {
                     c2.request_search(&ui, true, false);
                 }
+                ui.set_single_label_write(false);
                 if ui.get_library_visible() {
                     c2.load_history(0);
                 }
@@ -5630,6 +5639,7 @@ impl Controller {
             provider: self.provider(),
         };
         *self.search_job.lock().unwrap() = Some(job);
+        ui.set_label_refresh(false);
         ui.set_searching(true);
         self.search_wake.notify_one();
         true
@@ -5878,6 +5888,7 @@ impl Controller {
             self.queue_search_folders(job.clone());
         }
         *self.search_job.lock().unwrap() = Some(job);
+        ui.set_label_refresh(ui.get_single_label_write());
         ui.set_searching(true);
         ui.set_status(
             if self.chinese.load(Ordering::Acquire) {

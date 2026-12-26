@@ -1126,6 +1126,86 @@ fn image_from(color: [u8; 4], mask: bool) -> Image {
 }
 
 #[test]
+fn inspector_delayed_artwork_keeps_the_next_field_in_place() {
+    init_backend();
+    for theme in [DEFAULT_THEME, DEFAULT_V2_THEME, STUDIO_THEME] {
+        let ui = fixture(false);
+        apply_theme(&ui, theme);
+        ui.set_selected_name("Ocean.wav".into());
+        ui.set_selected_album_id("7".into());
+        ui.set_selected_album("Ocean".into());
+        ui.show().unwrap();
+        let pending = frame(&ui, "inspector-pending");
+        let anchor = || {
+            let label = if ui.global::<crate::Theme>().get_modern_style() {
+                "Full filename"
+            } else {
+                "Tags, comma separated"
+            };
+            let field = ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.size().height > 0.0)
+                .unwrap();
+            (field.absolute_position(), field.size())
+        };
+        let baseline = anchor();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(7));
+        ui.set_album_cover(image_from([255, 0, 255, 255], false));
+        ui.set_album_cover_ready(true);
+        let loaded = snapshot(&ui, "inspector-loaded");
+        let has_cover = |pixels: &SharedPixelBuffer<Rgba8Pixel>| {
+            pixels
+                .as_bytes()
+                .chunks_exact(4)
+                .any(|p| p == [255, 0, 255, 255])
+        };
+        assert!(!has_cover(&pending) && has_cover(&loaded), "{theme}");
+        assert_eq!(anchor(), baseline, "{theme}");
+        ui.set_selected_album_id("8".into());
+        ui.set_album_cover_ready(false);
+        ui.set_album_cover(Image::default());
+        assert!(!has_cover(&snapshot(&ui, "inspector-no-cover")));
+        assert_eq!(anchor(), baseline, "{theme}");
+        ui.set_artwork_enabled(false);
+        snapshot(&ui, "inspector-artwork-disabled");
+        assert!(anchor().0.y < baseline.0.y, "{theme}");
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
+fn single_favorite_label_write_blocks_input_without_dimming_results() {
+    init_backend();
+    for theme in [DEFAULT_THEME, DEFAULT_V2_THEME, STUDIO_THEME] {
+        let ui = fixture(false);
+        apply_theme(&ui, theme);
+        ui.set_rows(ModelRc::new(VecModel::from(vec![AudioRow {
+            id: "42".into(),
+            name: "Ocean.wav".into(),
+            ..Default::default()
+        }])));
+        ui.set_selected_row(0);
+        ui.show().unwrap();
+        frame(&ui, "favorite-before");
+        let id = if ui.global::<crate::Theme>().get_modern_style() {
+            "AppWindow::studio-result-list"
+        } else {
+            "AppWindow::result-list"
+        };
+        let list = ElementHandle::find_by_element_id(&ui, id).next().unwrap();
+        let baseline = control_pixels(&ui, &list);
+        ui.set_single_label_write(true);
+        ui.set_library_busy(true);
+        assert!(ui.get_background_blocked());
+        assert!(baseline == control_pixels(&ui, &list), "{theme}");
+        ui.set_single_label_write(false);
+        assert!(baseline != control_pixels(&ui, &list), "{theme}");
+        ui.set_library_busy(false);
+        assert!(baseline == control_pixels(&ui, &list), "{theme}");
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn waveform_switch_keeps_pixels_without_reusing_the_previous_timeline() {
     use crate::controller::begin_waveform_load;
     use i_slint_backend_testing::mock_elapsed_time;
