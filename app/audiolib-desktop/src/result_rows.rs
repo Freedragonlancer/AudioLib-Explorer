@@ -209,6 +209,21 @@ impl ResultModel {
         }
     }
 
+    fn set_favorite(&self, index: usize, id: i64, favorite: bool) {
+        let mut entries = self.entries.borrow_mut();
+        let Some(entry) = entries.get_mut(index).filter(|entry| entry.file.id == id) else {
+            return;
+        };
+        entry.file.favorite = favorite;
+        if let Some(row) = &mut entry.rendered
+            && row.favorite != favorite
+        {
+            row.favorite = favorite;
+            drop(entries);
+            self.notify.row_changed(index);
+        }
+    }
+
     fn set_checked(&self, index: usize, id: i64, checked: bool) {
         let mut entries = self.entries.borrow_mut();
         let Some(entry) = entries.get_mut(index).filter(|entry| entry.file.id == id) else {
@@ -360,6 +375,11 @@ impl Controller {
 
     pub(super) fn publish_favorite_row(self: &Arc<Self>, ui: &AppWindow, id: i64, favorite: bool) {
         self.publish_match_favorite(ui, id, favorite);
+        self.set_result_favorite(ui, id, favorite);
+    }
+
+    /// Change just the star, keeping rendered masks and unvisited rows lazy.
+    pub(super) fn set_result_favorite(&self, ui: &AppWindow, id: i64, favorite: bool) {
         let Some(index) = self.result_row_index(id) else {
             return;
         };
@@ -372,7 +392,12 @@ impl Controller {
                 file.favorite = favorite;
             }
         }
-        update_result_row(&ui.get_rows(), index, id, |row| row.favorite = favorite);
+        let rows = ui.get_rows();
+        if let Some(model) = rows.as_any().downcast_ref::<ResultModel>() {
+            model.set_favorite(index, id, favorite);
+        } else {
+            update_result_row(&rows, index, id, |row| row.favorite = favorite);
+        }
     }
 
     pub(super) fn publish_saved_row(&self, ui: &AppWindow, saved: &AudioFile) {

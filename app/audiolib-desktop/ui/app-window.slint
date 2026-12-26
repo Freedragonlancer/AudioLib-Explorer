@@ -3622,7 +3622,18 @@ export component AppWindow inherits Window {
     in property <string> theme-preview-detail;
     property <string> theme-name;
     property <string> theme-target;
-    property <string> theme-audio;
+    out property <string> theme-audio;
+    private property <string> label-notice-text;
+    out property <string> label-notice: label-notice-timer.running ? root.label-notice-text : "";
+    public function show-label-notice(message: string) {
+        root.label-notice-text = message;
+        label-notice-timer.running = true;
+        label-notice-timer.restart();
+    }
+    label-notice-timer := Timer {
+        running: false; interval: 1600ms;
+        triggered => { self.running = false; }
+    }
     property <string> theme-mode;
     property <length> theme-x;
     property <length> theme-y;
@@ -3643,6 +3654,7 @@ export component AppWindow inherits Window {
     callback theme-cancel();
     function theme-picker(mode:string, audio:string, px:length, py:length) {
         if !root.theme-writable { return; }
+        label-notice-timer.running = false;
         root.theme-x=px; root.theme-y=py;
         root.theme-mode=mode; root.theme-audio=audio; root.theme-target=""; root.theme-name="";
         root.theme-stage=1;
@@ -4947,8 +4959,9 @@ main-scroll := ScrollView {
                                     action-label: root.chinese ? "恢复默认排序" : "Restore default order";
                                     clicked => { root.sort-table(0); }
                                 }
-                                if root.checked-count <= 1: Rectangle { horizontal-stretch: 1; }
-                                if root.checked-count > 1: Label { text-module: 2; horizontal-stretch: 1; min-width: 0px; text: root.result-summary; overflow: elide; font-size: Theme.font(10); }
+                                classic-notice-space := Rectangle { horizontal-stretch: 1; min-width: 0px;
+                                    if root.checked-count > 1: Label { text-module: 2; width: parent.width; height: parent.height; text: root.result-summary; overflow: elide; font-size: Theme.font(10); }
+                                }
                                 Action { text-module: 2; width: 30px * Theme.ui-scale; enabled: root.can-previous && !root.searching; icon: @image-url("icons/chevron-left.svg"); action-label: root.chinese ? "上一页搜索结果" : "Previous results page"; clicked => { root.page-requested(-1); } }
                                 Label { text-module: 2; width: 72px * Theme.ui-scale; text: root.page-label; horizontal-alignment: center; }
                                 Action { text-module: 2; width: 30px * Theme.ui-scale; enabled: root.can-next && !root.searching; icon: @image-url("icons/chevron-right.svg"); action-label: root.chinese ? "下一页搜索结果" : "Next results page"; clicked => { root.page-requested(1); } }
@@ -5894,7 +5907,7 @@ main-scroll := ScrollView {
                                     clicked => { root.sort-table(0); }
                                 }
                                 if root.checked-count > 1: Label { text-module: 2; horizontal-stretch: 0; min-width: 0px; max-width: 240px * Theme.ui-scale; text: root.result-summary; overflow: elide; font-size: Theme.font(10); }
-                                Rectangle { horizontal-stretch: 1; min-width: 0px; }
+                                studio-notice-space := Rectangle { horizontal-stretch: 1; min-width: 0px; }
                                 if true: StudioAction { text-module: 2; width: 30px * Theme.ui-scale; enabled: root.can-previous && !root.searching; label: "‹"; action-label: root.chinese ? "上一页搜索结果" : "Previous results page"; clicked => { root.page-requested(-1); } }
                                 if true: Label { text-module: 2; width: 72px * Theme.ui-scale; text: root.page-label; horizontal-alignment: center; }
                                 if true: StudioAction { text-module: 2; width: 30px * Theme.ui-scale; enabled: root.can-next && !root.searching; label: "›"; action-label: root.chinese ? "下一页搜索结果" : "Next results page"; clicked => { root.page-requested(1); } }
@@ -9484,6 +9497,36 @@ main-scroll := ScrollView {
             collapsed: true; chinese: root.chinese;
             x: parent.width - self.width;
             clicked => { root.ai-action(23,0); }
+        }
+    }
+    // Use the existing footer space without shifting controls or capturing input.
+    label-confirmation := Rectangle {
+        private property <length> space-width: Theme.modern-style ? studio-notice-space.width : classic-notice-space.width;
+        private property <length> space-height: Theme.modern-style ? studio-notice-space.height : classic-notice-space.height;
+        private property <length> space-x: (Theme.modern-style ? studio-notice-space.absolute-position.x : classic-notice-space.absolute-position.x) - parent.absolute-position.x;
+        private property <length> space-y: (Theme.modern-style ? studio-notice-space.absolute-position.y : classic-notice-space.absolute-position.y) - parent.absolute-position.y;
+        private property <bool> fits: !root.timbre-visible && self.space-width >= self.width && self.space-height >= self.height
+            && self.space-y >= 0px && self.space-y + self.space-height <= root.height;
+        visible: self.opacity > 0 && !root.background-blocked && !root.closing;
+        opacity: label-notice-timer.running ? 1 : 0;
+        animate opacity { duration: Theme.motion-fast; easing: ease-out; }
+        height: max(28px * Theme.ui-scale, notice-text.preferred-height + 8px * Theme.ui-scale);
+        width: min(root.width - 32px * Theme.ui-scale, notice-text.preferred-width + 46px * Theme.ui-scale);
+        x: self.fits ? self.space-x + (self.space-width - self.width) / 2 : (root.width - self.width) / 2;
+        y: self.fits ? self.space-y + (self.space-height - self.height) / 2
+            : max(0px, root.height - root.application-footer-height - self.height - 8px * Theme.ui-scale);
+        background: Theme.panel; border-radius: 6px * Theme.ui-scale;
+        border-width: 1px; border-color: Theme.strong-border;
+        accessible-role: text; accessible-label: root.label-notice; accessible-live-region: polite;
+        Image {
+            x: 10px * Theme.ui-scale; y: (parent.height - self.height) / 2;
+            width: 16px * Theme.ui-scale; height: self.width;
+            source: @image-url("icons/check.svg"); colorize: Theme.accent;
+        }
+        notice-text := Text {
+            x: 33px * Theme.ui-scale; height: parent.height; width: parent.width - 44px * Theme.ui-scale;
+            text: root.label-notice-text; color: Theme.text(2, 0, Theme.ink); font-size: Theme.font(12);
+            vertical-alignment: center; overflow: elide; accessible-role: none;
         }
     }
     // Passive, bounded feedback never takes focus or installs an input shield.

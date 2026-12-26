@@ -319,7 +319,7 @@ fn child_bulk() {
     );
     let c = f.controller.clone();
     wait_for(&f.ui, move |ui| {
-        !c.library_busy.load(Ordering::Acquire) && !ui.get_searching() && fully_published(&c)
+        !ui.get_label_notice().is_empty() && !ui.get_searching() && fully_published(&c)
     });
     assert_eq!(f.provider.design_themes(None).unwrap()[1].count, 2);
     let preview = || {

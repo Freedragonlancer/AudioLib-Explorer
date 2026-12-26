@@ -7,6 +7,7 @@ use audiolib_core::design_theme::*;
 pub(super) struct Runtime {
     load: AtomicU64,
     hover: AtomicU64,
+    pub(super) favorited_selection: AtomicU64,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     pending: Mutex<Option<Pending>>,
 }
@@ -349,7 +350,145 @@ impl Controller {
             ui.set_status(err.to_string().into());
             return;
         }
+        // Adding explicit IDs always sets the favorite projection. Removing a
+        // membership may leave other labels, so keep its authoritative reload.
+        if let ThemeChange::Add { ids, .. } = &change {
+            if let Err(error) = self.require_metadata_writable() {
+                ui.set_status(error.into());
+                return;
+            }
+            self.metadata
+                .lock()
+                .unwrap()
+                .enqueue(ids[0], MetadataWrite::AddLabel(Arc::new(change)));
+            self.metadata_wake.notify_all();
+            return;
+        }
         self.run_library_operation(LibraryOperation::Theme(change));
+    }
+
+    /// Run on the Metadata worker so close and source changes drain this write.
+    /// Unlike an editor save, a failed label command must not clear or retry drafts.
+    pub(super) fn save_label_add(self: &Arc<Self>, sequence: u64, change: Arc<ThemeChange>) {
+        let library = self.library_generation.load(Ordering::Acquire);
+        let source = self.source_generation.load(Ordering::Acquire);
+        let result = survive_panic(
+            || {
+                self.metadata_provider()?
+                    .change_theme(&change)
+                    .map_err(|e| e.to_string())
+            },
+            || {
+                internal_error(
+                    self.chinese.load(Ordering::Acquire),
+                    "加入收藏标签",
+                    "Adding a favorite label",
+                )
+            },
+        );
+        let ids: HashSet<_> = change.ids().iter().copied().collect();
+        let mut state = self.metadata.lock().unwrap();
+        if result.is_ok() {
+            for id in &ids {
+                if let Some((_, saved)) = state.saved.get_mut(id) {
+                    saved.favorite = true;
+                }
+                if let Some(draft) = state.drafts.get_mut(id) {
+                    if let Some(baseline) = &mut draft.baseline {
+                        baseline.favorite = true;
+                    }
+                    if draft.patch.favorite.is_some() {
+                        draft.patch.favorite = Some(true);
+                    }
+                }
+            }
+        }
+        state.completed = sequence;
+        state.in_flight = None;
+        let c = self.clone();
+        post(self.ui.clone(), move |ui| {
+            if library != c.library_generation.load(Ordering::Acquire)
+                || source != c.source_generation.load(Ordering::Acquire)
+                || !c.available()
+            {
+                return;
+            }
+            // Another picker can already be open. Reload its own memberships.
+            let picker = if ui.get_theme_stage() == 1 {
+                ui.get_theme_audio().parse().ok()
+            } else {
+                None
+            };
+            c.refresh_design_themes(&ui, picker);
+            match result {
+                Err(error) => ui.set_status(error.into()),
+                Ok(report) => {
+                    c.publish_label_add(&ui, &ids, &report);
+                }
+            }
+        });
+        drop(state);
+        self.metadata_wake.notify_all();
+    }
+
+    fn publish_label_add(
+        self: &Arc<Self>,
+        ui: &AppWindow,
+        ids: &HashSet<i64>,
+        report: &ThemeReport,
+    ) {
+        if let Some(job) = self.latest_selection.lock().unwrap().as_ref()
+            && ids.contains(&job.id)
+        {
+            self.themes
+                .favorited_selection
+                .store(job.generation, Ordering::Release);
+        }
+        if let Some(file) = self.selected.lock().unwrap().as_mut()
+            && ids.contains(&file.id)
+        {
+            file.favorite = true;
+        }
+        if ui
+            .get_selected_id()
+            .parse::<i64>()
+            .is_ok_and(|id| ids.contains(&id))
+        {
+            ui.set_edit_favorite(true);
+        }
+        self.update_match_files(
+            ui,
+            |file| !file.favorite && ids.contains(&file.id),
+            |file| file.favorite = true,
+        );
+        for &id in ids {
+            self.set_result_favorite(ui, id, true);
+        }
+        // An in-flight read may still contain pre-write flags. Membership filters
+        // may gain records outside the displayed window. Ordinary pages stay put.
+        let membership_filter = {
+            let request = self.request.lock().unwrap();
+            request.filters.favorites_only
+                || request.filters.design_theme_id.as_ref() == Some(&report.id)
+        };
+        if ui.get_searching()
+            || (membership_filter
+                && report.changed != 0
+                && ids.iter().any(|&id| self.result_row_index(id).is_none()))
+        {
+            self.refresh_result_window(ui);
+        }
+        let message = if report.changed == 0 {
+            self.localized("已在该收藏标签中", "Already in this label")
+        } else if ids.len() == 1 {
+            self.localized("已加入收藏标签", "Added to favorite label")
+        } else {
+            self.localized(
+                &format!("已加入收藏标签 · {} 条", report.changed),
+                &format!("Added {} sounds to label", report.changed),
+            )
+        };
+        ui.invoke_show_label_notice(message);
     }
 
     fn start_theme_preview(self: &Arc<Self>, ui: &AppWindow, target: ThemeTarget, name: String) {
@@ -471,6 +610,27 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn label_add_allows_selection_but_does_not_skip_editor_or_close_barriers() {
+        let mut state = MetadataState::default();
+        let add = MetadataWrite::AddLabel(Arc::new(ThemeChange::Add {
+            target: ThemeTarget {
+                id: DEFAULT_THEME.into(),
+                create_name: None,
+            },
+            ids: vec![1, 2],
+        }));
+        state.enqueue(1, add.clone());
+        let pending = state.next().unwrap();
+        assert_eq!(state.selection_barrier(pending.sequence), state.completed);
+        state.enqueue(3, MetadataWrite::QuickAction(5));
+        let edit = state.sequence;
+        state.enqueue(1, add);
+        let close = state.enqueue_all().unwrap();
+        assert_eq!(state.selection_barrier(close), edit);
+        assert!(close > edit);
+    }
 
     #[test]
     fn confirmation_groups_large_counts_without_changing_small_counts() {

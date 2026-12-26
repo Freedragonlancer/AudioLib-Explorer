@@ -317,6 +317,89 @@ fn finish(fixture: &Fixture) {
     fixture.ui.hide().unwrap();
 }
 
+#[test]
+fn label_add_keeps_uncached_list_waveforms_and_editor_drafts() {
+    isolated("child_label_add");
+}
+
+#[test]
+#[ignore = "isolated favorite picker, Slint event loop and library"]
+fn child_label_add() {
+    use audiolib_core::design_theme::DEFAULT_THEME;
+    let f = fixture();
+    search(&f, "gore", 3);
+    let ui = &f.ui;
+    let c = &f.controller;
+    let rows = ui.get_rows();
+    let target = rows.row_data(1).unwrap().id;
+    let id = target.parse::<i64>().unwrap();
+    c.select_id(id, false);
+    wait_for(ui, move |ui| ui.get_selected_id() == target);
+    ui.set_edit_notes("unsaved note".into());
+    ui.set_metadata_dirty(true);
+    c.capture_metadata(ui);
+    // Simulate masks that are still displayed after eviction from the worker cache.
+    c.list_waveforms.suspend();
+    c.list_waveforms.invalidate();
+    let model = rows
+        .as_any()
+        .downcast_ref::<result_rows::ResultModel>()
+        .unwrap();
+    for (index, row) in rows.iter().enumerate() {
+        model.set_waveform(
+            index,
+            row.id.parse().unwrap(),
+            ListWaveformCell::Ready(
+                audiolib_core::ListWaveform::new(64, [-8192, 8192].repeat(128)).unwrap(),
+            ),
+        );
+    }
+    let mut expected = rows.iter().collect::<Vec<_>>();
+    let generation = c.search_generation.load(Ordering::Acquire);
+    let apply = |label: &str| {
+        ui.invoke_theme_apply(
+            1,
+            "single".into(),
+            id.to_string().into(),
+            label.into(),
+            "".into(),
+            false,
+        );
+        assert!(!ui.get_library_busy() && !ui.get_background_blocked());
+    };
+    // A rejected transaction must not acknowledge success or change any row.
+    let prior = ui.get_status();
+    apply("cd9eee23-cccc-46eb-951f-c12c08d204d4");
+    wait_for(ui, move |ui| {
+        ui.get_status() != prior && !ui.get_themes_loading()
+    });
+    assert!(ui.get_label_notice().is_empty());
+    assert!(!f.provider.get_audio(id).unwrap().favorite);
+    assert_eq!(rows.iter().collect::<Vec<_>>(), expected);
+    apply(DEFAULT_THEME);
+    wait_for(ui, |ui| {
+        !ui.get_label_notice().is_empty() && ui.get_edit_favorite()
+    });
+    expected[1].favorite = true;
+    assert_eq!(ui.get_rows(), rows);
+    assert_eq!(rows.iter().collect::<Vec<_>>(), expected);
+    assert_eq!(ui.get_selected_row(), 1);
+    assert_eq!(ui.get_edit_notes(), "unsaved note");
+    assert!(ui.get_metadata_dirty());
+    assert!(f.provider.get_audio(id).unwrap().notes.is_empty());
+    assert!(f.provider.get_audio(id).unwrap().favorite);
+    let added = ui.get_label_notice();
+    apply(DEFAULT_THEME);
+    wait_for(ui, move |ui| {
+        !ui.get_label_notice().is_empty() && ui.get_label_notice() != added
+    });
+    assert_eq!(c.search_generation.load(Ordering::Acquire), generation);
+    assert_eq!(rows.iter().collect::<Vec<_>>(), expected);
+    wait_for(ui, |ui| ui.get_label_notice().is_empty());
+    c.list_waveforms.resume();
+    finish(&f);
+}
+
 fn shared_metadata_draft(fixture: &Fixture, first: &str, second: &str, file: &AudioFile) {
     let ui = &fixture.ui;
     let controller = &fixture.controller;
