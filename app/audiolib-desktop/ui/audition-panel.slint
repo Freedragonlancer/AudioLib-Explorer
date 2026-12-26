@@ -1324,6 +1324,7 @@ component ClassicAuditionPanel inherits Rectangle {
     in property <float> playback-rate: 1;
     in property <image> waveform;
     in property <bool> waveform-ready;
+    in property <bool> holding-frame;
     in property <float> waveform-progress: 1;
     in property <string> name;
     in property <string> info;
@@ -1524,7 +1525,7 @@ component ClassicAuditionPanel inherits Rectangle {
             ClassicTool { icon: @image-url("icons/peaks.svg"); label: root.chinese ? "波形显示设置" : "Peak display settings"; tip-align: 1; clicked => { root.peaks(); } }
         }
         wave-frame := Rectangle { horizontal-stretch: 1; vertical-stretch: 1; min-height: (root.compact ? 45px : 70px) * Theme.ui-scale;
-            wave := Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: root.spectral && root.waveform-ready ? Theme.spectral-canvas : Theme.normal-canvas; border-color: Theme.player-border; border-width: 1px; clip: true;
+            wave := Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: root.spectral && (root.waveform-ready || root.holding-frame || root.ready || root.state == 1) ? Theme.spectral-canvas : Theme.normal-canvas; border-color: Theme.player-border; border-width: 1px; clip: true;
                 accessible-role: groupbox; accessible-label: root.chinese ? "波形时间轴" : "Waveform timeline";
                 property <float> played-fraction: root.duration > 0 ? clamp((root.visual-position - root.shown-start) / max(0.001, root.shown-end - root.shown-start), 0, 1) : 0;
                 // Re-rasterize at device resolution, including monitor scale changes.
@@ -1541,18 +1542,18 @@ component ClassicAuditionPanel inherits Rectangle {
                     y: 0px; height: 1px * Theme.ui-scale; width: parent.width * root.waveform-progress;
                     background: Theme.accent.with-alpha(0.55);
                 }
-                if !root.waveform-ready: Text { text: root.busy || root.missing || root.state == 1 || root.state == 7 ? root.unavailable : root.ready ? (root.spectral ? (root.chinese ? "正在分析频谱峰值…" : "Analyzing spectral peaks…") : (root.chinese ? "正在分析波形…" : "Analyzing waveform…")) : (root.play-on-single-click ? (root.chinese ? "单击声音即可试听" : "Click a sound to audition") : (root.chinese ? "选择声音查看波形 · 双击试听" : "Select a sound to view its waveform · Double-click to audition")); color: Theme.text(4, 1, Theme.dim); horizontal-alignment: center; vertical-alignment: center; font-size: Theme.font(11); }
+                if !root.waveform-ready && !root.holding-frame: Text { text: root.busy || root.missing || root.state == 1 || root.state == 7 ? root.unavailable : root.ready ? (root.spectral ? (root.chinese ? "正在分析频谱峰值…" : "Analyzing spectral peaks…") : (root.chinese ? "正在分析波形…" : "Analyzing waveform…")) : (root.play-on-single-click ? (root.chinese ? "单击声音即可试听" : "Click a sound to audition") : (root.chinese ? "选择声音查看波形 · 双击试听" : "Select a sound to view its waveform · Double-click to audition")); color: Theme.text(4, 1, Theme.dim); horizontal-alignment: center; vertical-alignment: center; font-size: Theme.font(11); }
                 // These overlays are paint-only, leaving click/scroll ownership to scrub.
-                if root.ready && root.duration > 0: PlayedRegion {
+                if !root.holding-frame && root.ready && root.duration > 0: PlayedRegion {
                     x: 0px; y: 0px; width: parent.width; height: parent.height;
                     fraction: wave.played-fraction; position: root.position; duration: root.duration; chinese: root.chinese;
                     tint: root.spectral ? #183c3428 : #8faea622;
                 }
-                if root.ready && root.duration > 0 && root.visual-position >= root.shown-start && root.visual-position <= root.shown-end: Rectangle {
+                if !root.holding-frame && root.ready && root.duration > 0 && root.visual-position >= root.shown-start && root.visual-position <= root.shown-end: Rectangle {
                     x: wave.played-fraction * (parent.width - 1px); width: 1px;
                     background: root.spectral ? #f4faf7 : Theme.accent-hover;
                 }
-                if scrub.hovered && !scrub.gesture && root.shown-end > root.shown-start && (root.ready || root.waveform-ready): WaveHoverGuide {
+                if scrub.hovered && !scrub.gesture && root.shown-end > root.shown-start && (!root.holding-frame && (root.ready || root.waveform-ready)): WaveHoverGuide {
                     width: parent.width; height: parent.height; pointer-x: scrub.pointer-x;
                     seconds: root.shown-start + self.pointer-x / max(1px, self.width) * (root.shown-end - root.shown-start);
                 }
@@ -1583,7 +1584,7 @@ component ClassicAuditionPanel inherits Rectangle {
                         feedback-width: feedback-slot.width;
                         width: parent.width; height: parent.height;
                         enabled: root.waveform-ready && root.selection-identity != "" && !root.busy;
-                        seek-enabled: root.ready && !root.busy && !root.missing;
+                        seek-enabled: root.ready && !root.holding-frame && !root.busy && !root.missing;
                         seek-clock: root.progress-clock;
                         chinese: root.chinese; duration: root.duration;
                         view-start: root.shown-start; view-end: root.shown-end;
@@ -1606,7 +1607,7 @@ component ClassicAuditionPanel inherits Rectangle {
             property <int> label-stride: self.width >= Theme.font(9) * 80 ? 1 : self.width >= Theme.font(9) * 40 ? 2 : 5;
             for tick in 51: Rectangle { y: 0px; x: tick * (parent.width - 1px) / 50; width: 1px; height: (Math.mod(tick,5) == 0 ? 6px : 3px) * Theme.ui-scale; background: Theme.muted; }
             for index in 11: Text { visible: Math.mod(index, parent.label-stride) == 0; width: min(self.preferred-width, parent.width * parent.label-stride / 15); x: clamp(index * (parent.width - 1px)/10 - self.width / 2, 0px, parent.width - self.width); y: 8px * Theme.ui-scale; height: parent.height - self.y; overflow: elide; text: root.ruler-label(index); color: Theme.text(4, 1, Theme.dim); font-size: Theme.font(9); horizontal-alignment: index == 10 ? right : left; }
-            TouchArea { enabled: root.ready; mouse-cursor: pointer;
+            TouchArea { enabled: root.ready && !root.holding-frame; mouse-cursor: pointer;
                 clicked => { root.seek-play(root.shown-start + clamp(self.mouse-x/self.width,0,1)*(root.shown-end - root.shown-start)); }
                 scroll-event(event) => { return root.wheel-zoom(event.delta-y, self.mouse-x / max(1px,self.width)); }
             }
@@ -1698,6 +1699,7 @@ component WorkbenchAuditionPanel inherits Rectangle {
     in property <float> playback-rate: 1;
     in property <image> waveform;
     in property <bool> waveform-ready;
+    in property <bool> holding-frame;
     // Share of the current Waveform render that has arrived (1 when complete).
     in property <float> waveform-progress: 1;
     in property <string> name;
@@ -1964,15 +1966,15 @@ component WorkbenchAuditionPanel inherits Rectangle {
         }
         VerticalLayout { row: 0; col: 2; horizontal-stretch: 1; min-width: 220px * Theme.ui-scale; spacing: 0px;
             wave-frame := Rectangle { horizontal-stretch: 1; vertical-stretch: 1; min-height: (root.zoom > 1 ? 44px : 54px) * Theme.ui-scale + 26px * Theme.ui-scale;
-                wave := Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: root.show-spectral && root.waveform-ready ? Theme.spectral-canvas : Theme.normal-canvas;
+                wave := Rectangle { x: 0px; y: 0px; width: parent.width; height: parent.height; background: root.show-spectral && (root.waveform-ready || root.holding-frame || root.ready || root.state == 1) ? Theme.spectral-canvas : Theme.normal-canvas;
                     border-color: wave-keys.has-focus ? Theme.accent : (root.show-spectral ? Theme.player-border : transparent); border-width: 1px; clip: true;
                     animate border-color { duration: Theme.motion-fast; }
                     accessible-role: groupbox; accessible-label: root.chinese ? "波形时间轴" : "Waveform timeline";
                     property <float> played-fraction: root.duration > 0 ? clamp((root.visual-position - root.shown-start) / root.shown-span, 0, 1) : 0;
                     property <float> color-fraction: clamp((root.visual-position - root.view-start) / max(0.001, root.view-end - root.view-start), 0, 1);
-                    property <bool> head-visible: root.ready && root.duration > 0 && root.visual-position >= root.shown-start && root.visual-position <= root.shown-end;
+                    property <bool> head-visible: !root.holding-frame && root.ready && root.duration > 0 && root.visual-position >= root.shown-start && root.visual-position <= root.shown-end;
                     property <color> head-color: root.show-spectral ? #f4faf7 : Theme.apricot;
-                    property <bool> pointer-in: (root.ready || root.waveform-ready) && (scrub.hovered || ruler-touch.has-hover || root.scrubbing);
+                    property <bool> pointer-in: (!root.holding-frame && (root.ready || root.waveform-ready)) && (scrub.hovered || ruler-touch.has-hover || root.scrubbing);
                     property <length> pointer-x: root.scrubbing ? root.scrub-x : clamp(scrub.hovered ? scrub.pointer-x : ruler-touch.mouse-x, 0px, wave.width);
                     // Re-rasterize at device resolution, including monitor scale changes.
                     private property <int> raster-width: round(self.width / 1phx);
@@ -1985,15 +1987,13 @@ component WorkbenchAuditionPanel inherits Rectangle {
                         visible: root.show-spectral; source: root.waveform; height: parent.height; image-fit: fill; image-rendering: pixelated;
                         x: (root.view-start - root.shown-start) / root.shown-span * parent.width;
                         width: max(0px, (root.view-end - root.view-start) / root.shown-span * parent.width);
-                        opacity: root.waveform-ready ? 1 : 0;
-                        animate opacity { duration: Theme.motion-slow; easing: ease-out; }
+                        opacity: root.waveform-ready || root.holding-frame ? 1 : 0;
                     }
                     Image {
                         visible: !root.show-spectral; source: root.waveform-mask; colorize: Theme.dim; height: parent.height; image-fit: fill; image-rendering: pixelated;
                         x: (root.view-start - root.shown-start) / root.shown-span * parent.width;
                         width: max(0px, (root.view-end - root.view-start) / root.shown-span * parent.width);
-                        opacity: root.waveform-ready ? 1 : 0;
-                        animate opacity { duration: Theme.motion-slow; easing: ease-out; }
+                        opacity: root.waveform-ready || root.holding-frame ? 1 : 0;
                     }
                     // Played waveform in a gradient from the start (accent) to the playhead
                     // (apricot), drawn as 64 bands. The bands are laid out over `span`, a
@@ -2030,14 +2030,12 @@ component WorkbenchAuditionPanel inherits Rectangle {
                                 source-clip-x: Math.floor((parent.from - parent.image-x) / parent.image-w * root.waveform-mask.width);
                                 source-clip-width: max(1, Math.round(max(0px, parent.to - parent.from) / parent.image-w * root.waveform-mask.width));
                                 source-clip-y: 0; source-clip-height: root.waveform-mask.height;
-                                opacity: root.waveform-ready ? 1 : 0;
-                                animate opacity { duration: Theme.motion-slow; easing: ease-out; }
                             }
                         }
                     }
                     // Loading: faint channel lanes. Static, so a slow analysis never keeps the
                     // window repainting every frame.
-                    if root.phase == 1 && !root.waveform-ready: Rectangle {
+                    if root.phase == 1 && !root.waveform-ready && !root.holding-frame: Rectangle {
                         property <color> lane: Theme.dim.with-alpha(0.12);
                         Rectangle { y: parent.height * 0.25 - 1px; height: 2px; background: parent.lane; }
                         Rectangle { y: parent.height * 0.75 - 1px; height: 2px; background: parent.lane; }
@@ -2048,7 +2046,7 @@ component WorkbenchAuditionPanel inherits Rectangle {
                         Rectangle { x: 0px; height: parent.height; width: parent.width * clamp(root.waveform-progress, 0, 1); background: Theme.accent; animate width { duration: Theme.motion-base; } }
                     }
                     // These overlays are paint-only, leaving click/scroll ownership to scrub.
-                    if root.ready && root.duration > 0: PlayedRegion {
+                    if !root.holding-frame && root.ready && root.duration > 0: PlayedRegion {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
                         fraction: wave.played-fraction; position: root.position; duration: root.duration; chinese: root.chinese;
                         tint: #183c3428; paint: root.show-spectral; faded: root.state == 6;
@@ -2067,9 +2065,9 @@ component WorkbenchAuditionPanel inherits Rectangle {
                     // list navigation keeps working after a seek.
 
                     // Empty, loading, error, missing and maintenance states explain themselves.
-                    if root.phase == 0 || root.phase == 1: VerticalLayout { alignment: center; spacing: 6px * Theme.ui-scale;
+                    if !root.waveform-ready && !root.holding-frame && (root.phase == 0 || root.phase == 1): VerticalLayout { alignment: center; spacing: 6px * Theme.ui-scale;
                         Text {
-                            horizontal-alignment: center; font-size: Theme.font(11); color: root.show-spectral && root.waveform-ready ? #263238 : Theme.text(4, 1, Theme.dim);
+                            horizontal-alignment: center; font-size: Theme.font(11); color: root.show-spectral && root.phase == 1 ? #263238 : Theme.text(4, 1, Theme.dim);
                             text: root.phase == 1
                             ? (root.ready ? (root.chinese ? "正在分析频谱峰值…" : "Analyzing spectral peaks…") : (root.chinese ? "正在加载声音…" : "Loading sound…"))
                             : (root.play-on-single-click ? (root.chinese ? "单击声音即可试听" : "Click a sound to audition") : (root.chinese ? "选择声音查看波形 · 双击试听" : "Select a sound to view its waveform · Double-click to audition"));
@@ -2100,7 +2098,7 @@ component WorkbenchAuditionPanel inherits Rectangle {
                         feedback-width: feedback-slot.width;
                         width: parent.width; height: parent.height;
                         enabled: root.waveform-ready && root.selection-identity != "" && !root.busy;
-                        seek-enabled: root.ready && !root.busy && !root.missing;
+                        seek-enabled: root.ready && !root.holding-frame && !root.busy && !root.missing;
                         seek-clock: root.progress-clock;
                         chinese: root.chinese; duration: root.duration;
                         view-start: root.shown-start; view-end: root.shown-end;
@@ -2168,7 +2166,7 @@ component WorkbenchAuditionPanel inherits Rectangle {
                         text: tick.label; color: Theme.text(4, 1, Theme.dim); font-size: Theme.font(9);
                     }
                 }
-                ruler-touch := TouchArea { enabled: root.ready; mouse-cursor: pointer;
+                ruler-touch := TouchArea { enabled: root.ready && !root.holding-frame; mouse-cursor: pointer;
                     clicked => { root.seek-to(self.mouse-x / max(1px, self.width)); }
                     scroll-event(event) => { return root.wheel-zoom(event.delta-y, self.mouse-x / max(1px,self.width)); }
                 }
@@ -2264,6 +2262,8 @@ export component AuditionPanel inherits Rectangle {
     in property <float> playback-rate: 1;
     in property <image> waveform;
     in property <bool> waveform-ready;
+    // Held pixels have no source identity or interaction on the new time axis.
+    private property <bool> holding-frame: !root.waveform-ready && root.waveform.width > 0;
     // Share of the current Waveform render that has arrived (1 when complete).
     in property <float> waveform-progress: 1;
     in property <string> name;
@@ -2333,7 +2333,7 @@ export component AuditionPanel inherits Rectangle {
         compact: root.compact;
         spectral: root.spectral;
         chinese: root.chinese;
-        selection-active: root.selection-active; selection-start: root.selection-start; selection-end: root.selection-end;
+        selection-active: root.selection-active && !root.holding-frame; selection-start: root.selection-start; selection-end: root.selection-end;
         selection-identity: root.selection-identity; selection-preparing: root.selection-preparing; selection-progress: root.selection-progress;
         selection-export-state: root.selection-export-state; selection-native-cursor: root.selection-native-cursor;
         selection-shift-held: root.selection-shift-held; selection-cancel-revision: root.selection-cancel-revision;
@@ -2364,6 +2364,7 @@ export component AuditionPanel inherits Rectangle {
         playback-rate: root.playback-rate;
         waveform: root.waveform;
         waveform-ready: root.waveform-ready;
+        holding-frame: root.holding-frame;
         waveform-progress: root.waveform-progress;
         name: root.name;
         info: root.info;
@@ -2373,8 +2374,8 @@ export component AuditionPanel inherits Rectangle {
         duration: root.duration;
         time: root.time;
         end-time: root.end-time;
-        view-start: root.view-start;
-        view-end: root.view-end;
+        view-start: root.holding-frame ? root.target-start : root.view-start;
+        view-end: root.holding-frame ? root.target-end : root.view-end;
         target-start: root.target-start; target-end: root.target-end;
         zoom: root.zoom;
         volume-label: root.volume-label;
@@ -2410,7 +2411,7 @@ export component AuditionPanel inherits Rectangle {
         compact: root.compact;
         spectral: root.spectral;
         chinese: root.chinese;
-        selection-active: root.selection-active; selection-start: root.selection-start; selection-end: root.selection-end;
+        selection-active: root.selection-active && !root.holding-frame; selection-start: root.selection-start; selection-end: root.selection-end;
         selection-identity: root.selection-identity; selection-preparing: root.selection-preparing; selection-progress: root.selection-progress;
         selection-export-state: root.selection-export-state; selection-native-cursor: root.selection-native-cursor;
         selection-shift-held: root.selection-shift-held; selection-cancel-revision: root.selection-cancel-revision;
@@ -2439,6 +2440,7 @@ export component AuditionPanel inherits Rectangle {
         playback-rate: root.playback-rate;
         waveform: root.waveform;
         waveform-ready: root.waveform-ready;
+        holding-frame: root.holding-frame;
         name: root.name;
         info: root.info;
         output: root.output;
@@ -2446,8 +2448,8 @@ export component AuditionPanel inherits Rectangle {
         duration: root.duration;
         time: root.time;
         end-time: root.end-time;
-        view-start: root.view-start;
-        view-end: root.view-end;
+        view-start: root.holding-frame ? root.target-start : root.view-start;
+        view-end: root.holding-frame ? root.target-end : root.view-end;
         zoom: root.zoom;
         volume-label: root.volume-label;
         missing: root.missing;
