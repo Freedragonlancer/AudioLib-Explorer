@@ -882,6 +882,8 @@ enum MetadataWrite {
     QuickAction(i32),
     /// Persist only the favorite flag. Tags and notes stay in any open draft.
     SetFavorite(bool),
+    /// One atomic picker action, including a checked selection, shares the write FIFO.
+    AddLabel(Arc<audiolib_core::design_theme::ThemeChange>),
 }
 
 #[derive(Clone)]
@@ -984,6 +986,17 @@ impl MetadataState {
         let job = self.jobs.pop_front()?;
         self.in_flight = Some(job.clone());
         Some(job)
+    }
+
+    /// A picker add publishes by ID when confirmed. Selection may read ahead
+    /// of trailing adds, but never past an editor save, close or source barrier.
+    fn selection_barrier(&self, through: u64) -> u64 {
+        self.in_flight
+            .iter()
+            .chain(self.jobs.iter())
+            .rev()
+            .find(|job| job.sequence <= through && !matches!(job.write, MetadataWrite::AddLabel(_)))
+            .map_or(self.completed, |job| job.sequence)
     }
 
     fn complete(&mut self, job: &MetadataJob, result: &Result<AudioFile, String>) {
@@ -4120,6 +4133,10 @@ impl Controller {
                     }
                     let job = state.next().unwrap();
                     drop(state);
+                    if let MetadataWrite::AddLabel(change) = &job.write {
+                        c.save_label_add(job.sequence, change.clone());
+                        continue;
+                    }
                     let provider = c.metadata_provider();
                     let library_generation = c.library_generation.load(Ordering::Acquire);
                     let remote = c.remote_read_only();
@@ -4147,6 +4164,7 @@ impl Controller {
                                     ..Default::default()
                                 },
                             ),
+                            MetadataWrite::AddLabel(_) => unreachable!("handled above"),
                         }
                     };
                     let result = survive_panic(
@@ -6345,7 +6363,7 @@ impl Controller {
         }
         let Some(ui) = self.ui.upgrade() else { return };
         let barrier = match self.enqueue_current_metadata(&ui) {
-            Ok(sequence) => sequence,
+            Ok(sequence) => self.metadata.lock().unwrap().selection_barrier(sequence),
             Err(error) => {
                 ui.set_status(error.into());
                 return;
@@ -6527,11 +6545,15 @@ impl Controller {
                 ui.set_status(error.into());
                 return;
             }
-            let (displayed, dirty) = c2
+            let (mut displayed, dirty) = c2
                 .metadata
                 .lock()
                 .unwrap()
                 .for_display(&file, read_sequence);
+            // A label may have committed after this selection read started.
+            if c2.themes.favorited_selection.load(Ordering::Acquire) == generation {
+                displayed.favorite = true;
+            }
             // File identity and its controls change together on the event loop.
             *c2.selected.lock().unwrap() = Some(displayed.clone());
             present_file(&ui, &displayed);

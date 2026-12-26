@@ -1173,6 +1173,46 @@ fn inspector_delayed_artwork_keeps_the_next_field_in_place() {
 }
 
 #[test]
+fn label_add_notice_stays_clear_of_rows_and_page_controls() {
+    init_backend();
+    for theme in [DEFAULT_THEME, DEFAULT_V2_THEME, STUDIO_THEME] {
+        let ui = fixture(false);
+        apply_theme(&ui, theme);
+        ui.set_rows(ModelRc::new(VecModel::from(vec![AudioRow {
+            id: "42".into(),
+            name: "Ocean.wav".into(),
+            ..Default::default()
+        }])));
+        ui.show().unwrap();
+        frame(&ui, "label-idle");
+        let control = |label: &str| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .find(|item| item.size().width > 0.0)
+                .unwrap()
+        };
+        let pager = control("Previous results page");
+        let options = control("List options");
+        let before = control_pixels(&ui, &pager);
+        ui.invoke_show_label_notice("Saved to favorites".into());
+        snapshot(&ui, "label-confirmed");
+        let notice = control("Saved to favorites");
+        assert!(
+            notice.absolute_position().x >= options.absolute_position().x + options.size().width
+        );
+        assert!(notice.absolute_position().x + notice.size().width <= pager.absolute_position().x);
+        assert!(
+            (control_center(&notice).y - control_center(&pager).y).abs()
+                < pager.size().height / 2.0
+        );
+        assert!(before == control_pixels(&ui, &pager));
+        assert!(!ui.get_background_blocked());
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(3));
+        assert!(ui.get_label_notice().is_empty());
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn single_favorite_label_write_blocks_input_without_dimming_results() {
     init_backend();
     for theme in [DEFAULT_THEME, DEFAULT_V2_THEME, STUDIO_THEME] {

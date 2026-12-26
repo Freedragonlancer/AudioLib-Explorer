@@ -144,14 +144,12 @@ impl Controller {
             ui.set_timbre_overview(Default::default());
             ui.set_index_inventory(Default::default());
             ui.set_inventory_loading(false);
-            ui.set_timbre_style(false);
             ui.set_timbre_map(false);
             ui.set_style_indexing(false);
             ui.set_style_paused(false);
             ui.set_style_coverage("".into());
             ui.set_timbre_scoped(false);
             ui.set_timbre_album_scope(false);
-            ui.set_timbre_hybrid(false);
             ui.set_timbre_keyword("".into());
             ui.set_timbre_only(false);
             ui.set_timbre_fraction(0.);
@@ -178,6 +176,10 @@ impl Controller {
         {
             self.reset_timbre();
             self.timbre.state.lock().unwrap().provider = Arc::downgrade(&db);
+        }
+        if !ui.get_timbre_tab_open() {
+            ui.set_timbre_style(false);
+            ui.set_timbre_hybrid(true);
         }
         if !ui.get_timbre_visible() {
             if !self.enter_match_tab(ui) {
@@ -841,11 +843,12 @@ impl Controller {
         if ui.get_timbre_busy() || ui.get_ai_visible() || ui.get_background_blocked() {
             return Err("BUSY: finish the current desktop action".into());
         }
-        ui.set_timbre_style(false);
-        ui.set_timbre_hybrid(false);
         if !self.timbre_open(ui) {
             return Err("BUSY: unable to leave current view".into());
         }
+        // REAPER sends DSP descriptors only, even when opening a new hybrid tab.
+        ui.set_timbre_style(false);
+        ui.set_timbre_hybrid(false);
         let mut s = self.timbre.state.lock().unwrap();
         if s.seeds.len() > 0 {
             s.remember();
