@@ -3,7 +3,7 @@
 <img src="resources/icons/AudioLibExplorer.png" align="right" width="96" height="96" alt="AudioLib Explorer 图标">
 
 <!-- BEGIN RELEASE DOWNLOADS -->
-**最新正式版**　[客户端 v1.7.12](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.12) · [服务端 v1.7.12](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.12)
+**最新正式版**　[客户端 v1.7.13](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.13) · [服务端 v1.7.13](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.13)
 <!-- END RELEASE DOWNLOADS -->
 
 **中文** · [English](README.en.md) · [快速开始](#下载与快速开始) · [Agent CLI](#ai-agent-与声音制作管线)
@@ -11,6 +11,8 @@
 **AudioLib Explorer 是一款开源音效库管理工具**，面向声音设计、游戏音频和影视拟音，可作为 Soundminer 的替代方案。你可以在 Windows 和 macOS 上搜索、试听和整理本地或服务器上的音效。
 
 **AI Agent** 可通过 CLI 查询音效库、分析波形、获取 WAV 原件或按帧截取的片段。配合 [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) 等端到端音频模型，可搭建覆盖选材、剪辑、分层混音和质检的[工程化声音制作管线](#ai-agent-与声音制作管线)。
+
+**[v1.7.13 更新](doc/Rust_Release_1.7.13.md)**　切换音效时保留波形预览，修复远程重试后的选区和 Windows GPU 窗框问题。
 
 **[v1.7.12 更新](doc/Rust_Release_1.7.12.md)**　点击目录名选中，点击箭头展开或收起。修复 Windows GPU 模式下的整窗闪白。
 
