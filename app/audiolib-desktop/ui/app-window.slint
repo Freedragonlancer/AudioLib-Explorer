@@ -1862,7 +1862,7 @@ export component AppWindow inherits Window {
     in-out property <bool> ai-visible: false;
     in-out property <bool> ai-collapsed: false;
     private property <length> ai-restore-reserve: root.ai-visible && root.ai-collapsed && !Theme.modern-style ? ai-summary.width + 8px * Theme.ui-scale : 0px;
-    private property <length> ai-restore-y: ai-panel.y + (Theme.modern-style ? studio-main-scroll.viewport-y : main-scroll.viewport-y);
+    private property <length> studio-ai-lane-height: 48px * Theme.ui-scale;
     changed ai-restore-reserve => { root.update-task-tabs-overflow(); }
     property <bool> ai-batch-restoring: root.ai-batch-searching && root.task-restoring && !root.ai-batch-blocked;
     property <bool> ai-sidebar-expanded: root.ai-visible && !root.ai-collapsed
@@ -4365,7 +4365,7 @@ main-scroll := ScrollView {
                     preferred-width: root.task-tabs-content-width;
                     max-width: root.task-tabs-content-width;
                     viewport-width: root.task-tabs-content-width;
-                    HorizontalLayout { y: 0px; height: (root.short-layout ? 32px : 36px) * Theme.ui-scale; spacing: 3px * Theme.ui-scale; alignment: start;
+                    task-tab-row := HorizontalLayout { y: 0px; height: (root.short-layout ? 32px : 36px) * Theme.ui-scale; spacing: 3px * Theme.ui-scale; alignment: start;
                         for task in root.search-tasks: SearchTaskTab {
                             width: root.task-tab-width; name: task.name; active: task.active && !root.timbre-visible;
                             tooltip-width: min(560px * Theme.ui-scale, root.width - 40px * Theme.ui-scale);
@@ -5231,7 +5231,7 @@ main-scroll := ScrollView {
         padding-bottom: 2px * Theme.ui-scale;
         spacing: 3px * Theme.ui-scale;
         // Search and the current source have their own row below the menus.
-        Rectangle { height: 46px * Theme.ui-scale; background: Theme.toolbar-surface;
+        studio-search-toolbar := Rectangle { height: 46px * Theme.ui-scale; background: Theme.toolbar-surface;
             Image { x: 0px; y: 0px; width: parent.width; height: parent.height; source: Theme.toolbar-backdrop; opacity: Theme.workbench-backdrop-opacity; image-fit: fill; accessible-role: none; }
             HorizontalLayout { padding-left: 8px * Theme.ui-scale; padding-right: 8px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
                 SearchHistoryNavigation {
@@ -5276,7 +5276,7 @@ main-scroll := ScrollView {
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
         }
         // A top lane keeps the floating AI restore control clear of Metadata tools.
-        if root.ai-visible: Rectangle { height: 48px * Theme.ui-scale; }
+        if root.ai-visible: Rectangle { height: root.studio-ai-lane-height; }
 
         if root.remote-mode && root.ds-syncing: RemoteSyncBanner {
             available-width: studio-main-scroll.visible-width - 8px * Theme.ui-scale; scroll-offset: -studio-main-scroll.viewport-x;
@@ -9423,11 +9423,16 @@ main-scroll := ScrollView {
         collapse => { root.ai-action(23,1); }
     }
     ai-summary := Rectangle {
-        visible: root.ai-visible && root.ai-collapsed && (!root.background-blocked || root.ai-batch-restoring) && root.ai-restore-y >= 0px;
+        visible: root.ai-visible && root.ai-collapsed && (!root.background-blocked || root.ai-batch-restoring) && self.y >= 0px;
         width: model-hint.width + 104px * Theme.ui-scale;
         height: 30px * Theme.ui-scale;
         x: ai-panel.x + ai-panel.width - self.width;
-        y: root.ai-restore-y;
+        // Follow the visible row as it scrolls, excluding the tab scrollbar below it.
+        y: (Theme.modern-style
+            ? studio-search-toolbar.absolute-position.y + studio-search-toolbar.height
+                + studio-main-layout.spacing + (root.studio-ai-lane-height - self.height) / 2
+            : task-tab-row.absolute-position.y + (task-tab-row.height - self.height) / 2)
+            - parent.absolute-position.y;
         model-hint := Rectangle {
             x: 0px; y: 0px;
             // Classic shares this band with tasks: retain one full tab plus
