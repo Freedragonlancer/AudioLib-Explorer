@@ -3,7 +3,7 @@
 <img src="resources/icons/AudioLibExplorer.png" align="right" width="96" height="96" alt="AudioLib Explorer icon">
 
 <!-- BEGIN RELEASE DOWNLOADS -->
-**Latest stable releases** [Client v1.7.13](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.13) · [Server v1.7.13](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.13)
+**Latest stable releases** [Client v1.7.14](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.14) · [Server v1.7.14](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.14)
 <!-- END RELEASE DOWNLOADS -->
 
 [中文](README.md) · **English** · [Quick start](#download-and-quick-start) · [Agent CLI](#ai-agents-and-sound-design)
@@ -12,7 +12,7 @@
 
 **AI agents** can use the CLI to search your library, analyze waveforms and retrieve original WAVs or frame-accurate clips. Pair it with an end-to-end audio model such as [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) to build a [sound design pipeline](#ai-agents-and-sound-design) from source selection through editing, layering and quality checks.
 
-**[What's new in v1.7.13](doc/Rust_Release_1.7.13.md)** Keep waveform previews visible when switching sounds. Fix selection after remote retries and Windows GPU window frames.
+**[What's new in v1.7.14](doc/Rust_Release_1.7.14.md)** Adjust AI search output limits and reasoning effort. Enjoy steadier cover layouts and clearer feedback when editing favorite tags.
 
 **[What's new in v1.7.12](doc/Rust_Release_1.7.12.md)** Click a folder name to select it and its arrow to expand or collapse it. Fixed window flashes with GPU rendering on Windows.
 
