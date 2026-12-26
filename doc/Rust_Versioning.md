@@ -2,9 +2,11 @@
 
 客户端与服务端各自使用最近一次包含对应完整资产的正式版本。按 [发布范围](Rust_Release_Pipeline.md#选择是否发布服务端) 判断是否需要同步发布服务端，并通过中英文 README 的版本入口分发。
 
-当前正式版为 **[1.7.12](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.12)**，本次 PATCH 同时发布客户端与服务端。见 [发布记录](Rust_Release_1.7.12.md)。
+当前正式版为 **[1.7.13](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.13)**，本次 PATCH 同时发布客户端与服务端。见 [发布记录](Rust_Release_1.7.13.md)。
 
-上一正式版为 **[1.7.11](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.11)**，新增 Windows 渲染模式设置。本次升 PATCH，API v1、写入 schema 8 和 9、快照兼容 3..=9。见 [发布记录](Rust_Release_1.7.11.md)。
+上一正式版为 **[1.7.12](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.12)**，本次 PATCH 同时发布客户端与服务端。见 [发布记录](Rust_Release_1.7.12.md)。
+
+历史正式版为 **[1.7.11](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.11)**，新增 Windows 渲染模式设置。本次升 PATCH，API v1、写入 schema 8 和 9、快照兼容 3..=9。见 [发布记录](Rust_Release_1.7.11.md)。
 
 历史正式版为 **[1.7.10](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.10)**，改善休眠 NAS 音频读取及 Agent 等待提示。本次升 PATCH，API v1、写入 schema 8 和 9、快照兼容 3..=9。见 [发布记录](Rust_Release_1.7.10.md)。
 
