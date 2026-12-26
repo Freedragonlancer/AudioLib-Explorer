@@ -339,6 +339,80 @@ fn child_stop_admission() {
 }
 
 #[test]
+fn switching_source_retires_ranges_and_rejects_seek_until_new_peaks_arrive() {
+    isolated("child_switch_before_peaks");
+}
+
+#[test]
+#[ignore = "isolated source handoff with a delayed Waveform publication"]
+fn child_switch_before_peaks() {
+    let f = fixture();
+    let source = bind_displayed(&f);
+    let old = selection(
+        source,
+        AudioFrameRange::from_seconds(0.2, 0.6, 1000, 1000).unwrap(),
+        7,
+        f.c.selection_generation.load(Ordering::Acquire),
+    );
+    f.c.slice.lock().unwrap().selection = Some(old.clone());
+    f.ui.set_wave_selection_active(true);
+    f.ui.set_wave_selection_preparing(true);
+    assert!(!f.c.retire_wave_source(Some(&WaveSource::capture(&f.c, &f.a))));
+    assert!(!old.cancel.load(Ordering::Acquire));
+    *f.c.latest_selection.lock().unwrap() = Some(SelectionJob {
+        id: f.b.id,
+        playback: SelectionPlayback::Silent,
+        generation: old.generation,
+        barrier: 0,
+        provider: f.c.provider(),
+    });
+    f.ui.invoke_seek_play_requested(0.4);
+    f.ui.invoke_wave_selection_committed(0.1, 0.5);
+    assert_eq!(
+        f.c.latest_selection.lock().unwrap().take().unwrap().id,
+        f.b.id
+    );
+
+    // Hold the event loop until after the click. The old source cannot be
+    // reloaded even if the worker has already posted its replacement.
+    f.c.queue_waveform(&f.b);
+    f.ui.set_audio_ready(true);
+    assert!(!f.ui.get_waveform_ready());
+    assert!(f.ui.get_wave_selection_identity().is_empty());
+    assert!(!f.ui.get_wave_selection_active());
+    assert!(!f.ui.get_wave_selection_preparing());
+    assert!(old.render_cancel.load(Ordering::Acquire));
+    assert!(old.preview_cancel.load(Ordering::Acquire));
+    assert!(f.c.slice.lock().unwrap().source.is_none());
+    assert!(!f.c.play_wave_selection());
+    let generation = f.c.selection_generation.load(Ordering::Acquire);
+    f.ui.invoke_seek_play_requested(0.4);
+    f.ui.invoke_wave_selection_committed(0.1, 0.5);
+    assert_eq!(generation, f.c.selection_generation.load(Ordering::Acquire));
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || weak.unwrap().get_waveform_ready());
+    assert!(f.ui.get_waveform_pending_path().is_empty());
+    assert!(!f.ui.get_wave_selection_active());
+    assert_eq!(
+        f.c.slice.lock().unwrap().source.as_ref().unwrap().file.id,
+        f.b.id
+    );
+    f.ui.invoke_wave_selection_committed(0.1, 0.5);
+    assert_eq!(
+        f.c.slice
+            .lock()
+            .unwrap()
+            .selection
+            .as_ref()
+            .unwrap()
+            .source
+            .file
+            .id,
+        f.b.id
+    );
+}
+
+#[test]
 fn same_source_retains_selection_new_source_invalidates_and_workers_drain() {
     isolated("child_identity_and_workers");
 }

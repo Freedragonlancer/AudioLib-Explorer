@@ -1283,6 +1283,43 @@ component WaveSelectionOverlay inherits Rectangle {
     }
 }
 
+// Paint only. The deadline changes the presentation, never the input owner.
+// Fast loads replace the retained pixels directly. Slower loads dissolve into
+// the selected row's overview, or dim the retained image when none is cached.
+component PendingWaveform inherits Rectangle {
+    in property <bool> chinese;
+    in property <bool> spectral;
+    in property <bool> has-frame;
+    in property <image> preview;
+    private property <bool> delayed: false;
+    private property <bool> has-preview: root.preview.width > 0;
+    Timer {
+        interval: 150ms;
+        running: root.has-frame && !root.delayed;
+        triggered => { root.delayed = true; }
+    }
+    opacity: !root.has-frame || root.delayed ? 1 : 0;
+    animate opacity { duration: Theme.motion-fast; easing: ease-out; }
+    background: (root.spectral ? Theme.spectral-canvas : Theme.player).with-alpha(root.has-preview || !root.has-frame ? 1 : 0.78);
+    if root.has-preview: Image {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        source: root.preview; image-fit: fill;
+        colorize: root.spectral ? #415c62 : Theme.dim;
+    }
+    Rectangle {
+        x: 5px * Theme.ui-scale; y: 4px * Theme.ui-scale;
+        width: label.preferred-width + 12px * Theme.ui-scale;
+        height: label.preferred-height + 4px * Theme.ui-scale;
+        border-radius: 3px * Theme.ui-scale;
+        background: Theme.tooltip.with-alpha(0.9);
+        label := Text {
+            text: root.chinese ? "正在加载波形…" : "Loading waveform…";
+            color: Theme.ink; font-size: Theme.font(10);
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+}
+
 component ClassicAuditionPanel inherits Rectangle {
     in property <bool> compact: false;
     in property <bool> spectral: true;
@@ -1325,6 +1362,7 @@ component ClassicAuditionPanel inherits Rectangle {
     in property <image> waveform;
     in property <bool> waveform-ready;
     in property <bool> holding-frame;
+    in property <image> waveform-preview;
     in property <float> waveform-progress: 1;
     in property <string> name;
     in property <string> info;
@@ -1538,6 +1576,11 @@ component ClassicAuditionPanel inherits Rectangle {
                     x: (root.view-start - root.shown-start) / root.shown-span * parent.width;
                     width: max(0px, (root.view-end - root.view-start) / root.shown-span * parent.width);
                 }
+                if root.holding-frame: PendingWaveform {
+                    width: parent.width; height: parent.height;
+                    chinese: root.chinese; spectral: root.spectral;
+                    has-frame: root.waveform.width > 0; preview: root.waveform-preview;
+                }
                 if root.waveform-progress > 0 && root.waveform-progress < 1: Rectangle {
                     y: 0px; height: 1px * Theme.ui-scale; width: parent.width * root.waveform-progress;
                     background: Theme.accent.with-alpha(0.55);
@@ -1700,6 +1743,7 @@ component WorkbenchAuditionPanel inherits Rectangle {
     in property <image> waveform;
     in property <bool> waveform-ready;
     in property <bool> holding-frame;
+    in property <image> waveform-preview;
     // Share of the current Waveform render that has arrived (1 when complete).
     in property <float> waveform-progress: 1;
     in property <string> name;
@@ -2033,6 +2077,12 @@ component WorkbenchAuditionPanel inherits Rectangle {
                             }
                         }
                     }
+                    if root.holding-frame: PendingWaveform {
+                        width: parent.width; height: parent.height;
+                        chinese: root.chinese; spectral: root.show-spectral;
+                        has-frame: (root.show-spectral ? root.waveform : root.waveform-mask).width > 0;
+                        preview: root.waveform-preview;
+                    }
                     // Loading: faint channel lanes. Static, so a slow analysis never keeps the
                     // window repainting every frame.
                     if root.phase == 1 && !root.waveform-ready && !root.holding-frame: Rectangle {
@@ -2263,7 +2313,8 @@ export component AuditionPanel inherits Rectangle {
     in property <image> waveform;
     in property <bool> waveform-ready;
     // Held pixels have no source identity or interaction on the new time axis.
-    private property <bool> holding-frame: !root.waveform-ready && root.waveform.width > 0;
+    in property <bool> holding-frame;
+    in property <image> waveform-preview;
     // Share of the current Waveform render that has arrived (1 when complete).
     in property <float> waveform-progress: 1;
     in property <string> name;
@@ -2365,7 +2416,8 @@ export component AuditionPanel inherits Rectangle {
         waveform: root.waveform;
         waveform-ready: root.waveform-ready;
         holding-frame: root.holding-frame;
-        waveform-progress: root.waveform-progress;
+        waveform-preview: root.waveform-preview;
+        waveform-progress: root.holding-frame ? 0 : root.waveform-progress;
         name: root.name;
         info: root.info;
         output: root.output;
@@ -2441,6 +2493,7 @@ export component AuditionPanel inherits Rectangle {
         waveform: root.waveform;
         waveform-ready: root.waveform-ready;
         holding-frame: root.holding-frame;
+        waveform-preview: root.waveform-preview;
         name: root.name;
         info: root.info;
         output: root.output;
@@ -2457,7 +2510,7 @@ export component AuditionPanel inherits Rectangle {
         state: root.state;
         error-text: root.error-text;
         buffering: root.buffering;
-        waveform-progress: root.waveform-progress;
+        waveform-progress: root.holding-frame ? 0 : root.waveform-progress;
         output-backend: root.output-backend;
         output-rate: root.output-rate;
         output-xruns: root.output-xruns;
