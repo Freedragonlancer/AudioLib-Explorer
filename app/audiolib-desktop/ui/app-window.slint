@@ -380,6 +380,29 @@ component ResultShortcutScope inherits FocusScope {
 component Label inherits Text {
     in property <int> text-module: 0; color: Theme.text(root.text-module, 1, Theme.dim); font-size: Theme.font(11); vertical-alignment: center; }
 
+// The selection owns the slot. A delayed thumbnail only repaints its contents.
+component InspectorArtwork inherits Rectangle {
+    in property <image> artwork;
+    in property <bool> ready;
+    in property <bool> compact;
+    height: (root.compact ? 76px : 160px) * Theme.ui-scale;
+    min-width: 0px;
+    if root.ready: Image {
+        width: parent.width; height: parent.height;
+        source: root.artwork; image-fit: root.compact ? cover : contain;
+    }
+    if !root.ready: Rectangle {
+        width: min(parent.width, parent.height); height: self.width;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        background: Theme.raised; border-radius: 3px * Theme.ui-scale;
+        Image {
+            width: parent.width * 0.35; height: self.width;
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            source: @image-url("icons/collection.svg"); colorize: Theme.dim;
+        }
+    }
+}
+
 // Quiet section labels pair a familiar glyph with the localized name.
 component InspectorHeading inherits HorizontalLayout {
     in property <image> icon;
@@ -1695,6 +1718,7 @@ export component AppWindow inherits Window {
     private property <length> application-footer-height: max(20px * Theme.ui-scale, Theme.font(10) + 6px * Theme.ui-scale);
     private property <bool> preparing-remote-slice: root.remote-mode && root.wave-selection-active && root.wave-selection-preparing;
     private property <string> application-status-text: root.drag-preparing && root.drag-progress != "" ? root.drag-progress
+        : root.library-busy && root.single-label-write ? (root.chinese ? "正在保存收藏标签…" : "Saving favorite label…")
         : root.preparing-remote-slice ? (root.chinese ? "正在准备 WAV 切片，首次拖出可能需要几秒" : "Preparing WAV slice. The first drag may take a few seconds.")
         : root.remote-audition-status != "" ? root.remote-audition-status
         : root.audio-buffering-status != "" ? root.audio-buffering-status
@@ -2312,6 +2336,7 @@ export component AppWindow inherits Window {
     in property <string> result-summary: "";
     // Fast queries finish before an intermediate heading would be useful.
     // The actual search state (commands and cancellation) stays immediate.
+    in property <bool> label-refresh: false;
     private property <bool> show-search-progress: false;
     search-progress-delay := Timer {
         running: false; interval: 100ms;
@@ -2321,7 +2346,7 @@ export component AppWindow inherits Window {
         root.show-search-progress = false;
         search-progress-delay.running = root.searching;
     }
-    private property <string> result-heading: root.show-search-progress || (root.searching && root.result-summary == "") ? (root.chinese ? "正在检索…" : "Searching…") : root.result-summary;
+    private property <string> result-heading: (root.show-search-progress && !root.label-refresh) || (root.searching && root.result-summary == "") ? (root.chinese ? "正在检索…" : "Searching…") : root.result-summary;
     in property <string> status: "";
     // Selection-owned remote waits survive unrelated search/sync status updates.
     in property <string> remote-audition-status: "";
@@ -2550,6 +2575,7 @@ export component AppWindow inherits Window {
     // Slint has no "image is empty" test here, so the controller publishes readiness.
     in property <bool> album-cover-ready: false;
     in-out property <bool> artwork-enabled: true;
+    private property <bool> inspector-artwork: root.artwork-enabled && root.selected-album-id != "";
     in property <bool> artwork-busy: false;
     in property <string> artwork-message: "";
     in property <string> artwork-cache-stats: "";
@@ -2586,6 +2612,8 @@ export component AppWindow inherits Window {
     in property <bool> metadata-writes-blocked: false;
     in property <bool> selected-missing: false;
     in property <bool> library-busy: false;
+    in property <bool> single-label-write: false;
+    private property <bool> modal-library-busy: root.library-busy && !root.single-label-write;
     in property <string> library-operation-stage: "";
     in property <bool> file-choice-busy: false;
     in-out property <bool> library-visible: false;
@@ -5092,14 +5120,8 @@ main-scroll := ScrollView {
                                 title: root.chinese ? "目录评分" : "Folder rating";
                                 rating: root.file-folder-rating;
                             }
-                            // Embedded cover; hidden while the file declares none.
-                            Image {
-                                visible: root.artwork-enabled && root.album-cover-ready;
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                height: root.artwork-enabled && root.album-cover-ready ? 160px * Theme.ui-scale : 0px;
-                                image-fit: contain;
-                                source: root.album-cover;
+                            if root.inspector-artwork: InspectorArtwork {
+                                horizontal-stretch: 1; artwork: root.album-cover; ready: root.album-cover-ready;
                             }
                             if root.selected-missing: VerticalLayout { spacing: 6px * Theme.ui-scale;
                                 Text { text: root.chinese ? "原位置找不到此文件。选择移动或改名后的 WAV，保留已有标注。" : "File missing at its original location. Locate the moved or renamed WAV to keep its annotations."; color: Theme.text(3, 8, Theme.warning); font-size: Theme.font(11); wrap: word-wrap; }
@@ -5183,7 +5205,7 @@ main-scroll := ScrollView {
             compact: root.short-layout; spectral: root.peak-mode == 1;
             play-on-single-click: root.audition-play-on-single-click;
             chinese: root.chinese; ready: root.audio-ready && !root.selected-missing && !root.library-busy;
-            missing: root.selected-missing; busy: root.library-busy;
+            missing: root.selected-missing; busy: root.modal-library-busy;
             state: root.playback-state; error-text: root.playback-error; buffering: root.playback-buffering;
             waveform-progress: root.waveform-progress;
             output-backend: root.output-backend; output-rate: root.output-rate; output-xruns: root.output-xruns;
@@ -6002,10 +6024,13 @@ main-scroll := ScrollView {
                         property <string> displayed-id: root.selected-id;
                         changed displayed-id => { if Theme.modern-style { if !root.task-restoring { self.viewport-y = 0px; } } }
                         VerticalLayout { spacing: 10px * Theme.ui-scale; padding-right: root.vertical-scrollbar-inset; alignment: start;
-                            if root.selected-album != "" || (root.artwork-enabled && root.album-cover-ready): HorizontalLayout { height: root.artwork-enabled && root.album-cover-ready ? 80px * Theme.ui-scale : 36px * Theme.ui-scale; spacing: 12px * Theme.ui-scale;
-                                Image { visible: root.artwork-enabled && root.album-cover-ready; width: root.artwork-enabled && root.album-cover-ready ? 76px * Theme.ui-scale : 0px; height: 76px * Theme.ui-scale; image-fit: cover; source: root.album-cover; }
-                                VerticalLayout { alignment: center; spacing: 5px * Theme.ui-scale;
-                                    Text { text: root.selected-album; color: Theme.text(3, 0, Theme.ink); font-size: Theme.font(15); font-weight: 500; wrap: word-wrap; overflow: elide; }
+                            if root.selected-album != "" || root.inspector-artwork: HorizontalLayout {
+                                height: (root.inspector-artwork ? 80px : 36px) * Theme.ui-scale; spacing: 12px * Theme.ui-scale;
+                                if root.inspector-artwork: InspectorArtwork {
+                                    compact: true; width: self.height; artwork: root.album-cover; ready: root.album-cover-ready;
+                                }
+                                VerticalLayout { alignment: center; spacing: 5px * Theme.ui-scale; horizontal-stretch: 1; min-width: 0px;
+                                    Text { min-width: 0px; max-height: (root.inspector-artwork ? 50px : 18px) * Theme.ui-scale; text: root.selected-album; color: Theme.text(3, 0, Theme.ink); font-size: Theme.font(15); font-weight: 500; wrap: word-wrap; overflow: elide; }
                                     Label { text-module: 3; text: root.remote-mode ? (root.chinese ? "服务器音效库" : "Server library") : (root.chinese ? "本地音效库" : "Local library"); font-size: Theme.font(12); }
                                 }
                             }
@@ -6129,7 +6154,7 @@ main-scroll := ScrollView {
             compact: root.short-layout; spectral: root.peak-mode == 1;
             play-on-single-click: root.audition-play-on-single-click;
             chinese: root.chinese; ready: root.audio-ready && !root.selected-missing && !root.library-busy;
-            missing: root.selected-missing; busy: root.library-busy;
+            missing: root.selected-missing; busy: root.modal-library-busy;
             state: root.playback-state; error-text: root.playback-error; buffering: root.playback-buffering;
             waveform-progress: root.waveform-progress;
             output-backend: root.output-backend; output-rate: root.output-rate; output-xruns: root.output-xruns;
@@ -8910,7 +8935,9 @@ main-scroll := ScrollView {
         }
         }
     }
-    if root.library-busy && !((root.ds-syncing || root.ds-applying) && root.library-visible): Rectangle { background: Theme.overlay;
+    // Keep the same input barrier during a label write without dimming the list.
+    if root.library-busy && root.single-label-write: TouchArea { mouse-cursor: wait; }
+    if root.modal-library-busy && !((root.ds-syncing || root.ds-applying) && root.library-visible): Rectangle { background: Theme.overlay;
         TouchArea { }
         Rectangle { width: 410px * Theme.ui-scale; height: 135px * Theme.ui-scale; x: (parent.width - self.width)/2; y: (parent.height - self.height)/2; background: Theme.panel; border-radius: 9px * Theme.ui-scale; border-width: 1px; border-color: Theme.border;
             Text { x: 20px * Theme.ui-scale; width: parent.width - 40px * Theme.ui-scale; height: root.repair-busy ? parent.height - 46px * Theme.ui-scale : parent.height; text: root.scan-browse-busy || root.file-choice-busy ? (root.chinese ? "请在弹出的文件窗口中完成选择…" : "Complete your selection in the file picker…") : root.library-operation-stage != "" ? root.library-operation-stage : (root.chinese ? "正在处理音效库操作…\n请稍候。" : "Working on the library…\nPlease wait."); color: Theme.text(5, 0, Theme.ink); horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
