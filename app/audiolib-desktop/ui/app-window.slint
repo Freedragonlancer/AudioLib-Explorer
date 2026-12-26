@@ -2709,10 +2709,23 @@ export component AppWindow inherits Window {
     callback waveform-wheel-zoom-requested(float,float);
     callback waveform-pan-requested(float);
     callback peak-style-requested();
-    in property <image> waveform-image;
+    in-out property <image> waveform-image;
     // Studio uses an alpha mask so its played range can be recolored without
     // changing the default Waveform or spectral frequency data.
-    in property <image> waveform-mask;
+    in-out property <image> waveform-mask;
+    // Keep a completed frame across fast switches. Repeated selections share
+    // the same deadline, so a stalled request cannot leave stale pixels behind.
+    private property <image> empty-waveform;
+    Timer {
+        interval: 150ms;
+        running: !root.waveform-ready && root.waveform-image.width > 0;
+        triggered => {
+            if !root.waveform-ready {
+                root.waveform-image = root.empty-waveform;
+                root.waveform-mask = root.empty-waveform;
+            }
+        }
+    }
     in property <string> playback-path: "";
     callback locate-playing-requested();
     // A viewport-only restore during a workbench switch or jump keeps the same source.

@@ -7196,18 +7196,21 @@ impl Controller {
         });
         if new_source {
             let duration = file.duration;
-            post(self.ui.clone(), move |ui| {
+            let begin = move |ui: AppWindow| {
                 if cancel.load(Ordering::Acquire) {
                     return;
                 }
                 if initial_remote || changed || !ui.get_waveform_ready() {
-                    ui.set_waveform_ready(false);
-                    ui.set_waveform_progress(if initial_remote { 0.0 } else { 1.0 });
-                    ui.set_waveform_image(Image::default());
-                    ui.set_waveform_mask(Image::default());
-                    publish_wave_target(&ui, view, duration);
+                    begin_waveform_load(&ui, view, duration, initial_remote);
                 }
-            });
+            };
+            // Retire interaction in the same UI turn as the new inspector.
+            // External playback discovery can also queue from a worker.
+            if let Some(ui) = self.ui.upgrade() {
+                begin(ui);
+            } else {
+                post(self.ui.clone(), begin);
+            }
         }
         self.waveform_wake.notify_one();
     }
@@ -10153,6 +10156,15 @@ fn output_route(status: &audiolib_audio::PlaybackStatus) -> (&'static str, Strin
         format!("{khz:.1} kHz")
     };
     (backend, rate)
+}
+
+/// Retire the previous source immediately. Slint keeps only its pixels for a
+/// bounded transition, until the first current frame or the loading hint.
+pub(crate) fn begin_waveform_load(ui: &AppWindow, view: WaveView, duration: f64, remote: bool) {
+    ui.set_waveform_ready(false);
+    ui.set_waveform_progress(if remote { 0.0 } else { 1.0 });
+    ui.set_waveform_info("".into());
+    publish_wave_target(ui, view, duration);
 }
 
 /// Publish the source range, zoom and ruler for the visible Waveform frame.
