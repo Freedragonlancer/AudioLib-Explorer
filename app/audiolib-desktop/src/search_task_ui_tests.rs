@@ -1056,6 +1056,16 @@ fn ai_selected_model_hint_tracks_saved_selection_without_covering_controls() {
                         )
                         .next()
                         .expect("At least one task remains visible beside the model hint");
+                        let tab_center =
+                            first_tab.absolute_position().y + first_tab.size().height / 2.0;
+                        for control in [&hint, &restore] {
+                            let center =
+                                control.absolute_position().y + control.size().height / 2.0;
+                            assert!(
+                                (center - tab_center).abs() < 1.0,
+                                "Collapsed AI controls must align with the task row"
+                            );
+                        }
                         assert!(
                             first_tab.size().width > restore.size().width,
                             "Model captions must leave a readable task, even at large UI scale"
@@ -1099,6 +1109,17 @@ fn ai_selected_model_hint_tracks_saved_selection_without_covering_controls() {
                 let description = offline.accessible_description().unwrap();
                 assert!(description.contains(if chinese { "离线" } else { "offline" }));
                 assert!(!description.contains("deepseek"));
+                let row_y = offline.absolute_position().y;
+                ui.set_ai_settings(true);
+                settle();
+                assert_eq!(offline.absolute_position().y, row_y);
+                ui.set_scanning(true);
+                settle();
+                if modern {
+                    assert_eq!(offline.absolute_position().y, row_y);
+                } else {
+                    assert!(offline.absolute_position().y > row_y);
+                }
                 let actions = Rc::new(RefCell::new(Vec::new()));
                 let recorded = actions.clone();
                 ui.on_ai_action(move |kind, index| recorded.borrow_mut().push((kind, index)));
