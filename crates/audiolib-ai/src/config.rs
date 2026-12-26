@@ -179,6 +179,63 @@ impl RequestMode {
     }
 }
 
+/// Bounded generation budget, including reasoning where charged by the model.
+pub const DEFAULT_OUTPUT_TOKENS: u32 = 16_384;
+/// Minimum selectable budget for a structured response.
+pub const MIN_OUTPUT_TOKENS: u32 = 512;
+/// Per-attempt ceiling, also enforced by the relay.
+pub const MAX_OUTPUT_TOKENS: u32 = 32768;
+
+/// Explicit effort is opt-in for compatible Chat and Responses models.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    #[default]
+    Auto,
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+impl ReasoningEffort {
+    /// Matches the bilingual desktop selector.
+    pub fn index(self) -> i32 {
+        self as i32
+    }
+
+    /// Reject unknown choices instead of changing a provider request.
+    pub fn from_index(index: i32) -> Result<Self> {
+        [Self::Auto, Self::None, Self::Low, Self::Medium, Self::High]
+            .get(index as usize)
+            .copied()
+            .ok_or(AiError::Invalid)
+    }
+}
+
+/// Non-secret, per-profile generation controls. Missing fields use safe defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GenerationOptions {
+    pub max_output_tokens: u32,
+    pub reasoning_effort: ReasoningEffort,
+}
+
+impl Default for GenerationOptions {
+    fn default() -> Self {
+        Self {
+            max_output_tokens: DEFAULT_OUTPUT_TOKENS,
+            reasoning_effort: ReasoningEffort::Auto,
+        }
+    }
+}
+
+impl GenerationOptions {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Non-secret provider configuration; credentials are stored separately.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -190,6 +247,8 @@ pub struct Profile {
     pub model: String,
     pub credential_ref: String,
     pub timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "GenerationOptions::is_default")]
+    pub generation: GenerationOptions,
     #[serde(default)]
     pub request_mode: RequestMode,
     /// Accepted only when reading older profiles; no local quota is enforced.
@@ -213,6 +272,7 @@ impl Default for Profile {
             model: String::new(),
             credential_ref: uuid::Uuid::new_v4().to_string(),
             timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
+            generation: GenerationOptions::default(),
             request_mode: RequestMode::Client,
             max_requests_per_month: 0,
             subscription: false,
@@ -244,6 +304,9 @@ impl Profile {
         }
         if !(MIN_TIMEOUT_SECONDS..=MAX_TIMEOUT_SECONDS).contains(&self.timeout_seconds) {
             return Err(AiError::InvalidConfig(ConfigField::Timeout));
+        }
+        if !(MIN_OUTPUT_TOKENS..=MAX_OUTPUT_TOKENS).contains(&self.generation.max_output_tokens) {
+            return Err(AiError::InvalidConfig(ConfigField::OutputTokens));
         }
         if self.protocol == Protocol::OpenAiOfficial
             && self.base_url != OPENAI_OFFICIAL_BASE_URL
@@ -552,6 +615,41 @@ mod tests {
         assert_eq!(RequestMode::from_index(1).unwrap().index(), 1);
         assert!(RequestMode::from_index(2).is_err());
         assert!(RequestMode::from_index(-1).is_err());
+    }
+
+    #[test]
+    fn generation_options_preserve_legacy_profiles_and_reject_invalid_limits() {
+        let mut p = Profile {
+            model: "owned-model".into(),
+            ..Default::default()
+        };
+        let legacy = serde_json::to_value(&p).unwrap();
+        assert!(legacy.get("generation").is_none());
+        p = serde_json::from_value(legacy).unwrap();
+        assert_eq!(p.generation.max_output_tokens, 16_384);
+        assert_eq!(p.generation.reasoning_effort, ReasoningEffort::Auto);
+        for limit in [512, 4096, 16384, 32768] {
+            p.generation.max_output_tokens = limit;
+            p.validate_request().unwrap();
+        }
+        for index in 0..=4 {
+            let effort = ReasoningEffort::from_index(index).unwrap();
+            assert_eq!(effort.index(), index);
+            p.generation.reasoning_effort = effort;
+            assert_eq!(
+                serde_json::from_value::<Profile>(serde_json::to_value(&p).unwrap()).unwrap(),
+                p
+            );
+        }
+        assert!(ReasoningEffort::from_index(-1).is_err());
+        assert!(ReasoningEffort::from_index(5).is_err());
+        for limit in [0, 511, 32769, u32::MAX] {
+            p.generation.max_output_tokens = limit;
+            assert!(matches!(
+                p.validate_request(),
+                Err(AiError::InvalidConfig(ConfigField::OutputTokens))
+            ));
+        }
     }
 
     #[test]

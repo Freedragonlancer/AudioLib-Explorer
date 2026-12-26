@@ -2,7 +2,10 @@
 //! Bounded AudioLib server relay contract. Credentials are transient request data.
 use crate::{
     AiError, Result,
-    config::{ApiKey, Profile, Protocol, valid_model_id, validate_guidance, validate_session},
+    config::{
+        ApiKey, GenerationOptions, Profile, Protocol, valid_model_id, validate_guidance,
+        validate_session,
+    },
     jev,
     provider::{self, Output},
 };
@@ -17,6 +20,8 @@ pub struct RelayProfile {
     pub base_url: String,
     pub model: String,
     pub timeout_seconds: u64,
+    #[serde(default, skip_serializing_if = "GenerationOptions::is_default")]
+    pub generation: GenerationOptions,
 }
 
 impl From<&Profile> for RelayProfile {
@@ -32,6 +37,7 @@ impl From<&Profile> for RelayProfile {
             base_url: profile.base_url.clone(),
             model: profile.model.clone(),
             timeout_seconds: profile.timeout_seconds,
+            generation: profile.generation,
         }
     }
 }
@@ -44,6 +50,7 @@ impl RelayProfile {
             base_url: self.base_url.clone(),
             model: self.model.clone(),
             timeout_seconds: self.timeout_seconds,
+            generation: self.generation,
             ..Default::default()
         }
     }
@@ -116,7 +123,10 @@ impl RelayRequest {
         // Enforce the fixed official endpoint before mapping its local identity.
         profile.validate_discovery_request()?;
         let request = Self {
-            profile: profile.into(),
+            profile: RelayProfile {
+                generation: GenerationOptions::default(),
+                ..profile.into()
+            },
             operation: RelayOperation::Models,
             api_key: key.expose().into(),
         };
@@ -209,6 +219,7 @@ pub enum RelayFailure {
     Transport,
     Timeout { seconds: u64 },
     Http { status: u16 },
+    Truncated,
     Response,
     Uncertain,
 }
@@ -221,6 +232,7 @@ enum RelayFailureWire {
     Transport {},
     Timeout { seconds: u64 },
     Http { status: u16 },
+    Truncated {},
     Response {},
     Uncertain {},
 }
@@ -233,6 +245,7 @@ impl From<RelayFailureWire> for RelayFailure {
             RelayFailureWire::Transport {} => Self::Transport,
             RelayFailureWire::Timeout { seconds } => Self::Timeout { seconds },
             RelayFailureWire::Http { status } => Self::Http { status },
+            RelayFailureWire::Truncated {} => Self::Truncated,
             RelayFailureWire::Response {} => Self::Response,
             RelayFailureWire::Uncertain {} => Self::Uncertain,
         }
@@ -247,6 +260,7 @@ impl From<AiError> for RelayFailure {
             AiError::Transport => Self::Transport,
             AiError::Timeout(seconds) => Self::Timeout { seconds },
             AiError::Http(status) => Self::Http { status },
+            AiError::Truncated => Self::Truncated,
             AiError::Uncertain => Self::Uncertain,
             _ => Self::Response,
         }
@@ -266,6 +280,7 @@ impl RelayFailure {
                 AiError::Timeout(seconds)
             }
             Self::Http { status } if (400..=599).contains(&status) => AiError::Http(status),
+            Self::Truncated => AiError::Truncated,
             Self::Uncertain => AiError::Uncertain,
             _ => AiError::Response,
         }
@@ -469,6 +484,36 @@ mod tests {
         let mut unknown = value;
         unknown["library_id"] = serde_json::json!("local-library");
         assert!(serde_json::from_value::<RelayRequest>(unknown).is_err());
+    }
+
+    #[test]
+    fn generation_controls_are_bounded_and_truncation_survives_relay() {
+        let mut p = profile();
+        let key = ApiKey::default();
+        p.generation.max_output_tokens = 16384;
+        p.generation.reasoning_effort = crate::config::ReasoningEffort::Low;
+        let models = serde_json::to_value(RelayRequest::models(&p, &key).unwrap()).unwrap();
+        assert!(models["profile"].get("generation").is_none());
+        let request =
+            RelayRequest::generate(&p, &key, "wind", false, DEFAULT_PROMPT, "session").unwrap();
+        let mut wire = serde_json::to_value(request).unwrap();
+        let decoded: RelayRequest = serde_json::from_value(wire.clone()).unwrap();
+        decoded.validate().unwrap();
+        assert_eq!(decoded.profile.to_profile().generation, p.generation);
+        wire["profile"]["generation"]["max_output_tokens"] = 32769.into();
+        assert!(
+            serde_json::from_value::<RelayRequest>(wire)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        let error = RelayResponse::from_output(Err(AiError::Truncated));
+        let reply: RelayResponse =
+            serde_json::from_slice(&serde_json::to_vec(&error).unwrap()).unwrap();
+        assert!(matches!(
+            reply.into_output(&p, "wind", false),
+            Err(AiError::Truncated)
+        ));
     }
 
     #[test]

@@ -57,6 +57,7 @@ fn approved_identities(config: &ServerConfig) -> anyhow::Result<HashSet<String>>
             base_url: upstream.base_url.clone(),
             model: String::new(),
             timeout_seconds: 180,
+            generation: Default::default(),
         })
         .map_err(|_| anyhow::anyhow!("ai_upstreams contains an invalid protocol or base URL"))?;
         if !identities.insert(identity) {

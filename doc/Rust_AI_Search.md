@@ -29,6 +29,12 @@ Skill 页底部的“打开本地文件夹”可一键在资源管理器／Finde
 
 新供应商的默认超时为 180 秒，高级选项允许 2–600 秒。已有配置保留原来的超时值；慢模型若仍使用旧的 15 秒设置，应显式提高后保存配置。到达请求全局期限时，提示包含本次配置的秒数和高级选项入口；连接失败与超时分别报告，不自动重试。
 
+在“设置 → AI 智能搜索 → 供应商 → 高级选项”中按配置调整生成参数。测试调用采用当前草稿，正式生成和 CLI 配置模式使用保存值。旧配置缺少生成参数时采用默认值。保存自定义值后，旧版客户端可能无法读取新增字段。若要回退，请先将所有配置恢复为 16384 和自动并保存。
+
+- **输出上限**默认 16384 tokens，可设 512–32768。点“×2”增加余量，接近上界时点“最大”设为 32768。Jev 使用固定决策协议，不显示此项。供应商可能有更低的上限，提高上限可能增加等待和费用。部分模型会把推理和最终 JSON 合并计数。成功测试或生成时，如供应商报告了输出用量，状态栏显示本次用量和相对请求上限的剩余量。未收到用量时不估算。旧转发协议无法确认上限时只显示用量。
+- **推理强度**可选自动、关闭、低、中、高。适用于 Chat、Responses、OpenAI 官方、OpenCode Go 和 Magpie，实际支持的档位依模型而定。[Chat 参数](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)使用 `reasoning_effort`，[Responses 参数](https://developers.openai.com/api/reference/resources/responses/methods/create)使用 `reasoning.effort`。不支持这些档位的协议隐藏该选项。切换协议会重置为自动。
+- 若模型明确报告输出达到上限，应用丢弃截断结果并提示调高上限或降低推理强度。保存后手动重试。不会自动发起第二次付费调用，也不会放宽 JSON、来源和音库命中校验。
+
 高级选项的“AI 请求模式”按供应商配置保存，默认“客户端”，由本机直连供应商。选择“服务器”后，获取模型、测试调用和生成都由已配置的 AudioLib 音库服务器转发；本地音库模式使用最近使用的服务器连接，不切换音库或启动快照同步。供应商密钥作为单次请求数据发给该服务器，不在服务器保存。服务器连接必须配置访问令牌；缺少连接、认证失败、旧服务器不支持或地址未获允许均明确报错，不自动直连。本地词表始终离线。
 
 服务器需升级到包含 AI 转发接口的版本，并在 TOML 配置中明确允许供应商的协议和 Base URL；空列表默认禁用。示例见 [AI 转发 HTTP 契约](api/README.md#12-ai-请求转发)。服务器上的 `127.0.0.1` 指服务器自身；局域网 Magpie 应填写服务器能访问的网关地址。客户端和服务器均验证有界响应与出处，最终命中核验仍在当前音库执行。月请求上限和订阅计划字段已移除；旧配置可读取，旧上限不再限制调用。
@@ -59,7 +65,7 @@ Skill 页底部的“打开本地文件夹”可一键在资源管理器／Finde
 
 模型列表来自供应商实时返回，允许手填模型 ID；不把研究时价格、型号或账户余额硬编码。兼容接口需支持 JSON mode；不兼容时明确返回错误，没有无声降级或换供应商。普通产品订阅不自动等同于 API 权限。
 
-“OpenAI 官方”入口在 `v1.0.3` 发布后新增，已发布的 `v1.0.3` 仍使用原有两种 OpenAI 接口选项。新入口使用固定官方地址和 Responses 接口。选择支持 Responses 结构化输出的文本模型；获取列表成功只证明列表请求可用，实际模型权限、输出能力及额度仍由“测试模型调用”和生成分别验证。该入口不增加输出预算、自动重试或自动更换模型。接口依据见 [Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses) 和 [结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)。
+“OpenAI 官方”入口在 `v1.0.3` 发布后新增，已发布的 `v1.0.3` 仍使用原有两种 OpenAI 接口选项。新入口使用固定官方地址和 Responses 接口。选择支持 Responses 结构化输出的文本模型；获取列表成功只证明列表请求可用，实际模型权限、输出能力及额度仍由“测试模型调用”和生成分别验证。该入口使用当前配置的输出上限，不自动重试或更换模型。接口依据见 [Responses](https://developers.openai.com/api/docs/guides/migrate-to-responses) 和 [结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)。
 
 已有 Chat／Responses／其他供应商配置不自动转换；新增官方配置与原配置分别保存，切换协议继续要求重新输入密钥。新配置保留本机直连默认值，也可显式选择服务器转发；转发仍使用既有 `responses` 请求合同。新官方类型需要支持该入口的客户端，旧版客户端不会识别其本地配置类型；回退前应由新版客户端处理该配置并保留原文件备份。
 
@@ -83,7 +89,7 @@ Jev 接收全部 19 个配方，以及从公开参考数据召回的最多 24 �
 
 OpenCode Go 使用已订阅工作区的 Console 个人 API Key；模型列表请求为 `/inference/go/v1/models`，生成请求为 `/inference/go/openai/v1/chat/completions`。亦接受 SDK 示例中的 `/inference/go/openai/v1` Base URL，以及 `opencode-go/<model-id>` 名称，发送前只规范路径和模型前缀，不改变凭据所属主机。旧 `go_use_authorized` 字段保留以读取既有配置，不再作为客户端请求门槛。用户报告的“用途尚未确认”来自这个本地门槛，并非供应商返回的认证失败。
 
-当前 beta 对 Go 渠道的 `deepseek-*` 模型发送网关兼容参数 `reasoning_effort: "none"`；DeepSeek 官方直连继续使用原生 `thinking: {"type":"disabled"}`。两者分别用于关闭短 JSON 关键词请求的推理，其他 Go 模型不添加该参数。此调整不能证明所有 `Transport/timeout` 都由模型推理导致。接口和账户要求见 [Go 官方说明](https://opencode.ai/docs/console/go/)，直连开关见 [DeepSeek thinking 文档](https://api-docs.deepseek.com/guides/thinking_mode/)。
+自动档在 Go 渠道对 `gemini-4-argon` 使用低推理强度，对 `deepseek-*` 使用关闭，其他模型让供应商决定。手动选择档位可覆盖 Go 自动策略。DeepSeek 官方直连继续使用原生 `thinking: {"type":"disabled"}`。此调整不能证明所有 `Transport/timeout` 都由模型推理导致。接口和账户要求见 [Go 官方说明](https://opencode.ai/docs/console/go/)，直连开关见 [DeepSeek thinking 文档](https://api-docs.deepseek.com/guides/thinking_mode/)。
 
 官方将 Go 定位为编码 Agent 服务，本应用如实声明 AudioLib User-Agent 和稳定的 `x-opencode-session`，不伪装为 OpenCode。供应商是否接受音效检索请求仍由其规则和账户权限决定；应用不购买、续费、取消订阅或修改额外付费选项。依据：[Go 官方配置](https://opencode.ai/docs/console/go/)、[Inference API 认证](https://opencode.ai/docs/console/api/inference/)。
 

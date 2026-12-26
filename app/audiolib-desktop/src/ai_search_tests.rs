@@ -381,6 +381,8 @@ fn child_unsaved_provider() {
     ui.set_ai_profile_name("Retained draft".into());
     ui.set_ai_model("draft-model".into());
     ui.set_ai_key("owned-unsaved-key".into());
+    ui.set_ai_max_output_tokens(8192);
+    ui.set_ai_reasoning_effort(2);
     // Real ComboBox binding writes the requested index before its callback.
     ui.set_ai_provider_index(0);
     ui.invoke_ai_action(4, 0);
@@ -389,6 +391,8 @@ fn child_unsaved_provider() {
     ui.set_ai_provider_index(2);
     ui.invoke_ai_action(4, 2);
     assert_eq!(ui.get_ai_profile_name(), "Retained draft");
+    assert_eq!(ui.get_ai_max_output_tokens(), 8192);
+    assert_eq!(ui.get_ai_reasoning_effort(), 2);
     assert_eq!(ui.get_ai_model(), "draft-model");
     assert_eq!(ui.get_ai_key(), "owned-unsaved-key");
     ui.invoke_ai_action(1, 0);
@@ -418,6 +422,8 @@ fn child_unsaved_provider() {
     assert_eq!(ui.get_ai_provider_index(), 2);
     assert!(ui.get_ai_model().is_empty());
     assert!(ui.get_ai_key().is_empty());
+    assert_eq!(ui.get_ai_max_output_tokens(), 16_384);
+    assert_eq!(ui.get_ai_reasoning_effort(), 0);
     ui.set_ai_profile_name("New saved profile".into());
     ui.set_ai_model("new-model".into());
     ui.invoke_ai_action(8, 0);
@@ -753,6 +759,73 @@ fn child_provider_timeout_notice() {
 }
 
 #[test]
+fn go_truncated_search_recovers_after_saving_more_headroom() {
+    isolated("ai_search::child_go_output_headroom");
+}
+
+#[test]
+#[ignore = "runs in an owned isolated child"]
+fn child_go_output_headroom() {
+    use audiolib_ai::config::Protocol;
+    let fixture = fixture();
+    let ui = &fixture.ui;
+    seed_owned_ai_terms(&fixture, &["riser", "spell cast", "blade scrape"]);
+    search(&fixture, "", 4);
+    let (endpoint, requests, worker) = owned_ai_error_server(vec![
+        (
+            200,
+            r#"{"choices":[{"finish_reason":"length","message":{"content":"{"}}]}"#,
+            None,
+        ),
+        (
+            200,
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"{\"schema_version\":1,\"intent\":\"sword\",\"queries\":[{\"text\":\"riser\",\"kind\":\"layer\",\"layer\":\"build\",\"reason\":\"rise\",\"source_ids\":[],\"cat_ids\":[]},{\"text\":\"spell cast\",\"kind\":\"main\",\"layer\":\"direct\",\"reason\":\"cast\",\"source_ids\":[],\"cat_ids\":[]}],\"cautions\":[]}"}}],"usage":{"completion_tokens":618}}"#,
+            None,
+        ),
+    ]);
+    ui.invoke_ai_action(22, 0);
+    wait_for(ui, |ui| !ui.get_ai_busy());
+    ui.invoke_ai_action(9, 0);
+    ui.set_ai_protocol(Protocol::OpenCodeGo.index());
+    ui.invoke_ai_action(12, Protocol::OpenCodeGo.index());
+    ui.set_ai_endpoint(endpoint.into());
+    ui.set_ai_model("gemini-4-argon".into());
+    ui.set_ai_key("owned-key".into());
+    ui.set_ai_max_output_tokens(1800);
+    ui.invoke_ai_action(8, 0);
+    wait_for(ui, |ui| !ui.get_ai_busy());
+    ui.set_ai_layers(true);
+    ui.set_ai_prompt("巨剑技能起手cast的音效设计".into());
+    ui.invoke_ai_action(2, 0);
+    wait_for(ui, |ui| !ui.get_ai_busy());
+    assert!(ui.get_ai_error());
+    assert_eq!(ui.get_ai_quick_rows().row_count(), 0);
+    let first = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(first["max_tokens"], 1800);
+    assert_eq!(first["reasoning_effort"], "low");
+    assert!(requests.try_recv().is_err());
+    ui.set_ai_max_output_tokens(8192);
+    ui.set_ai_reasoning_effort(3);
+    ui.invoke_ai_action(8, 0);
+    wait_for(ui, |ui| !ui.get_ai_busy());
+    ui.invoke_ai_action(2, 0);
+    wait_for(ui, |ui| !ui.get_ai_busy());
+    assert!(!ui.get_ai_error(), "{}", ui.get_ai_status());
+    let second = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(second["max_tokens"], 8192);
+    assert_eq!(second["reasoning_effort"], "medium");
+    assert_eq!(ui.get_ai_quick_rows().row_count(), 2);
+    assert!(
+        ui.get_ai_quick_rows()
+            .iter()
+            .any(|row| row.text == "spell cast" && !row.is_layer)
+    );
+    assert!(ui.get_ai_status().contains("7574"));
+    worker.join().unwrap();
+    finish(&fixture);
+}
+
+#[test]
 fn ai_server_mode_forwards_models_probes_and_generation_without_switching_library() {
     isolated("ai_search::child_ai_server_mode");
 }
@@ -850,6 +923,13 @@ fn child_ai_server_mode() {
                 assert!(guidance.contains("Custom relay sound design role"));
             }
             assert_eq!(request.profile.timeout_seconds, 180);
+            if matches!(index, 1 | 2) {
+                assert_eq!(request.profile.generation.max_output_tokens, 8192);
+                assert_eq!(
+                    request.profile.generation.reasoning_effort,
+                    audiolib_ai::config::ReasoningEffort::Low
+                );
+            }
             let response = if index == 0 {
                 assert!(head.starts_with("POST /api/v1/ai/models "));
                 RelayResponse::from_models(Ok(vec!["owned-model".into()]))
@@ -885,6 +965,8 @@ fn child_ai_server_mode() {
     assert_eq!(ui.get_ai_request_mode(), 0);
     assert_eq!(ui.get_ai_timeout(), 180);
     ui.set_ai_request_mode(1);
+    ui.set_ai_max_output_tokens(8192);
+    ui.set_ai_reasoning_effort(2);
     ui.set_ai_endpoint(provider_url.into());
     ui.set_ai_key("owned-provider-key".into());
     ui.invoke_ai_action(11, 0);
@@ -898,9 +980,18 @@ fn child_ai_server_mode() {
     ui.invoke_ai_action(17, 0);
     wait_for(ui, |ui| !ui.get_ai_busy());
     assert!(!ui.get_ai_error(), "{}", ui.get_ai_status());
+    assert!(ui.get_ai_status().contains("8189"));
     ui.invoke_ai_action(8, 0);
     wait_for(ui, |ui| !ui.get_ai_busy());
     let stored = ProfileStore::open(&root).unwrap();
+    assert_eq!(
+        stored.selected().unwrap().generation.max_output_tokens,
+        8192
+    );
+    assert_eq!(
+        stored.selected().unwrap().generation.reasoning_effort,
+        audiolib_ai::config::ReasoningEffort::Low
+    );
     assert_eq!(stored.selected().unwrap().request_mode, RequestMode::Server);
     drop(stored);
     ui.invoke_ai_action(31, 0);
@@ -3369,6 +3460,11 @@ fn child_failure_notices() {
         (401, "{\"error\":\"owned-private-server-body\"}", None),
         (200, "{\"unexpected\":\"owned-private-server-body\"}", None),
         (403, "{\"error\":\"owned-private-server-body\"}", None),
+        (
+            200,
+            r#"{"choices":[{"finish_reason":"length","message":{"content":"owned-private"}}]}"#,
+            None,
+        ),
         (0, "", None),
         (403, "{}", Some((cancel_accepted, cancel_release))),
         (500, "{}", Some((stale_accepted, stale_release))),
@@ -3386,6 +3482,7 @@ fn child_failure_notices() {
         (2, "401"),
         (11, "model list"),
         (17, "403"),
+        (2, "truncated"),
         (17, "Connection failed"),
     ] {
         ui.invoke_ai_action(action, 0);

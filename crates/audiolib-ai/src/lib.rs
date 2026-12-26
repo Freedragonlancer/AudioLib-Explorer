@@ -22,6 +22,8 @@ pub enum ConfigField {
     Name,
     #[error("request timeout")]
     Timeout,
+    #[error("output token limit")]
+    OutputTokens,
     #[error("API key")]
     Key,
     #[error("profile identity")]
@@ -51,6 +53,9 @@ pub enum AiError {
     Timeout(u64),
     #[error("AI service returned HTTP {0}")]
     Http(u16),
+    /// The model explicitly exhausted the output budget. Never parse partial JSON.
+    #[error("AI output was truncated at the token limit")]
+    Truncated,
     #[error("AI response failed structured validation")]
     Response,
     #[error("AI configuration could not be read or saved; the original file is retained")]
