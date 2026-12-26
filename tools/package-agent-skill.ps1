@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Tag,
     [Parameter(ParameterSetName='Preview',Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string]$CandidateCommit,
     [Parameter(ParameterSetName='Preview',Mandatory)][Parameter(ParameterSetName='Release')]
-    [string]$OutputDirectory = 'dist/latest'
+    [string]$OutputDirectory = 'dist/latest',
+    [Parameter(ParameterSetName='Release')][string]$HandoffDirectory
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -77,6 +78,9 @@ try {
     $digest = (Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::Move($temp, $archive)
     [IO.File]::WriteAllText("$archive.sha256", "$digest  $name" + [char]10)
+    if ($HandoffDirectory) {
+        & (Join-Path $PSScriptRoot 'release-handoff.ps1') -Tag $Tag -ExpectedCommit $commit -HandoffDirectory $HandoffDirectory -Archive $archive -AcceptedSha256 $digest
+    }
     [ordered]@{tag=$Tag;commit=$commit;archive=$archive;sha256=$digest;files=$files.Count} | ConvertTo-Json -Compress
 } finally {
     if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }

@@ -186,6 +186,58 @@ release/examples,0,2026-11-18T16:49:09.0219832Z
     Write-Host 'PASS: v1.1.4 Mac cleanup receipt consumes the 8 GiB budget oldest first and retains all nonempty Release caches.'
 }
 Test-MacosReceiptBudget
+function Test-WindowsReleaseBudget {
+    $windowsTarget = Join-Path $taskRoot 'windows-receipt-target'
+    $null = Invoke-Clean @{Action='Register';TargetDirectory=$windowsTarget}
+    [IO.File]::WriteAllText((Join-Path $windowsTarget 'CACHEDIR.TAG'),$taskSignature)
+    $sizes = @{}
+    $protected = foreach ($base in 'release','x86_64-pc-windows-msvc/release') {
+        foreach ($bucket in 'deps','build','.fingerprint') {
+            $file = Join-Path $windowsTarget "$base/$bucket/fixture.bin"
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+            [IO.File]::WriteAllText($file,'fixture')
+            $sizes[$file] = 1GB
+            $file
+        }
+    }
+    # v1.7.12 had 9,441,897,339 logical bytes and lost all host build scripts at 8 GiB.
+    $sizes[$protected[0]] = 1237283019L
+    $sizes[$protected[1]] = 1668129570L
+    $sizes[$protected[3]] = 9441897339L - 3GB - $sizes[$protected[0]] - $sizes[$protected[1]]
+    function Get-ChildItem([string]$LiteralPath,[switch]$Force,[switch]$Recurse,[switch]$Directory,[switch]$File) {
+        foreach ($entry in Microsoft.PowerShell.Management\Get-ChildItem @PSBoundParameters) {
+            if ($sizes.ContainsKey($entry.FullName)) {
+                $entry | Add-Member -NotePropertyName Length -NotePropertyValue $sizes[$entry.FullName] -Force
+            }
+            $entry
+        }
+    }
+    $options = @{TargetDirectory=$windowsTarget;Mode='Intermediate';MaxGiB=12;PreserveReleaseDependencies=$true}
+    $result = Invoke-Clean $options
+    if (!$result.budget_met -or $result.removed_bytes -ne 0 -or $result.remaining_bytes -ne 9441897339L) {
+        throw 'Windows release cache below 12 GiB was pruned.'
+    }
+    $junk = Join-Path $windowsTarget 'debug/incremental/fixture.bin'
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($junk))
+    [IO.File]::WriteAllText($junk,'newer debug fixture')
+    $sizes[$junk] = 4GB
+    $result = Invoke-Clean $options
+    if (!$result.budget_met -or $result.removed_bytes -ne 4GB -or (Test-Path $junk)) {
+        throw 'Older Windows Release dependencies were pruned before newer Debug intermediates.'
+    }
+    $options.MaxGiB = 8
+    $result = Invoke-Clean $options
+    if ($result.budget_met -or $result.removed_bytes -ne 0 -or
+        @($result.candidates | Where-Object status -eq 'retained-release').Count -ne 6 -or
+        @($protected | Where-Object { !(Test-Path -LiteralPath $_) }).Count) {
+        throw 'Unsatisfiable budget hid the overrun or removed Release dependencies.'
+    }
+    $options.MaxGiB = 0
+    $result = Invoke-Clean $options
+    if ($result.remaining_bytes -ne 0) { throw 'Explicit zero-budget cleanup was ignored.' }
+    Write-Host 'PASS: Windows 12 GiB budget protects host and MSVC release dependencies and reports unmet budgets.'
+}
+Test-WindowsReleaseBudget
 $external=Join-Path $taskRoot 'external-target'
 New-Cache $external
 $preview=Invoke-Clean @{Action='Plan';TargetDirectory=$external}

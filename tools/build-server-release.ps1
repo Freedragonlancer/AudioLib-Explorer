@@ -7,6 +7,7 @@ param(
     [ValidateSet('x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', 'aarch64-apple-darwin')]
     [string]$Target,
     [switch]$CleanBuildArtifacts = $true,
+    [string]$CargoDiagnosticsDirectory,
     [switch]$BuildValidationFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -48,8 +49,7 @@ try {
     [Environment]::SetEnvironmentVariable($shellFlagKey, '1')
     $buildArguments = @('build', '-p', 'audiolib-server', '-p', 'audiolib-db', '--bin', 'audiolib-server', '--bin', 'audiolib-migrate', '--release', '--locked', '--no-default-features', '--target', $Target)
     if ($BuildValidationFixture) { $buildArguments += @('--bin', 'search-benchmark') }
-    cargo @buildArguments
-    if ($LASTEXITCODE -ne 0) { throw 'Rust server release build failed.' }
+    Invoke-AudioLibReleaseCargo $buildArguments $buildEnvironment.TargetDirectory $CargoDiagnosticsDirectory
 } finally {
     if ($buildLease) { $buildLease.Dispose() }
     if ($buildEnvironment) { Exit-AudioLibBuildEnvironment $buildEnvironment }

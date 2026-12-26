@@ -36,7 +36,8 @@ try {
     foreach ($notice in (Get-AudioLibNoticePlan -Graph $graph -Root $root)) {
         foreach ($file in $notice.files) { $null = Get-FileHash -LiteralPath $file.source -Algorithm SHA256 }
     }
-    cargo build --release --locked --target $triple -p audiolib-clap
+    $diagnostics = if ($Tag) { Join-Path $root ".rust-validation/release-pipeline/$Tag/windows-clap/attempts/build-$([guid]::NewGuid().ToString('N'))" }
+    Invoke-AudioLibReleaseCargo @('build','--release','--locked','--target',$triple,'-p','audiolib-clap') $ctx.TargetDirectory $diagnostics
     $null = New-Item -ItemType Directory -Path $payload
     $bin = Join-Path $payload 'AudioLibDSP.clap'
     Copy-Item -LiteralPath (Join-Path $ctx.TargetDirectory "$triple/release/audiolib_dsp_clap.dll") -Destination $bin
@@ -53,4 +54,7 @@ try {
     if ($lease) { $lease.Dispose() }
     if ($ctx) { Exit-AudioLibBuildEnvironment $ctx }
 }
-if ($CleanBuildArtifacts) { Invoke-AudioLibPostBuildCleanup $root $ctx.TargetDirectory }
+if ($CleanBuildArtifacts) {
+    if ($Tag) { Invoke-AudioLibPostBuildCleanup $root $ctx.TargetDirectory 12 -PreserveReleaseDependencies }
+    else { Invoke-AudioLibPostBuildCleanup $root $ctx.TargetDirectory }
+}

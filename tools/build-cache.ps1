@@ -163,10 +163,42 @@ function Exit-AudioLibBuildEnvironment($Context) {
     }
 }
 
+# Windows release builds write diagnostics outside the payload and target. The
+# target is shared across plans, so only accept a newly written Cargo report.
+function Invoke-AudioLibReleaseCargo([string[]]$Arguments,[string]$TargetDirectory,[string]$DiagnosticsDirectory) {
+    if (!$DiagnosticsDirectory) {
+        & cargo @Arguments
+        if ($LASTEXITCODE -ne 0) { throw 'Cargo build failed.' }
+        return
+    }
+    $timings = Join-Path $TargetDirectory 'cargo-timings/cargo-timing.html'
+    Assert-AudioLibUnlinkedPath $timings
+    $previousWrite = [IO.File]::GetLastWriteTimeUtc($timings)
+    Assert-AudioLibUnlinkedPath $DiagnosticsDirectory
+    $null = [IO.Directory]::CreateDirectory($DiagnosticsDirectory)
+    $log = Join-Path $DiagnosticsDirectory 'cargo-fingerprint.log'
+    $report = Join-Path $DiagnosticsDirectory 'cargo-timing.html'
+    Assert-AudioLibUnlinkedPath $log
+    $savedLog = $env:CARGO_LOG
+    try {
+        $env:CARGO_LOG = 'cargo::core::compiler::fingerprint=info'
+        & cargo @Arguments --timings 2> $log
+        if ($LASTEXITCODE -ne 0) { throw "Cargo build failed. See $log" }
+        Assert-AudioLibUnlinkedPath $timings
+        if (![IO.File]::Exists($timings) -or [IO.File]::GetLastWriteTimeUtc($timings) -eq $previousWrite) {
+            throw "Cargo did not write fresh timings. See $log"
+        }
+        [IO.File]::Copy($timings, $report, $false)
+    } finally {
+        if ($null -eq $savedLog) { [Environment]::SetEnvironmentVariable('CARGO_LOG', [NullString]::Value) }
+        else { $env:CARGO_LOG = $savedLog }
+    }
+}
+
 # Call only after releasing the build lease and after all consumers accepted the
 # outputs. An explicit target keeps cleanup correct after environment restoration.
-function Invoke-AudioLibPostBuildCleanup([string]$Root,[string]$TargetDirectory,[double]$MaxGiB=0) {
+function Invoke-AudioLibPostBuildCleanup([string]$Root,[string]$TargetDirectory,[double]$MaxGiB=0,[switch]$PreserveReleaseDependencies) {
     if ($PSVersionTable.PSVersion -lt [version]'7.3') { throw 'Use pwsh 7.3+ for automatic post-build cleanup.' }
-    & (Join-Path $PSScriptRoot 'clean-build-artifacts.ps1') -Root $Root -TargetDirectory $TargetDirectory -Action Run -Mode Intermediate -MaxGiB $MaxGiB
+    & (Join-Path $PSScriptRoot 'clean-build-artifacts.ps1') -Root $Root -TargetDirectory $TargetDirectory -Action Run -Mode Intermediate -MaxGiB $MaxGiB -PreserveReleaseDependencies:$PreserveReleaseDependencies
     if ($LASTEXITCODE -ne 0) { throw 'Build/checks passed; build cache cleanup did not complete. Inspect its status; no process was stopped.' }
 }

@@ -2,9 +2,11 @@
 
 开发、测试和发布使用的 Cargo `target` 是可重建缓存。Windows 受管构建默认放在本机 `%LOCALAPPDATA%/AudioLibExplorerBuild/<checkout-hash>/target`（本机位于 C 盘），`TEMP`/`TMP` 也临时指向该目录下的 `tmp`，减少 SMB 上的编译读写。每个 checkout/worktree 分开存放；映射盘和同一 UNC 路径得到相同身份。显式 `CARGO_TARGET_DIR` 优先，相对路径按仓库根解析；Unix 默认仍是 `<Root>/target`。
 
-`check-local.ps1`、Windows 客户端/原生服务端 release 构建和有 Rust 构建阶段的 release 管线默认在成功后清理全部编译中间文件，无需再加开关。管线内的检查和构建延后到打包、验收、安装全部成功后统一清理。失败保留缓存和诊断；全部构建阶段复用且此前清理成功时也复用清理收据，不重复扫描。只读资产核验计划和 Plan/Status/Logs 不创建编译目录或自动清理。
+`check-local.ps1`、单独调用的 Windows 客户端和服务端构建脚本、未设置缓存预算的管线默认在成功后清理全部编译中间文件，无需再加开关。管线内的检查和构建延后到打包、验收、安装全部成功后统一清理。失败保留缓存和诊断；全部构建阶段复用且此前清理成功时也复用清理收据，不重复扫描。只读资产核验计划和 Plan/Status/Logs 不创建编译目录或自动清理。
 
-自动清理使用 `Intermediate -MaxGiB 0`：删除 `build`、`deps`、`.fingerprint`、`incremental`、`examples` 及 Cargo `tmp`，保留 profile 根目录的最终 EXE、库、PDB 和发布收据需要的二进制身份。下一次实际编译会重新生成依赖缓存，可能比保留缓存慢。正式包、固定安装、SDK、Cargo/Rustup 下载缓存和应用数据保留。
+Windows 发布计划默认 12 GiB，正预算维护优先保留主机与 MSVC 目标的 Release 依赖、构建脚本和指纹。无法满足预算时保留上述目录并报告 `budget_met=false`。Mac 正式合并计划和 Linux AMD64 各自使用 8 GiB。详见[发布构建及诊断](Rust_Release_Pipeline.md#windows-编译诊断)。
+
+零预算清理使用 `Intermediate -MaxGiB 0`，删除 `build`、`deps`、`.fingerprint`、`incremental`、`examples` 及 Cargo `tmp`，保留 profile 根目录的最终 EXE、库、PDB 和发布收据需要的二进制身份。下一次实际编译会重新生成依赖缓存，可能比保留缓存慢。正式包、固定安装、SDK、Cargo/Rustup 下载缓存和应用数据保留。
 
 ```powershell
 # 默认只预览：40 GiB 预算，选择 debug，保留 release。
@@ -20,7 +22,7 @@ pwsh tools/release-pipeline.ps1 -Action Run -Tag v1.0.0
 pwsh tools/check-local.ps1 -Package audiolib-db -CleanBuildArtifacts:$false
 ```
 
-`check-local.ps1` 和 release 管线的 `-BuildCacheLimitGiB` 默认 0，表示清除全部合格中间文件；设为正数则在达到该逻辑空间预算后停止。独立清理器保持原有 `Debug`/40 GiB 默认，避免改变手工维护命令的删除范围。`-CleanBuildArtifacts:$false` 可关闭入口的自动清理。自动清理要求 PowerShell 7.3+；Windows PowerShell 5.1 调用开发/客户端构建时必须关闭该开关。维护失败保留已通过的检查/交付证据，并明确报告未完成，不终止占用进程。
+`check-local.ps1` 和未指定预算的 release 计划的 `-BuildCacheLimitGiB` 默认 0，表示清除全部合格中间文件；设为正数则在达到该逻辑空间预算后停止。独立清理器保持原有 `Debug`/40 GiB 默认，避免改变手工维护命令的删除范围。`-CleanBuildArtifacts:$false` 可关闭入口的自动清理。自动清理要求 PowerShell 7.3+；Windows PowerShell 5.1 调用开发/客户端构建时必须关闭该开关。维护失败保留已通过的检查/交付证据，并明确报告未完成，不终止占用进程。
 
 Mac 发布前单独运行 `check-local.ps1 -SeparateDebugTarget` 时，Debug 检查与清理使用发布 target 的 `-debug` 同级目录。Mac 正式发布 target 仍按 `-BuildCacheLimitGiB 8` 维护。带预算的清理按候选目录树的 UTC 修改时间从旧到新进行。`test-build-artifacts.ps1` 以 v1.1.4 Mac 收据的目录大小和时间回归验证排序，模拟清理后保留所有非空 Release 中间目录。
 

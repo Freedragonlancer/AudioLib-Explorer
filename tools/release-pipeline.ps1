@@ -17,6 +17,7 @@ param(
     [string]$VariablesFile,
     [string]$ChecksFile,
     [string]$RunDirectory,
+    [string]$HandoffDirectory,
     [string]$Stage,
     [ValidateRange(1,80)][int]$Tail = 15,
     [ValidateRange(256,16000)][int]$MaxCharacters = 6000,
@@ -87,7 +88,11 @@ function Artifact-Identity($Paths) {
         $files = if (Test-Path -LiteralPath $full -PathType Container) { @(Get-ChildItem -LiteralPath $full -Recurse -Force) } else { @(Get-Item -LiteralPath $full) }
         foreach ($file in ($files | Sort-Object FullName)) {
             if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked artifact is not supported.' }
-            if (!$file.PSIsContainer) { $records.Add([ordered]@{path=$file.FullName;sha256=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash;mode=$(if ($IsWindows) {''} else {[int][IO.File]::GetUnixFileMode($file.FullName)})}) }
+            if (!$file.PSIsContainer) {
+                $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+                $records.Add([ordered]@{path=$file.FullName;sha256=$digest;mode=$(if ($IsWindows) {''} else {[int][IO.File]::GetUnixFileMode($file.FullName)})})
+                if ($file.Extension -eq '.zip') { $zipDigests[$file.FullName] = $digest }
+            }
         }
         $records.Add([ordered]@{path=$full;kind=$(if (Test-Path -LiteralPath $full -PathType Container) {'directory'} else {'file'})})
     }
@@ -207,6 +212,22 @@ try {
         }
     }
     if (!$steps.Count) { throw 'A release plan must contain stages.' }
+    if ($HandoffDirectory) {
+        if (!$Tag -or !$plan.require_tag -or !@($steps | Where-Object { $_.Contains('handoff') }).Count) {
+            throw 'A handoff requires a tagged delivery plan with acceptance stages.'
+        }
+        $inbox = Resolve-PathValue $HandoffDirectory
+        Assert-Unlinked $inbox
+        $steps = @(foreach ($step in $steps) {
+            $step
+            if (!$step.Contains('handoff')) { continue }
+            $parameters = [ordered]@{Tag=$Tag;ExpectedCommit=$commit;HandoffDirectory=$inbox}
+            foreach ($key in $step.handoff.Keys) { $parameters[$key] = $step.handoff[$key] }
+            # Replay just the transfer on resume, including when the inbox has changed.
+            [ordered]@{id="handoff-$($step.id)";needs=@($step.id)+@($step.needs);reuse='never'
+                script='tools/release-handoff.ps1';parameters=$parameters}
+        })
+    }
     if ($ChecksFile) {
         $checks = @(Get-Content -LiteralPath (Resolve-PathValue $ChecksFile) -Raw | ConvertFrom-Json -AsHashtable)
         # Both release identity and Beta Skill privacy must pass before any Rust checks.
@@ -218,6 +239,9 @@ try {
     $cleanupRequested = $CleanBuildArtifacts -and ($hasRustStages -or $forceCleanup)
     if ($cleanupRequested) {
         $steps += [ordered]@{id='build-cache-cleanup';script='tools/clean-build-artifacts.ps1';parameters=[ordered]@{Action='Run';Mode='Intermediate';MaxGiB=$BuildCacheLimitGiB;Root=$Root;TargetDirectory=$variables.TargetDirectory};needs=@($steps[-1].id)}
+        if ($plan.Contains('preserve_release_dependencies') -and $plan.preserve_release_dependencies) {
+            $steps[-1].parameters.PreserveReleaseDependencies = $true
+        }
     }
     $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $expandedSteps = @()
@@ -282,6 +306,7 @@ try {
     $environmentKey = Hash-Text ($environment | ConvertTo-Json -Compress)
     $runnerKey = (Get-FileHash -LiteralPath $PSCommandPath).Hash + (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'release-stage.ps1')).Hash + (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'build-cache.ps1')).Hash
     $artifactCache = @{}
+    $zipDigests = @{}
     Save-State
     foreach ($item in $expandedSteps) {
         Assert-Source
@@ -293,6 +318,16 @@ try {
         if ($item.Contains('github_auth')) { $command.github_auth = [bool]$item.github_auth }
         if ($item.Contains('script')) { $command.script = Resolve-PathValue $item.script; $command.parameters = if ($item.Contains('parameters')) {$item.parameters} else {@{}} }
         else { $command.command=$item.command; $command.arguments=if ($item.Contains('arguments')) {@($item.arguments)} else {@()} }
+        if ($item.Contains('script') -and $item.script -eq 'tools/release-handoff.ps1' -and !$command.parameters.Contains('ValidationReport')) {
+            # Windows validates the portable directory. Bind its public copy to
+            # the ZIP hash already included in the accepted package identity.
+            $path = Resolve-PathValue $command.parameters.Archive
+            if (!$zipDigests.Contains($path)) { throw 'Missing accepted package digest for handoff.' }
+            $command.parameters.AcceptedSha256 = $zipDigests[$path]
+        }
+        if ($item.Contains('cargo_diagnostics') -and $item.cargo_diagnostics) {
+            $command.cargo_diagnostics = $true
+        }
         $sourceKey = if ($item.Contains('reuse') -and $item.reuse -eq 'inputs') { Read-Git (@('ls-tree','-r','--full-tree','HEAD','--') + @($item.input_paths)) } else { $commit }
         $dependencyKeys = @()
         if ($item.Contains('needs')) { foreach ($dependency in $item.needs) { $dependencyKeys += $state.stages[$dependency].receipt } }

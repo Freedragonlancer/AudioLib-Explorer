@@ -2,6 +2,8 @@
   "schema_version": 1,
   "name": "windows-server",
   "host": "windows",
+  "build_cache_limit_gib": 12,
+  "preserve_release_dependencies": true,
   "require_tag": true,
   "server_only": true,
   "environment_tools": ["rustc", "cargo"],
@@ -9,9 +11,9 @@
   "stages": [
     {"id": "preflight", "script": "tools/check-release.ps1", "parameters": {"Tag": "${Tag}"}},
     {"id": "license-preflight", "reuse": "never", "script": "tools/check-release-licenses.ps1", "parameters": {"Profile": "Server", "Target": "${Target}"}},
-    {"id": "build", "needs": ["preflight", "license-preflight"], "script": "tools/build-server-release.ps1", "parameters": {"Target": "${Target}"}, "outputs": ["${TargetDirectory}/${Target}/release/audiolib-server.exe", "${TargetDirectory}/${Target}/release/audiolib-migrate.exe"]},
+    {"id": "build", "cargo_diagnostics": true, "needs": ["preflight", "license-preflight"], "script": "tools/build-server-release.ps1", "parameters": {"Target": "${Target}"}, "outputs": ["${TargetDirectory}/${Target}/release/audiolib-server.exe", "${TargetDirectory}/${Target}/release/audiolib-migrate.exe"]},
     {"id": "package", "needs": ["build"], "script": "tools/package-server.ps1", "parameters": {"Tag": "${Tag}", "Target": "${Target}"}, "outputs": ["dist/latest/server-${Suffix}", "dist/latest/AudioLibServer-${Tag}-${Suffix}.zip", "dist/latest/AudioLibServer-${Tag}-${Suffix}.zip.sha256", "dist/latest/AudioLibServer-${Tag}-${Suffix}-report.json"]},
-    {"id": "fixture", "command": "cargo", "arguments": ["build", "-p", "audiolib-db", "--bin", "search-benchmark", "--release", "--locked", "--target", "${Target}"], "outputs": ["${TargetDirectory}/${Target}/release/search-benchmark.exe"]},
-    {"id": "accept", "needs": ["fixture", "package"], "script": "tools/validate-server-package.ps1", "parameters": {"Tag": "${Tag}", "Target": "${Target}", "ReportPath": "${RunDirectory}/server-validation.json"}, "outputs": ["${RunDirectory}/server-validation.json"]}
+    {"id": "fixture", "cargo_diagnostics": true, "command": "cargo", "arguments": ["build", "-p", "audiolib-db", "--bin", "search-benchmark", "--release", "--locked", "--target", "${Target}"], "outputs": ["${TargetDirectory}/${Target}/release/search-benchmark.exe"]},
+    {"id": "accept", "handoff": {"Archive": "dist/latest/AudioLibServer-${Tag}-${Suffix}.zip", "ValidationReport": "${RunDirectory}/server-validation.json"}, "needs": ["fixture", "package"], "script": "tools/validate-server-package.ps1", "parameters": {"Tag": "${Tag}", "Target": "${Target}", "ReportPath": "${RunDirectory}/server-validation.json"}, "outputs": ["${RunDirectory}/server-validation.json"]}
   ]
 }
