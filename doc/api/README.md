@@ -1728,11 +1728,13 @@ base_url = "https://api.openai.com/v1"
 
 仅允许匹配的协议、主机、端口和基础路径；Magpie 与 Go 使用供应商传输相同的路径规范化，拒绝百分号、重复斜杠和点路径段的歧义，不跟随重定向。客户端不能选择任意服务器内网地址。
 
-请求为 `audiolib_ai::relay::RelayRequest`：`profile` 只含 `protocol`、`base_url`、`model`、`timeout_seconds`；`api_key` 为临时供应商密钥；`operation.type` 为 `models` 或 `generate`，必须与路由一致。生成另含 `intent`、`layers`、`guidance` 和有界 `session`。不发送本地配置 ID、凭据引用、音频、文件路径或音库 Metadata。密钥不写配置、错误或日志。
+请求为 `audiolib_ai::relay::RelayRequest`：`profile` 含 `protocol`、`base_url`、`model`、`timeout_seconds` 和可选的 `generation`；`api_key` 为临时供应商密钥；`operation.type` 为 `models` 或 `generate`，必须与路由一致。生成另含 `intent`、`layers`、`guidance` 和有界 `session`。不发送本地配置 ID、凭据引用、音频、文件路径或音库 Metadata。密钥不写配置、错误或日志。
+
+生成请求可带 `profile.generation`，例如 `{"max_output_tokens":8192,"reasoning_effort":"low"}`。输出上限为 512–32768 的整数，推理强度可选 `auto`、`none`、`low`、`medium`、`high`。服务器在发往上游前校验范围。模型发现和默认设置省略该对象，保留原请求格式。新版服务器缺省使用 16384 和自动，旧版服务器仍使用自身默认上限。自定义值需要升级转发服务器，旧服务拒绝未知字段时不会重试或回退直连。
 
 请求体最多 64 KiB，供应商完整响应最多 512 KiB。生成 `guidance` 支持 1–16000 个 Unicode 字符，用于客户端合并的 Skill 文档；整个请求仍受 64 KiB 上限约束。原兼容预设编辑器继续限制 2000 字符，旧客户端请求保持兼容。旧服务器若仍限制 2000 字符，需要升级才能使用较长的自定义 Skill；客户端不会自动回退直连。供应商期限 2–600 秒；AI 路由独立期限 620 秒，客户端保留配置期限加 5 秒转发余量，均不继承普通 API 的短超时。并发默认 4，允许配置 1–64；槽位由实际阻塞网络 worker 持有到结束，断开客户端不会提前腾出槽位。调用不自动重试。
 
-成功返回 tagged JSON：`type=models` 含 `models`；`type=generated` 含 `plan`、`input_tokens`、`output_tokens`、可选 `decision`。上游失败返回 HTTP 200 的 `type=error` 与有界 `error.type`（如 `timeout`／`http`），与 AudioLib 自身的 HTTP 状态区分。客户端再次验证模型 ID、查询结构、出处及模式，然后在当前音库核验命中。
+成功返回 tagged JSON：`type=models` 含 `models`；`type=generated` 含 `plan`、`input_tokens`、`output_tokens`、可选 `decision`。上游失败返回 HTTP 200 的 `type=error` 与有界 `error.type`（如 `timeout`／`http`／`truncated`，最后一项表示上游明确报告输出达到上限），与 AudioLib 自身的 HTTP 状态区分。客户端再次验证模型 ID、查询结构、出处及模式，然后在当前音库核验命中。
 
 AudioLib 拒绝状态：401 为服务器令牌无效；403 `AI_DISABLED`／`AI_UPSTREAM_FORBIDDEN` 为未启用或地址未获允许；400 为无效请求；413 为请求过大；503 `BUSY` 为并发已满，`AI_RELAY_UNAVAILABLE` 为转发 worker 异常。AI 端点不读取音库迁移状态或添加迁移响应头；`UNAVAILABLE` 继续只表示音库未就绪。旧服务器返回 404 时客户端提示升级，不回退直连。
 

@@ -283,6 +283,7 @@ async fn generation_reuses_structured_validation_and_redacts_upstream_errors() {
     let mock = upstream(200, reply).await;
     let (_directory, service) = fixture(Some(&mock.base), "");
     let mut body = models_body(&mock.base);
+    body["profile"]["generation"] = json!({"max_output_tokens":8192,"reasoning_effort":"low"});
     body["operation"] = json!({"type":"generate","intent":"wind","layers":false,
         "guidance":audiolib_ai::config::DEFAULT_PROMPT,"session":"fixture-session"});
     let _ = mock.release.send(());
@@ -298,6 +299,9 @@ async fn generation_reuses_structured_validation_and_redacts_upstream_errors() {
     let forwarded = mock.seen.await.unwrap();
     assert!(forwarded.starts_with("POST /gateway/v1/chat/completions HTTP/1.1\r\n"));
     assert!(forwarded.contains("group/opus"));
+    let payload: Value = serde_json::from_str(forwarded.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(payload["max_tokens"], 8192);
+    assert_eq!(payload["reasoning_effort"], "low");
     mock.task.await.unwrap();
 
     let mock = upstream(401, json!({"error":PROVIDER_KEY})).await;

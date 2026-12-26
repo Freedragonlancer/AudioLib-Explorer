@@ -83,6 +83,8 @@ fn ai_advanced_request_mode_and_timeout_are_visible_in_both_languages() {
     ui.set_ai_endpoint("http://127.0.0.1:3425/v1".into());
     assert_eq!(ui.get_ai_timeout(), 180);
     assert_eq!(ui.get_ai_request_mode(), 0);
+    assert_eq!(ui.get_ai_max_output_tokens(), 16_384);
+    assert_eq!(ui.get_ai_reasoning_effort(), 0);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let observed = actions.clone();
     ui.on_ai_action(move |kind, index| observed.borrow_mut().push((kind, index)));
@@ -123,6 +125,36 @@ fn ai_advanced_request_mode_and_timeout_are_visible_in_both_languages() {
         ui.set_ai_request_mode(1);
         ui.set_ai_timeout(600);
         settle();
+        let increase = if chinese {
+            "增加输出余量"
+        } else {
+            "Increase output limit"
+        };
+        let effort = if chinese {
+            "AI 推理强度"
+        } else {
+            "AI reasoning effort"
+        };
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, effort)
+                .next()
+                .is_some()
+        );
+        ui.set_ai_max_output_tokens(16_384);
+        ui.set_ai_reasoning_effort(2);
+        settle();
+        snapshot_if_requested(
+            &ui,
+            if chinese {
+                "ai-output-default-cn"
+            } else {
+                "ai-output-default-en"
+            },
+        );
+        click(&ui, increase);
+        assert_eq!(ui.get_ai_max_output_tokens(), 32_768);
+        assert!(ui.get_ai_dirty());
+        assert_eq!(actions.borrow_mut().pop(), Some((26, 0)));
         // Recreating the advanced widgets must retain both explicit choices.
         ui.set_ai_settings_page(1);
         settle();
@@ -131,6 +163,8 @@ fn ai_advanced_request_mode_and_timeout_are_visible_in_both_languages() {
         scroll();
         assert_eq!(ui.get_ai_request_mode(), 1);
         assert_eq!(ui.get_ai_timeout(), 600);
+        assert_eq!(ui.get_ai_max_output_tokens(), 32_768);
+        assert_eq!(ui.get_ai_reasoning_effort(), 2);
         snapshot_if_requested(
             &ui,
             if chinese {
