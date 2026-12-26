@@ -2425,8 +2425,7 @@ impl Controller {
         if let Some(file) = self.task_waveform_source(&status) {
             self.queue_waveform(&file);
         } else {
-            self.retire_wave_source(None);
-            clear_waveform_frame(ui);
+            self.clear_waveform_frame(ui);
         }
     }
 

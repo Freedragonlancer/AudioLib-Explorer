@@ -486,10 +486,13 @@ impl Controller {
         }
         let _admission = self.latest_selection.lock().unwrap();
         let mut state = self.slice.lock().unwrap();
+        // Reuse the range only while both the model and the input overlay
+        // still refer to this version, including after a presentation reset.
         if state
             .source
             .as_ref()
             .is_some_and(|old| old.key == source.key)
+            && ui.get_wave_selection_identity().as_str() == source.key
         {
             return false;
         }

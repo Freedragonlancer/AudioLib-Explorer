@@ -3626,7 +3626,7 @@ impl Controller {
             ui.set_edit_tags("".into());
             ui.set_edit_notes("".into());
             ui.set_edit_favorite(false);
-            clear_waveform_frame(ui);
+            self.clear_waveform_frame(ui);
         }
     }
 
@@ -3701,7 +3701,7 @@ impl Controller {
         ui.set_album_cover_ready(false);
         ui.set_checked_count(0);
         ui.set_audio_ready(false);
-        clear_waveform_frame(ui);
+        self.clear_waveform_frame(ui);
         if ui.get_menu_has_page_rows() {
             ui.set_menu_has_page_rows(false);
         }
@@ -6537,8 +6537,7 @@ impl Controller {
             c2.queue_artwork(&displayed);
             if displayed.missing {
                 Self::complete_selection_request_locked(&mut remembered, generation);
-                c2.retire_wave_source(None);
-                clear_waveform_frame(&ui);
+                c2.clear_waveform_frame(&ui);
                 ui.set_waveform_info(
                     if c2.chinese.load(Ordering::Acquire) {
                         "文件缺失，请重新关联 WAV"
@@ -6777,6 +6776,19 @@ impl Controller {
         reload_target(&mut self.audio_reload.lock().unwrap(), selected)
     }
 
+    /// Drop the model and its UI identity together. Otherwise a retry of the
+    /// same original can skip rebinding the timeline after a failed reload.
+    fn clear_waveform_frame(&self, ui: &AppWindow) {
+        self.retire_wave_source(None);
+        ui.set_waveform_ready(false);
+        ui.set_waveform_pending_path("".into());
+        ui.set_waveform_image(Image::default());
+        ui.set_waveform_mask(Image::default());
+        ui.set_waveform_info("".into());
+        ui.set_waveform_progress(1.0);
+        waveform_selection::clear_wave_identity(ui);
+    }
+
     fn run_waveform_worker(self: &Arc<Self>) {
         let mut resident: Option<(
             Arc<AtomicBool>,
@@ -6821,9 +6833,10 @@ impl Controller {
                     Ok(peaks) => resident = Some((job.cancel.clone(), job.source.clone(), peaks)),
                     Err(error) => {
                         let cancel = job.cancel.clone();
+                        let controller = self.clone();
                         post(self.ui.clone(), move |ui| {
                             if !cancel.load(Ordering::Acquire) && !ui.get_waveform_ready() {
-                                clear_waveform_frame(&ui);
+                                controller.clear_waveform_frame(&ui);
                             }
                         });
                         self.status_when(error, move |_| !job.cancel.load(Ordering::Acquire));
@@ -10161,16 +10174,6 @@ fn output_route(status: &audiolib_audio::PlaybackStatus) -> (&'static str, Strin
         format!("{khz:.1} kHz")
     };
     (backend, rate)
-}
-
-fn clear_waveform_frame(ui: &AppWindow) {
-    ui.set_waveform_ready(false);
-    ui.set_waveform_pending_path("".into());
-    ui.set_waveform_image(Image::default());
-    ui.set_waveform_mask(Image::default());
-    ui.set_waveform_info("".into());
-    ui.set_waveform_progress(1.0);
-    waveform_selection::clear_wave_identity(ui);
 }
 
 /// Keep presentation pixels separate from the current source's interaction state.
