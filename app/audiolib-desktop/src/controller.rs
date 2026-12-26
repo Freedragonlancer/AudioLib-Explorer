@@ -3626,10 +3626,7 @@ impl Controller {
             ui.set_edit_tags("".into());
             ui.set_edit_notes("".into());
             ui.set_edit_favorite(false);
-            ui.set_waveform_ready(false);
-            ui.set_waveform_image(Image::default());
-            ui.set_waveform_mask(Image::default());
-            ui.set_waveform_info("".into());
+            clear_waveform_frame(ui);
         }
     }
 
@@ -3704,10 +3701,7 @@ impl Controller {
         ui.set_album_cover_ready(false);
         ui.set_checked_count(0);
         ui.set_audio_ready(false);
-        ui.set_waveform_ready(false);
-        ui.set_waveform_image(Image::default());
-        ui.set_waveform_mask(Image::default());
-        ui.set_waveform_info("".into());
+        clear_waveform_frame(ui);
         if ui.get_menu_has_page_rows() {
             ui.set_menu_has_page_rows(false);
         }
@@ -6543,9 +6537,8 @@ impl Controller {
             c2.queue_artwork(&displayed);
             if displayed.missing {
                 Self::complete_selection_request_locked(&mut remembered, generation);
-                ui.set_waveform_ready(false);
-                ui.set_waveform_image(Image::default());
-                ui.set_waveform_mask(Image::default());
+                c2.retire_wave_source(None);
+                clear_waveform_frame(&ui);
                 ui.set_waveform_info(
                     if c2.chinese.load(Ordering::Acquire) {
                         "文件缺失，请重新关联 WAV"
@@ -6827,6 +6820,12 @@ impl Controller {
                 match result {
                     Ok(peaks) => resident = Some((job.cancel.clone(), job.source.clone(), peaks)),
                     Err(error) => {
+                        let cancel = job.cancel.clone();
+                        post(self.ui.clone(), move |ui| {
+                            if !cancel.load(Ordering::Acquire) && !ui.get_waveform_ready() {
+                                clear_waveform_frame(&ui);
+                            }
+                        });
                         self.status_when(error, move |_| !job.cancel.load(Ordering::Acquire));
                         continue;
                     }
@@ -7049,6 +7048,7 @@ impl Controller {
                 ui.set_waveform_progress((progress as f32).min(1.0 - f32::EPSILON));
             }
             ui.set_waveform_ready(true);
+            ui.set_waveform_pending_path("".into());
             ui.set_waveform_info(info.into());
             c2.apply_timbre_range(&ui, &job.source.file);
         });
@@ -7185,6 +7185,7 @@ impl Controller {
             }
             (state.1, changed)
         };
+        let retired = new_source && self.retire_wave_source(Some(&source));
         queue.pending = Some(WaveJob {
             source,
             duration: file.duration,
@@ -7196,12 +7197,16 @@ impl Controller {
         });
         if new_source {
             let duration = file.duration;
+            let path = file.file_path.clone();
             let begin = move |ui: AppWindow| {
                 if cancel.load(Ordering::Acquire) {
                     return;
                 }
-                if initial_remote || changed || !ui.get_waveform_ready() {
-                    begin_waveform_load(&ui, view, duration, initial_remote);
+                if retired || changed {
+                    waveform_selection::clear_wave_identity(&ui);
+                }
+                if initial_remote || retired || changed || !ui.get_waveform_ready() {
+                    begin_waveform_load(&ui, view, duration, initial_remote, &path);
                 }
             };
             // Retire interaction in the same UI turn as the new inspector.
@@ -10158,10 +10163,26 @@ fn output_route(status: &audiolib_audio::PlaybackStatus) -> (&'static str, Strin
     (backend, rate)
 }
 
-/// Retire the previous source immediately. Slint keeps only its pixels for a
-/// bounded transition, until the first current frame or the loading hint.
-pub(crate) fn begin_waveform_load(ui: &AppWindow, view: WaveView, duration: f64, remote: bool) {
+fn clear_waveform_frame(ui: &AppWindow) {
     ui.set_waveform_ready(false);
+    ui.set_waveform_pending_path("".into());
+    ui.set_waveform_image(Image::default());
+    ui.set_waveform_mask(Image::default());
+    ui.set_waveform_info("".into());
+    ui.set_waveform_progress(1.0);
+    waveform_selection::clear_wave_identity(ui);
+}
+
+/// Keep presentation pixels separate from the current source's interaction state.
+pub(crate) fn begin_waveform_load(
+    ui: &AppWindow,
+    view: WaveView,
+    duration: f64,
+    remote: bool,
+    path: &str,
+) {
+    ui.set_waveform_ready(false);
+    ui.set_waveform_pending_path(path.into());
     ui.set_waveform_progress(if remote { 0.0 } else { 1.0 });
     ui.set_waveform_info("".into());
     publish_wave_target(ui, view, duration);
