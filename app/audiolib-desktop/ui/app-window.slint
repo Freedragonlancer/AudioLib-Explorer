@@ -1732,7 +1732,7 @@ export component AppWindow inherits Window {
     changed timbre-album-scope => { if !root.timbre-scoped && !root.timbre-album-scope { root.match-scope-changed = false; } }
     in-out property <bool> timbre-album-scope;
     in-out property <bool> timbre-only;
-    in-out property <bool> timbre-hybrid;
+    in-out property <bool> timbre-hybrid: true;
     in-out property <string> timbre-keyword;
     in-out property <string> timbre-feedback;
     in-out property <bool> scan-dsp;

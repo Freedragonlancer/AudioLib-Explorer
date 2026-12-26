@@ -936,6 +936,8 @@ fn child_timbre_sidebar() {
     f.ui.invoke_file_action_requested(files[1].id.to_string().into(), 30);
     assert!(f.ui.get_sidebar_index_target().is_empty());
     assert!(f.ui.get_timbre_visible() && f.ui.get_timbre_scoped() && !f.ui.get_timbre_only());
+    assert!(f.ui.get_timbre_hybrid() && !f.ui.get_timbre_style());
+    assert_eq!(f.c.match_context(&f.ui)["query"]["channel"], "auto");
     assert_eq!(f.ui.get_timbre_references().row_data(0).unwrap().kind, 0);
     assert!(
         f.ui.get_timbre_references()
@@ -1239,6 +1241,42 @@ fn child_timbre_locate() {
 }
 
 #[test]
+fn timbre_defaults_to_hybrid_but_keeps_daw_and_manual_choices() {
+    isolated("child_timbre_channels");
+}
+
+#[test]
+#[ignore = "isolated acoustic channel selection"]
+fn child_timbre_channels() {
+    use audiolib_core::timbre::{DIMS, Feature};
+
+    let f = fixture();
+    let ui = &f.ui;
+    let descriptor = Feature {
+        values: vec![255; DIMS],
+        tone: [255; 8],
+        duration_ms: 1000,
+        peak_hz: 0,
+    };
+    f.c.timbre_import(ui, vec![descriptor]).unwrap();
+    assert_eq!(f.c.match_context(ui)["query"]["channel"], "dsp384");
+    ui.invoke_timbre_action(1, 0);
+    ui.invoke_timbre_action(0, 0);
+    assert!(ui.get_timbre_hybrid() && !ui.get_timbre_style());
+
+    for channel in [0, 1] {
+        ui.invoke_timbre_action(30, channel);
+        ui.invoke_timbre_action(39, 0);
+        ui.invoke_timbre_action(0, 0);
+        assert!(!ui.get_timbre_hybrid());
+        assert_eq!(ui.get_timbre_style(), channel == 1);
+        ui.invoke_timbre_action(1, 0);
+        ui.invoke_timbre_action(0, 0);
+        assert!(ui.get_timbre_hybrid() && !ui.get_timbre_style());
+    }
+}
+
+#[test]
 fn timbre_search_selects_a_variant_and_prepares_the_exact_slice() {
     isolated("child_timbre_search");
 }
@@ -1273,6 +1311,7 @@ fn child_timbre_search() {
         .unwrap();
     f.ui.invoke_timbre_drop(reference.display().to_string().into());
     assert!(f.ui.get_timbre_visible());
+    assert!(f.ui.get_timbre_hybrid());
     assert!(f.ui.get_timbre_references().row_count() > 0);
     // The tab stays visible behind the favorite dialog, which owns input.
     let references = f.ui.get_timbre_references().row_count();
