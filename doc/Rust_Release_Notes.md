@@ -9,6 +9,8 @@
 
 **升级提示**　旧配置可继续使用。通过服务器转发自定义生成参数时，请先更新转发服务器。如需回退到旧客户端，请先把所有配置的输出上限恢复为 16,384，推理强度恢复为“自动”并保存。已有库和索引无需重建。
 
+[下载 1.7.14](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.14) · [1.7.14 发布记录](Rust_Release_1.7.14.md)
+
 # 1.7.13 波形切换与 Windows 窗框修复
 
 程序 1.7.13 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
