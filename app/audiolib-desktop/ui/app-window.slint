@@ -2713,6 +2713,17 @@ export component AppWindow inherits Window {
     // Studio uses an alpha mask so its played range can be recolored without
     // changing the default Waveform or spectral frequency data.
     in property <image> waveform-mask;
+    // Only the selected, online row for this exact source may supply a preview.
+    // The worker owns completion. An elapsed timer cannot make a source ready.
+    in property <string> waveform-pending-path;
+    private property <bool> waveform-loading: !root.waveform-ready && root.waveform-pending-path != "";
+    private property <image> empty-waveform;
+    private property <image> waveform-preview: root.waveform-loading
+        && root.selected-row >= 0 && root.selected-row < root.rows.length
+        && root.rows[root.selected-row].id == root.selected-id
+        && root.rows[root.selected-row].file-path == root.waveform-pending-path
+        && !root.rows[root.selected-row].missing && root.rows[root.selected-row].wave-state == 1
+        ? root.rows[root.selected-row].wave : root.empty-waveform;
     in property <string> playback-path: "";
     callback locate-playing-requested();
     // A viewport-only restore during a workbench switch or jump keeps the same source.
@@ -5147,6 +5158,8 @@ main-scroll := ScrollView {
             resized(value) => { root.resize-audition(min(-value, audition-workspace.available-dock-height)); }
         }
         audition := AuditionPanel {
+            holding-frame: root.waveform-loading;
+            waveform-preview: root.waveform-preview;
             x: 0px; y: parent.height - self.height; width: parent.width;
             selection-active: root.wave-selection-active; selection-start: root.wave-selection-start; selection-end: root.wave-selection-end;
             selection-identity: root.wave-selection-identity; selection-preparing: root.wave-selection-preparing; selection-progress: root.wave-selection-progress;
@@ -6091,6 +6104,8 @@ main-scroll := ScrollView {
             resized(value) => { root.resize-audition(min(-value, studio-audition-workspace.available-dock-height)); }
         }
         studio-audition := AuditionPanel {
+            holding-frame: root.waveform-loading;
+            waveform-preview: root.waveform-preview;
             x: 0px; y: parent.height - self.height; width: parent.width;
             selection-active: root.wave-selection-active; selection-start: root.wave-selection-start; selection-end: root.wave-selection-end;
             selection-identity: root.wave-selection-identity; selection-preparing: root.wave-selection-preparing; selection-progress: root.wave-selection-progress;

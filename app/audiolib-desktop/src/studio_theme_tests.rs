@@ -56,6 +56,10 @@ fn frame(ui: &AppWindow, name: &str) -> SharedPixelBuffer<Rgba8Pixel> {
     // Drain deferred property changes before expiring transient name/zoom timers.
     i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1000));
+    snapshot(ui, name)
+}
+
+fn snapshot(ui: &AppWindow, name: &str) -> SharedPixelBuffer<Rgba8Pixel> {
     i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
     let pixels = ui.window().take_snapshot().unwrap();
     if let Some(directory) = std::env::var_os("AUDIOLIB_UI_SCALE_SNAPSHOT_DIR") {
@@ -188,6 +192,10 @@ fn timeline(ui: &AppWindow) -> ElementHandle {
 
 fn timeline_pixels(ui: &AppWindow, name: &str) -> Vec<u8> {
     let pixels = frame(ui, name);
+    timeline_crop(ui, &pixels)
+}
+
+fn timeline_crop(ui: &AppWindow, pixels: &SharedPixelBuffer<Rgba8Pixel>) -> Vec<u8> {
     let wave = timeline(ui);
     let origin = wave.absolute_position();
     let size = wave.size();
@@ -1115,6 +1123,91 @@ fn image_from(color: [u8; 4], mask: bool) -> Image {
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
         &bytes, 64, 32,
     ))
+}
+
+#[test]
+fn waveform_switch_keeps_pixels_without_reusing_the_previous_timeline() {
+    use crate::controller::begin_waveform_load;
+    use i_slint_backend_testing::mock_elapsed_time;
+
+    init_backend();
+    for (theme, expanded) in [
+        (DEFAULT_THEME, false),
+        (STUDIO_THEME, false),
+        (STUDIO_THEME, true),
+    ] {
+        let ui = fixture(false);
+        apply_theme(&ui, theme);
+        ui.global::<crate::Theme>().set_motion(1.0);
+        ui.set_play_position(0.0);
+        ui.set_wave_selection_identity("previous".into());
+        let (image, mask) = crate::waveform_selection_ui_tests::synthetic_waveform_images();
+        ui.set_waveform_image(image);
+        ui.set_waveform_mask(mask);
+        ui.show().unwrap();
+        if expanded {
+            activate(&ui, "Expand audition waveform");
+        }
+        let case = format!("waveform-switch-{theme}-{expanded}");
+        let previous = timeline_pixels(&ui, &format!("{case}-before"));
+        ui.set_playback_state(1);
+        ui.set_audio_ready(false);
+        begin_waveform_load(&ui, Default::default(), 3.0, false, "short.wav");
+        mock_elapsed_time(Duration::from_millis(32));
+        let pending = timeline_crop(&ui, &snapshot(&ui, &format!("{case}-pending")));
+        assert!(previous == pending, "Blank or remapped frame in {case}");
+        assert!(!ui.get_waveform_ready());
+        ui.set_audio_ready(true);
+        ui.on_seek_play_requested(|_| panic!("Seek on previous pixels"));
+        ui.on_wave_selection_committed(|_, _| panic!("Range on previous pixels"));
+        let point = control_center(&timeline(&ui));
+        pointer_down(&ui, point);
+        pointer_up(&ui, point);
+
+        // A new image arriving before the deadline must survive the old timer.
+        ui.set_waveform_image(image_from([25, 165, 220, 255], false));
+        ui.set_waveform_mask(image_from([255; 4], true));
+        ui.set_view_end(3.0);
+        ui.set_waveform_ready(true);
+        let first = timeline_crop(&ui, &snapshot(&ui, &format!("{case}-next")));
+        assert!(first != previous, "New frame missing in {case}");
+        mock_elapsed_time(Duration::from_millis(200));
+        assert!(ui.get_waveform_image().size().width > 0);
+
+        // A delayed source has a noninteractive preview, even when the audio
+        // transport is ready first and another request takes over mid-load.
+        ui.set_playback_state(2);
+        ui.set_selected_row(0);
+        let row = AudioRow {
+            id: ui.get_selected_id(),
+            file_path: "long.wav".into(),
+            wave_state: 1,
+            wave: image_from([255; 4], true),
+            ..Default::default()
+        };
+        ui.set_rows(ModelRc::new(VecModel::from(vec![row])));
+        begin_waveform_load(&ui, Default::default(), 120.0, true, "other.wav");
+        mock_elapsed_time(Duration::ZERO);
+        mock_elapsed_time(Duration::from_millis(100));
+        begin_waveform_load(&ui, Default::default(), 90.0, true, "long.wav");
+        let overview = timeline_pixels(&ui, &format!("{case}-overview"));
+        pointer_down(&ui, point);
+        pointer_up(&ui, point);
+        let ruler = ElementHandle::find_by_accessible_label(&ui, "Waveform time ruler")
+            .next()
+            .unwrap();
+        let tick = control_center(&ruler);
+        pointer_down(&ui, tick);
+        pointer_up(&ui, tick);
+        assert!(!ui.get_waveform_ready());
+        assert!(ui.get_waveform_image().size().width > 0);
+        begin_waveform_load(&ui, Default::default(), 90.0, false, "other.wav");
+        let fallback = timeline_pixels(&ui, &format!("{case}-fallback"));
+        assert!(overview != fallback, "Wrong source overview in {case}");
+        pointer_down(&ui, point);
+        pointer_up(&ui, point);
+        ui.hide().unwrap();
+    }
 }
 
 #[test]

@@ -12,6 +12,7 @@
 #   tools/release-create.sh <tag> --resume-draft [--publish] [--dry-run] [--notes-file <file>] <all-assets...>
 #   tools/release-create.sh <tag> --resume-draft --stage-pairs [--dry-run] [--notes-file <file>] <cumulative-pairs...>
 #   tools/release-create.sh <tag> --resume-draft --stage-independent --draft-id <id> [--accepted-sha256 <hex>] [--timings [--intake-read-hash-ms <ms>]] [--pair-status|--dry-run] [--notes-file <file>] <archive> <sha256>
+#   tools/release-create.sh <tag> --resume-draft --stage-independent --draft-id <id> --batch-status [--accepted-sha256 <hex>]... -- <ordered archive/sidecar pairs...>
 #   tools/release-create.sh <tag> --resume-draft --publish-staged --draft-id <id> [--dry-run] [--notes-file <file>] <all-assets...>
 set -euo pipefail
 die() { echo "release-create: $*" >&2; exit 1; }
@@ -23,7 +24,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cargo_ver=$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f&&/^version *=/{gsub(/[" ]/,"");sub("version=","");print;exit}' "$root/Cargo.toml")
 [ "$core" = "$cargo_ver" ] || die "tag $tag does not match Cargo.toml workspace version $cargo_ver"
 notes=(--notes-file "$root/doc/Rust_Release_Notes.md"); dry=0; draft=0; resume=0; publish=0; stage_pairs=0; independent=0; publish_staged=0; draft_id=''; assets=()
-pair_status=0; accepted_sha256=''; upload_timings=0; intake_read_hash_ms=''; amd64_cleanup_receipt=''
+pair_status=0; batch_status=0; accepted_hashes=(); accepted_count=0; accepted_sha256=''; upload_timings=0; intake_read_hash_ms=''; amd64_cleanup_receipt=''
 while [ $# -gt 0 ]; do
   case $1 in
     --notes-file)
@@ -38,10 +39,12 @@ while [ $# -gt 0 ]; do
     --stage-independent) independent=1; shift ;;
     --publish-staged) publish_staged=1; shift ;;
     --pair-status) pair_status=1; shift ;;
+    --batch-status) batch_status=1; pair_status=1; shift ;;
     --accepted-sha256)
       [ $# -ge 2 ] && [[ $2 =~ ^[A-Fa-f0-9]{64}$ ]] || die 'Option --accepted-sha256 requires a 64-digit hexadecimal digest'
-      [ -z "$accepted_sha256" ] || die 'Option --accepted-sha256 may only be supplied once'
-      accepted_sha256=$(printf '%s' "$2" | tr 'A-F' 'a-f'); shift 2 ;;
+      accepted_sha256=$(printf '%s' "$2" | tr 'A-F' 'a-f')
+      accepted_hashes+=("$accepted_sha256")
+      accepted_count=$((accepted_count+1)); shift 2 ;;
     --timings) upload_timings=1; shift ;;
     --intake-read-hash-ms)
       [ $# -ge 2 ] && [[ $2 =~ ^(0|[1-9][0-9]{0,11})$ ]] || die 'Option --intake-read-hash-ms requires an integer number of milliseconds'
@@ -73,6 +76,11 @@ if [ "$independent" = 1 ] || [ "$publish_staged" = 1 ]; then
   api+=(--hostname github.com)
 else
   [ -z "$draft_id" ] || die '--draft-id requires --stage-independent or --publish-staged'
+fi
+if [ "$batch_status" = 1 ]; then
+  [ "$accepted_count" -gt 0 ] && [ "${#assets[@]}" = "$((accepted_count*2))" ] || die 'Batch status requires one digest per pair'
+else
+  [ "$accepted_count" -le 1 ] || die 'Option --accepted-sha256 may only be supplied once'
 fi
 [ "$pair_status" = 0 ] || [ "$independent" = 1 ] || die '--pair-status requires --stage-independent'
 [ -z "$accepted_sha256" ] || [ "$independent" = 1 ] || die '--accepted-sha256 requires --stage-independent'
@@ -294,15 +302,22 @@ for asset in "${assets[@]}"; do
   find_local "$asset_name"; [ "$found_index" = -1 ] || die "Duplicate local asset: $asset_name"
   asset_size=$(file_size "$asset_path") || die 'Cannot read local artifact size'
   [[ $asset_size =~ ^[0-9]+$ ]] && [ "$asset_size" -gt 0 ] || die "Empty or invalid local asset: $asset_name"
+  if [ "$batch_status" = 1 ]; then
+    if ((local_count % 2 == 0)); then
+      [[ $asset_name != *.sha256 ]] || die 'Batch status requires ordered archive/checksum pairs'
+    else
+      [ "$asset_name" = "${local_names[local_count-1]}.sha256" ] || die 'Batch status requires ordered archive/checksum pairs'
+    fi
+  fi
   if [ "$pinned_pair_status" = 1 ] && [[ $asset_name != *.sha256 ]]; then
-    asset_hash=$accepted_sha256
+    asset_hash=${accepted_hashes[local_count/2]}
   else
     asset_hash=$(sha256_file "$asset_path") || die 'Cannot hash local artifact'
   fi
   local_names+=("$asset_name"); local_paths+=("$asset_path"); local_sizes+=("$asset_size"); local_hashes+=("$asset_hash"); local_count=$((local_count+1))
 done
 upload_order=()
-[ "$independent" = 0 ] || [ "$local_count" = 2 ] || die 'Independent staging requires exactly one archive and checksum pair'
+[ "$independent" = 0 ] || [ "$batch_status" = 1 ] || [ "$local_count" = 2 ] || die 'Independent staging requires exactly one archive and checksum pair'
 if [ "$stage_pairs" = 1 ] || [ "$independent" = 1 ]; then
   paired_count=0
   for ((index=0; index<local_count; index++)); do
@@ -318,7 +333,7 @@ else
   [ "$local_count" = "$expected_count" ] || die 'Resume requires the complete expected local asset set'
   for ((index=0; index<local_count; index++)); do upload_order+=("$index"); done
 fi
-if [ -n "$accepted_sha256" ]; then
+if [ "$batch_status" = 0 ] && [ -n "$accepted_sha256" ]; then
   [ "${local_hashes[${upload_order[0]}]}" = "$accepted_sha256" ] || die 'Local archive SHA256 differs from --accepted-sha256'
 fi
 if [ "$upload_timings" = 1 ] || [ "$pair_status" = 1 ]; then
@@ -401,15 +416,22 @@ expected_draft=true; expected_prerelease=false; [ -z "$suffix" ] || expected_pre
 verify_notes
 fetch_snapshot
 if [ "$pair_status" = 1 ]; then
-  if [ "$pinned_pair_status" = 1 ] && [ "$remote_local_count" -lt "$local_count" ]; then
-    # The upload worker will hash the archive before it posts anything.
-    verify_local "${upload_order[1]}"
-  else
-    for ((index=0; index<local_count; index++)); do verify_local "$index"; done
-  fi
+  # Verify every ready pair against the same strict snapshot, including on recovery.
+  for ((index=0; index<local_count; index+=2)); do
+    archive_index=${upload_order[index]}
+    sidecar_index=${upload_order[index+1]}
+    missing=0
+    for part in "$archive_index" "$sidecar_index"; do
+      find_remote "${local_names[part]}"
+      missing=$((missing+1-remote_found))
+    done
+    # Pending pinned archives are hashed by their worker before POST.
+    if [ "$pinned_pair_status" = 0 ] || [ "$missing" = 0 ]; then verify_local "$archive_index"; fi
+    verify_local "$sidecar_index"
+    printf 'RELEASE_PAIR_STATUS {"tag":"%s","draft_id":"%s","archive":"%s","missing":%s}\n' \
+      "$tag" "$release_id" "${local_names[archive_index]}" "$missing"
+  done
   verify_notes; verify_tag
-  printf 'RELEASE_PAIR_STATUS {"tag":"%s","draft_id":"%s","archive":"%s","missing":%s}\n' \
-    "$tag" "$release_id" "$upload_archive" "$((local_count-remote_local_count))"
   exit 0
 fi
 [ "$publish_staged" = 0 ] || [ "$remote_local_count" = "$local_count" ] || die 'Staged publication requires the complete verified draft; stage missing assets first'

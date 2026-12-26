@@ -2425,9 +2425,7 @@ impl Controller {
         if let Some(file) = self.task_waveform_source(&status) {
             self.queue_waveform(&file);
         } else {
-            ui.set_waveform_ready(false);
-            ui.set_waveform_image(Image::default());
-            ui.set_waveform_info("".into());
+            self.clear_waveform_frame(ui);
         }
     }
 

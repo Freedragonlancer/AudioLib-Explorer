@@ -19,6 +19,7 @@ param(
     [ValidateRange(0,3650)][int]$OlderThanDays=0,
     [string]$TargetDirectory,
     [switch]$AdoptExisting,
+    [switch]$PreserveReleaseDependencies,
     [string]$Root=(Split-Path -Parent $PSScriptRoot)
 )
 $ErrorActionPreference='Stop'
@@ -256,6 +257,13 @@ try {
     # OrderedDictionary keys need an explicit sort expression in PowerShell.
     foreach($candidate in @($report.candidates|Sort-Object { $_['last_write_utc'] } -Stable)){
         if($MaxGiB -gt 0 -and $report.remaining_bytes -le $limit){$candidate.status='retained-budget';continue}
+        # Windows release runs share both host (build scripts/proc macros) and MSVC dependencies.
+        # If these alone exceed the budget, report the shortfall instead of invalidating the next build.
+        if ($PreserveReleaseDependencies -and $Mode -eq 'Intermediate' -and $MaxGiB -gt 0 -and
+            $candidate.path -match '[/\\]release[/\\](build|deps|\.fingerprint)$') {
+            $candidate.status='retained-release'
+            continue
+        }
         if($Action -eq 'Plan'){$candidate.status='would-remove';$report.remaining_bytes-=$candidate.bytes;continue}
         $absolute=Get-AudioLibCanonicalPath $candidate.path
         if(!(Is-Within $absolute $TargetDirectory) -or $absolute.Equals($TargetDirectory,$comparison)){throw 'Cleanup destination escaped its verified build target.'}

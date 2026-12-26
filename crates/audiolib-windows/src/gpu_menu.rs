@@ -3,9 +3,9 @@
 //!
 //! Slint 1.17.1 brackets a synchronous menu rebuild with WM_SETREDRAW and
 //! finishes with DrawMenuBar. DefWindowProc would temporarily clear WS_VISIBLE,
-//! which can expose a white client area between OpenGL presents. Defer frame
-//! layout and painting until that final DrawMenuBar instead. Client painting,
-//! keyboard shortcuts and menu commands still reach the original handlers.
+//! which can expose a white client area between OpenGL presents. Defer only
+//! the menu layout until the final DrawMenuBar. Swallowing WM_NCPAINT during
+//! repeated updates can make DWM fall back to the legacy window frame.
 
 use windows::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -14,7 +14,7 @@ use windows::Win32::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             GetMenu, GetWindowThreadProcessId, IsWindowVisible, NCCALCSIZE_PARAMS, WM_NCCALCSIZE,
-            WM_NCDESTROY, WM_NCPAINT, WM_SETREDRAW,
+            WM_NCDESTROY, WM_SETREDRAW,
         },
     },
 };
@@ -76,7 +76,6 @@ unsafe extern "system" fn menu_proc(
                     return LRESULT(0);
                 }
             }
-            WM_NCPAINT if paused != 0 => return LRESULT(0),
             WM_NCDESTROY => {
                 let _ = RemoveWindowSubclass(hwnd, Some(menu_proc), id);
             }
@@ -92,10 +91,29 @@ mod tests {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreateMenu, CreateWindowExW, DestroyWindow, DrawMenuBar, GetClientRect,
-        GetMenuItemCount, MF_BYCOMMAND, MF_STRING, RemoveMenu, SendMessageW, SetMenu,
+        GetMenuItemCount, MF_BYCOMMAND, MF_STRING, RemoveMenu, SendMessageW, SetMenu, WM_NCPAINT,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
     use windows::core::w;
+
+    thread_local! {
+        static FRAME_PAINTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    unsafe extern "system" fn observe_frame(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        if message == WM_NCPAINT {
+            FRAME_PAINTS.set(FRAME_PAINTS.get() + 1);
+        }
+        // SAFETY: The test window owns this subclass. Forward every message unchanged.
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
 
     #[test]
     fn menu_rebuild_keeps_the_gpu_window_visible_and_accepts_new_items() {
@@ -123,6 +141,7 @@ mod tests {
                 SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(enable as usize)), None);
             };
             assert!(!std::thread::spawn(move || install(handle)).join().unwrap());
+            assert!(SetWindowSubclass(hwnd, Some(observe_frame), 1, 0).as_bool());
             assert!(install(handle));
             // With no menu, DefWindowProc must still get the ordinary pair.
             redraw(false);
@@ -143,6 +162,11 @@ mod tests {
             for id in 1..=3 {
                 redraw(false);
                 assert!(IsWindowVisible(hwnd).as_bool());
+                // The original frame handler must still receive paint requests
+                // while the menu is paused, even on hosts without DWM composition.
+                let paints = FRAME_PAINTS.get();
+                SendMessageW(hwnd, WM_NCPAINT, Some(WPARAM(1)), None);
+                assert!(FRAME_PAINTS.get() > paints);
                 RemoveMenu(menu, id, MF_BYCOMMAND).unwrap();
                 DrawMenuBar(hwnd).unwrap();
                 assert_eq!(client_rect(), original);

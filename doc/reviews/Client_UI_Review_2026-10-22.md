@@ -131,7 +131,7 @@ Metadata worker 每次写入成功后调用 `request_search(&ui, true, false)`�
 
 ### M10 未实现入口与死代码
 
-- 连接页显示“WebDAV 设置（功能未开发）”和一个禁用的输入框（[app-window.slint:2204](../../app/audiolib-desktop/ui/app-window.slint#L2204)），与 AGENTS.md “hide unimplemented entry points”的约定冲突（[AGENTS.md:124](../../AGENTS.md#L124)）。实际上 WebDAV 回退路径已部分实现（可通过 settings.json 配置），“未开发”这个说法也不准确。
+- 连接页显示“WebDAV 设置（功能未开发）”和一个禁用的输入框（[app-window.slint:2204](../../app/audiolib-desktop/ui/app-window.slint#L2204)），与 AGENTS.md “hide unimplemented entry points”的约定冲突（[AGENTS.md:124](https://github.com/Freedragonlancer/AudioLib-Explorer/blob/93fba886de2e4f616b577954b3121719406bcdce/AGENTS.md?plain=1#L124)）。实际上 WebDAV 回退路径已部分实现（可通过 settings.json 配置），“未开发”这个说法也不准确。
 - `ds-webdav-user / ds-webdav-password / ds-webdav-base / ds-roots / data-source-root-edited` 在 Slint 中声明了，但没有任何控件使用（[app-window.slint:645](../../app/audiolib-desktop/ui/app-window.slint#L645)、[app-window.slint:682](../../app/audiolib-desktop/ui/app-window.slint#L682)），Rust 侧仍在设置这些属性，`load_form` 还会把解密后的 WebDAV 密码写入 UI 属性（[source_manager.rs:478](../../app/audiolib-desktop/src/source_manager.rs#L478)），关闭管理窗口时也只清空了 token。
 
 **建议**：隐藏 WebDAV 行，或做成真正可用的配置；删除死属性，或至少不要把密码载入 UI。

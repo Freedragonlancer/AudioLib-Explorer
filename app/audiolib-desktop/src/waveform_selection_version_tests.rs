@@ -308,6 +308,62 @@ fn segment(
 }
 
 #[test]
+fn failed_remote_waveform_reload_rebinds_the_same_version_on_retry() {
+    isolated("version_tests::child_retry_unchanged_waveform");
+}
+
+#[test]
+#[ignore = "isolated remote Waveform failure and retry"]
+fn child_retry_unchanged_waveform() {
+    let f = fixture();
+    let server = mock();
+    let file = remote(&f, &server);
+    let load = || {
+        f.c.queue_waveform(&file);
+        let weak = f.ui.as_weak();
+        wait_for(&f.ui, move || {
+            let ui = weak.unwrap();
+            ui.get_waveform_ready() && ui.get_waveform_progress() == 1.0
+        });
+    };
+    load();
+    let key = f.ui.get_wave_selection_identity();
+    assert!(!key.is_empty());
+    let old = {
+        let mut state = f.c.slice.lock().unwrap();
+        let selected = selection(
+            state.source.clone().unwrap(),
+            AudioFrameRange::from_seconds(0.2, 0.6, 1000, 1000).unwrap(),
+            state.revision,
+            f.c.selection_generation.load(Ordering::Acquire),
+        );
+        state.selection = Some(selected.clone());
+        selected
+    };
+    f.ui.set_wave_selection_active(true);
+    // The server version stays unchanged. With no cached original, the
+    // offline version check fails before any new frame can be published.
+    server.offline.store(true, Ordering::Release);
+    f.c.queue_waveform(&file);
+    assert!(!f.ui.get_waveform_pending_path().is_empty());
+    let weak = f.ui.as_weak();
+    wait_for(&f.ui, move || {
+        weak.unwrap().get_waveform_pending_path().is_empty()
+    });
+    assert!(!f.ui.get_waveform_ready());
+    assert!(!f.ui.get_wave_selection_active());
+    assert!(old.cancel.load(Ordering::Acquire));
+    assert!(f.c.slice.lock().unwrap().source.is_none());
+    assert!(!f.c.play_wave_selection());
+
+    server.offline.store(false, Ordering::Release);
+    load();
+    assert_eq!(f.ui.get_wave_selection_identity(), key);
+    assert!(!f.ui.get_wave_selection_active());
+    assert!(f.c.wave_input_source(&f.ui).is_some());
+}
+
+#[test]
 fn same_size_remote_replacement_rejects_old_selection_and_offline_reuses_exact_version() {
     isolated("version_tests::child_same_size_remote_version");
 }

@@ -745,6 +745,23 @@ printf 'asset\t9000\t%s\tuploaded\t%s\tsha256:%064d\n' "$amd_name" "$(wc -c < "$
 reject_draft 'size/SHA256 conflicts' independent_command -- "$amd64" "$amd64.sha256"
 reject_draft 'size/SHA256 conflicts' independent_command --pair-status --accepted-sha256 "$amd_accepted" -- "$amd64" "$amd64.sha256"
 
+# One read-only batch handles complete, partial and absent pairs together.
+reset_draft
+seed_remote 3
+batch_args=(--batch-status)
+for i in 0 2 4; do batch_args+=(--accepted-sha256 "$(hash_file "${all_assets[i]}")"); done
+batch_args+=(-- "${all_assets[@]:0:6}")
+out=$(independent_command "${batch_args[@]}")
+[ "$(cat "$state/snapshots")" = 1 ] && [ "$(mutation_count)" = 0 ] || fail 'batch status did not use one read-only snapshot'
+[ "$(printf '%s\n' "$out" | sed -n 's/.*"missing":\([012]\)}/\1/p' | tr -d '\n')" = 012 ] || fail 'incorrect batch result'
+printf 'asset\t9000\t%s\tstarter\t0\t\n' "$(basename "${all_assets[6]}")" >> "$state/assets"
+reject_draft 'Draft asset is in starter state' independent_command "${batch_args[@]}"
+seed_remote 3
+sed "3s/sha256:.*/sha256:$wrong_accepted/" "$state/assets" > "$state/conflict"
+mv "$state/conflict" "$state/assets"
+reject_draft 'size/SHA256 conflicts' independent_command "${batch_args[@]}"
+reject_draft 'one digest per pair' independent_command --batch-status --accepted-sha256 "$amd_accepted" -- "${all_assets[@]:0:4}"
+
 # Finalization alone may mutate a fully staged, verified draft, once.
 for suffix in '' '-rc.2'; do
   reset_draft "$suffix"; seed_remote 16

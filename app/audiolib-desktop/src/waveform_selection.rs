@@ -12,6 +12,8 @@ mod integration_tests;
 pub(super) struct WaveSource {
     pub(super) file: AudioFile,
     key: String,
+    // The worker appends a version stamp to the original request identity.
+    request_len: usize,
     source_generation: u64,
     library_generation: u64,
     remote: bool,
@@ -59,6 +61,7 @@ impl WaveSource {
         );
         Self {
             file,
+            request_len: key.len(),
             source_generation,
             library_generation,
             remote,
@@ -70,7 +73,7 @@ impl WaveSource {
 
     /// Identity before the worker binds the original version.
     pub(super) fn request_key(&self) -> &str {
-        &self.key
+        &self.key[..self.request_len]
     }
 
     pub(super) fn peak_request(&self) -> WaveformRequest {
@@ -299,6 +302,19 @@ pub(super) struct SliceState {
     publishing: bool,
 }
 
+impl SliceState {
+    fn reset_source(&mut self) {
+        if let Some(previous) = self.selection.take() {
+            previous.invalidate();
+        }
+        self.ready = None;
+        self.published = None;
+        self.source = None;
+        self.revision += 1;
+        self.drag_requested = false;
+    }
+}
+
 /// Worker ownership is released even on error or a rejected UI notification.
 struct Worker(Arc<Controller>);
 impl Worker {
@@ -348,6 +364,11 @@ fn selection_ui_clear(ui: &AppWindow) {
     ui.set_wave_selection_end(0.0);
     show_export_feedback(ui, ExportFeedback::Idle);
     ui.set_wave_selection_progress("".into());
+}
+
+pub(super) fn clear_wave_identity(ui: &AppWindow) {
+    selection_ui_clear(ui);
+    ui.set_wave_selection_identity("".into());
 }
 
 impl Controller {
@@ -440,6 +461,23 @@ impl Controller {
         }
     }
 
+    /// Drop the old source before the new peaks arrive. A selection Load may
+    /// already own latest_selection, so do not cancel or re-admit that Load.
+    pub(super) fn retire_wave_source(&self, next: Option<&WaveSource>) -> bool {
+        let mut state = self.slice.lock().unwrap();
+        let Some(old) = state.source.as_ref() else {
+            return false;
+        };
+        if next.is_some_and(|next| next.request_key() == old.request_key()) {
+            return false;
+        }
+        state.reset_source();
+        drop(state);
+        self.slice_preview_jobs.clear_pending();
+        self.slice_render_jobs.clear_pending();
+        true
+    }
+
     pub(super) fn publish_wave_source(&self, ui: &AppWindow, source: &WaveSource) -> bool {
         if self.source_generation.load(Ordering::Acquire) != source.source_generation
             || self.library_generation.load(Ordering::Acquire) != source.library_generation
@@ -448,20 +486,17 @@ impl Controller {
         }
         let _admission = self.latest_selection.lock().unwrap();
         let mut state = self.slice.lock().unwrap();
+        // Reuse the range only while both the model and the input overlay
+        // still refer to this version, including after a presentation reset.
         if state
             .source
             .as_ref()
             .is_some_and(|old| old.key == source.key)
+            && ui.get_wave_selection_identity().as_str() == source.key
         {
             return false;
         }
-        if let Some(old) = state.selection.take() {
-            old.invalidate();
-        }
-        state.ready = None;
-        state.published = None;
-        state.revision += 1;
-        state.drag_requested = false;
+        state.reset_source();
         state.source = Some(source.clone());
         drop(state);
         self.slice_preview_jobs.clear_pending();
@@ -475,22 +510,10 @@ impl Controller {
     pub(super) fn cancel_all_slices(&self) {
         let _admission = self.latest_selection.lock().unwrap();
         self.selection_generation.fetch_add(1, Ordering::AcqRel);
-        let mut state = self.slice.lock().unwrap();
-        if let Some(selection) = state.selection.take() {
-            selection.invalidate();
-        }
-        state.ready = None;
-        state.published = None;
-        state.source = None;
-        state.revision += 1;
-        state.drag_requested = false;
-        drop(state);
+        self.slice.lock().unwrap().reset_source();
         self.slice_preview_jobs.clear_pending();
         self.slice_render_jobs.clear_pending();
-        post(self.ui.clone(), |ui| {
-            selection_ui_clear(&ui);
-            ui.set_wave_selection_identity("".into());
-        });
+        post(self.ui.clone(), |ui| clear_wave_identity(&ui));
     }
 
     pub(super) fn wait_slice_workers(&self) {
@@ -607,6 +630,21 @@ impl Controller {
         })
     }
 
+    /// A different row can still be waiting on its Metadata read. Do not let
+    /// a click on the retiring frame supersede that pending selection.
+    fn wave_input_source(&self, ui: &AppWindow) -> Option<WaveSource> {
+        if !ui.get_waveform_ready() {
+            return None;
+        }
+        let pending = self.latest_selection.lock().unwrap();
+        let state = self.slice.lock().unwrap();
+        let source = state.source.as_ref()?;
+        if pending.as_ref().is_some_and(|job| job.id != source.file.id) {
+            return None;
+        }
+        Some(source.clone())
+    }
+
     pub(super) fn commit_wave_selection(self: &Arc<Self>, start: f64, end: f64) {
         self.commit_range_preview(start, end, None);
     }
@@ -622,11 +660,7 @@ impl Controller {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
-        if !ui.get_waveform_ready() {
-            return;
-        }
-        let source = self.slice.lock().unwrap().source.clone();
-        let Some(source) = source else {
+        let Some(source) = self.wave_input_source(&ui) else {
             return;
         };
         let range = match AudioFrameRange::from_seconds(
@@ -864,6 +898,13 @@ impl Controller {
     }
 
     pub(super) fn seek_wave_selection(self: &Arc<Self>, position: f64) {
+        // A loaded transport does not establish a displayed Waveform source.
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let Some(source) = self.wave_input_source(&ui) else {
+            return;
+        };
         let range = self
             .slice
             .lock()
@@ -876,10 +917,6 @@ impl Controller {
         }) {
             self.clear_wave_selection();
         }
-        let source = self.slice.lock().unwrap().source.clone();
-        let Some(source) = source else {
-            return;
-        };
         let status = self.audio.status();
         let matches = status.file_path.as_deref().is_some_and(|path| {
             if source.remote {

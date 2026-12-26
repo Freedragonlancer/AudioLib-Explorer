@@ -34,9 +34,10 @@ function New-TestCase([string]$Name) {
     [pscustomobject]@{ Draft = $script:nextDraft; Assets = $payload; Ready = $ready; Notes = $notes; Control = $control }
 }
 
-function Set-Ready($TestCase, [string]$Pair) {
+function Set-Ready($TestCase, [string]$Pair, [switch]$PassThru) {
     $archive = switch ($Pair) {
         'cli-skill' { "AudioLibExplorer-$tag-cli-skill.zip" }
+        'clap' { "AudioLibDSP-$tag-win-x64-clap.zip" }
         'mac-client' { "AudioLibExplorer-$tag-macos-arm64.zip" }
         'win-client' { "AudioLibExplorer-$tag-win-x64-portable.zip" }
         'mac-server' { "AudioLibServer-$tag-macos-arm64.tar.gz" }
@@ -55,9 +56,10 @@ function Set-Ready($TestCase, [string]$Pair) {
     } | ConvertTo-Json -Compress
     [IO.File]::WriteAllText("$receipt.tmp", $json)
     [IO.File]::Move("$receipt.tmp", $receipt)
+    if ($PassThru) { return $json | ConvertFrom-Json }
 }
 
-function Start-Coordinator($TestCase, [switch]$BlockGitCheck, [switch]$AllPairs) {
+function Start-Coordinator($TestCase, [switch]$BlockGitCheck, [switch]$AllPairs, [string]$HandoffDirectory) {
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })))
     $start.WorkingDirectory = $repo
     $start.UseShellExecute = $false
@@ -68,8 +70,11 @@ function Start-Coordinator($TestCase, [switch]$BlockGitCheck, [switch]$AllPairs)
     $start.Environment['AUDIOLIB_TEST_DOCKER_DRAFT'] = [string]$TestCase.Draft
     $entry = if ($BlockGitCheck) { 'coordinator-git-gate.ps1' } else { 'release-stage-docker.ps1' }
     foreach ($argument in '-NoProfile','-File',(Join-Path $tools $entry),
-        '-Tag',$tag,'-DraftId',"$($TestCase.Draft)",'-NotesFile',$TestCase.Notes,'-AssetDirectory',$TestCase.Assets,
-        '-ReadyDirectory',$TestCase.Ready,'-Bash',$Bash,'-WaitSeconds','40') { $start.ArgumentList.Add($argument) }
+        '-Tag',$tag,'-DraftId',"$($TestCase.Draft)",'-NotesFile',$TestCase.Notes,
+        '-Bash',$Bash,'-WaitSeconds','40') { $start.ArgumentList.Add($argument) }
+    $paths = if ($HandoffDirectory) { @('-HandoffDirectory',$HandoffDirectory) }
+        else { @('-AssetDirectory',$TestCase.Assets,'-ReadyDirectory',$TestCase.Ready) }
+    foreach ($argument in $paths) { $start.ArgumentList.Add($argument) }
     if ($AllPairs) { $start.ArgumentList.Add('-AllPairs') }
     $process = [Diagnostics.Process]::Start($start)
     [pscustomobject]@{ Process = $process; Output = $process.StandardOutput.ReadToEndAsync(); Error = $process.StandardError.ReadToEndAsync() }
@@ -130,7 +135,7 @@ function Assert-SerialRetries($TestCase, [int]$Attempt) {
 }
 
 try {
-    foreach ($name in 'release-stage-docker.ps1','release-stage.ps1','build-cache.ps1','verify-release-assets.ps1') {
+    foreach ($name in 'release-stage-docker.ps1','release-stage.ps1','build-cache.ps1','verify-release-assets.ps1','release-handoff.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $tools
     }
     [IO.File]::WriteAllText((Join-Path $repo '.gitignore'), "/.rust-validation/" + [char]10)
@@ -155,23 +160,24 @@ independent=0
 timings=0
 draft=''
 notes=''
-accepted=''
+accepted=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --resume-draft) resume=1; shift ;;
     --stage-independent) independent=1; shift ;;
     --timings) timings=1; shift ;;
-    --pair-status) mode=status; shift ;;
+    --batch-status) mode=status; shift ;;
     --draft-id) draft=$2; shift 2 ;;
     --notes-file) notes=$2; shift 2 ;;
-    --accepted-sha256) accepted=$2; shift 2 ;;
+    --accepted-sha256) accepted+=("$2"); shift 2 ;;
     --) shift; break ;;
     *) fail "Unexpected mock worker option $1" ;;
   esac
 done
-[ "$tag" = v1.2.3 ] && [ "$draft" = "$AUDIOLIB_TEST_DOCKER_DRAFT" ] && [ "$resume:$independent" = 1:1 ] &&
-  [ $# -eq 2 ] && [ -f "$(normalize "$notes")" ] || fail 'Mock worker received wrong scope'
+[[ $tag = v1.2.3 || $tag = v1.7.13 ]] && [ "$draft" = "$AUDIOLIB_TEST_DOCKER_DRAFT" ] && [ "$resume:$independent" = 1:1 ] &&
+  [ $# -eq "$((2 * ${#accepted[@]}))" ] && [ -f "$(normalize "$notes")" ] || fail 'Mock worker received wrong scope'
 [ "$mode:$timings" = upload:1 ] || [ "$mode:$timings" = status:0 ] || fail 'Incompatible status/timing scope'
+worker_pair() {
 archive_path=$(normalize "$1")
 checksum_path=$(normalize "$2")
 archive=${archive_path##*/}
@@ -180,6 +186,7 @@ case "$archive" in
   "AudioLibServer-$tag-docker-linux-arm64.tar.gz") arch=arm64 ;;
   "AudioLibExplorer-$tag-macos-arm64.zip") arch=mac-client ;;
   "AudioLibExplorer-$tag-cli-skill.zip") arch=cli-skill ;;
+  "AudioLibDSP-$tag-win-x64-clap.zip") arch=clap ;;
   "AudioLibExplorer-$tag-win-x64-portable.zip") arch=win-client ;;
   "AudioLibServer-$tag-macos-arm64.tar.gz") arch=mac-server ;;
   "AudioLibServer-$tag-win-x64.zip") arch=win-server ;;
@@ -188,7 +195,7 @@ case "$archive" in
 esac
 [ -f "$archive_path" ] && [ "$checksum_path" = "$archive_path.sha256" ] || fail 'Mock worker received wrong asset pair'
 read -r sidecar_hash sidecar_name < "$checksum_path"
-[ "$accepted" = "$sidecar_hash" ] && [ "$archive" = "$sidecar_name" ] || fail 'Mock worker did not receive trusted receipt hash'
+[ "$3" = "$sidecar_hash" ] && [ "$archive" = "$sidecar_name" ] || fail 'Mock worker did not receive trusted receipt hash'
 attempt=1
 while [ -e "$control/$mode.$arch.$attempt.start" ]; do attempt=$((attempt+1)); done
 record() {
@@ -235,7 +242,7 @@ if [ "$mode" = status ]; then
   fi
   printf 'RELEASE_PAIR_STATUS {"schema_version":1,"tag":"%s","draft_id":"%s","archive":"%s","missing":%s}\n' "$tag" "$draft" "$archive" "$missing"
   record finish
-  exit 0
+  return 0
 fi
 case "$scenario:$arch:$attempt" in
   recovery:*:1)
@@ -289,6 +296,16 @@ esac
 : > "$control/stored.$arch"
 if [ -f "$control/archive-stored.$arch" ]; then timing 1 0 0; else timing 2 0 0; fi
 record finish
+}
+if [ "$mode" = status ]; then
+  echo "$#" >> "$control/batches"
+else
+  [ "$#" -eq 2 ] || fail 'Multiple pairs in a single upload worker'
+fi
+for digest in "${accepted[@]}"; do
+  worker_pair "$1" "$2" "$digest"
+  shift 2
+done
 '@
     [IO.File]::WriteAllText((Join-Path $tools 'release-create.sh'), ($fakeWorker -replace '\r\n', [string][char]10))
     $gitGate = @'
@@ -529,6 +546,37 @@ function git {
         }
     } finally { Close-Coordinator $run }
 
+    $tag = 'v1.7.13'
+    [IO.File]::WriteAllText((Join-Path $tools 'release-scopes.json'), '{"v1.7.13":"v1.7.12"}')
+    & git -C $repo add tools/release-scopes.json
+    & git -C $repo -c user.name=AudioLib -c user.email=fixture@example.invalid -c commit.gpgSign=false commit -qm 'Client only'
+    & git -C $repo -c tag.gpgSign=false tag $tag
+    $commit = & git -C $repo rev-parse HEAD
+    $clients = New-TestCase 'clients'
+    foreach ($pair in 'win-client','mac-client','cli-skill','clap') { Set-Ready $clients $pair }
+    $run = Start-Coordinator $clients -AllPairs
+    try { Assert-CoordinatorResult $run $true 'All release pairs verified' } finally { Close-Coordinator $run }
+    $batches = @(Get-Content (Join-Path $clients.Control 'batches'))
+    if ($batches.Count -ne 1 -or $batches[0] -ne '8') { throw 'Did not probe all four client pairs in one worker.' }
+    foreach ($pair in 'win-client','mac-client','cli-skill','clap') {
+        if (!(Test-WorkerMarker $clients "upload.$pair.1.finish")) { throw "Missing client upload $pair" }
+    }
+
+    $live = New-TestCase 'live-inbox'
+    $inbox = Join-Path $fixture 'early client inbox'
+    $run = Start-Coordinator $live -HandoffDirectory $inbox
+    try {
+        foreach ($pair in 'win-client','mac-client','cli-skill','clap') {
+            $record = Set-Ready $live $pair -PassThru
+            $handoffArgs = @{Tag=$tag;ExpectedCommit=$commit;HandoffDirectory=$inbox
+                Archive=(Join-Path $live.Assets $record.archive);AcceptedSha256=$record.sha256}
+            & (Join-Path $tools 'release-handoff.ps1') @handoffArgs
+            if ($pair -eq 'win-client') {
+                $null = Wait-WorkerMarker $live $run 'upload.win-client.1.start'
+            }
+        }
+        Assert-CoordinatorResult $run $true 'All release pairs verified'
+    } finally { Close-Coordinator $run }
     'Release staging mock tests passed (readiness, shared two-slot queue, mixed-worker drain, draft identity, serial recovery, remote conflicts and coordinator restart).'
 } finally {
     $absolute = [IO.Path]::GetFullPath($fixture)
