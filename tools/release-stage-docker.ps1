@@ -6,9 +6,10 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\Av[0-9]+\.[0-9]+\.[0-9]+(?:-(?:rc|beta)\.[0-9]+)?\z')][string]$Tag,
     [Parameter(Mandatory)][ValidatePattern('\A[1-9][0-9]*\z')][string]$DraftId,
     [Parameter(Mandatory)][string]$NotesFile,
-    [Parameter(Mandatory)][string]$AssetDirectory,
-    [Parameter(Mandatory)][string]$ReadyDirectory,
-    [switch]$AllPairs,
+    [Parameter(Mandatory,ParameterSetName='Paths')][string]$AssetDirectory,
+    [Parameter(Mandatory,ParameterSetName='Paths')][string]$ReadyDirectory,
+    [Parameter(Mandatory,ParameterSetName='Inbox')][string]$HandoffDirectory,
+    [Parameter(ParameterSetName='Paths')][switch]$AllPairs,
     [string]$Bash,
     [ValidateRange(1, 86400)][int]$WaitSeconds = 14400
 )
@@ -41,6 +42,15 @@ if (!$Bash) {
 }
 $Bash = (Get-Command $Bash -CommandType Application | Select-Object -First 1).Source
 $NotesFile = Get-LocalPath $NotesFile Leaf
+if ($HandoffDirectory) {
+    $AllPairs = $true
+    $AssetDirectory = Join-Path $HandoffDirectory 'assets'
+    $ReadyDirectory = Join-Path $HandoffDirectory 'ready'
+    foreach ($directory in $AssetDirectory,$ReadyDirectory) {
+        Assert-AudioLibUnlinkedPath $directory
+        $null = [IO.Directory]::CreateDirectory($directory)
+    }
+}
 $AssetDirectory = Get-LocalPath $AssetDirectory Container
 $ReadyDirectory = Get-LocalPath $ReadyDirectory Container
 $commit = Get-GitObject HEAD
@@ -104,26 +114,31 @@ function Convert-BashPath([string]$Path) {
     return $Path
 }
 
-function Start-PairStage($Pair, [switch]$Probe) {
+function Start-PairStage([object[]]$Pairs, [switch]$Probe) {
+    $first = $Pairs[0]
     if ((Get-FileHash -LiteralPath $NotesFile).Hash -cne $notesHash -or
         (Get-GitObject 'HEAD') -cne $commit -or (Get-GitObject "refs/tags/$Tag") -cne $tagObject) {
         throw 'The frozen release checkout or reviewed notes changed during staging.'
     }
     $kind = if ($Probe) { 'check' } else { 'stage' }
-    $attempt = Join-Path $evidence "$kind-$($Pair.Archive)-$([guid]::NewGuid().ToString('N'))"
+    $attempt = Join-Path $evidence "$kind-$($first.Archive)-$([guid]::NewGuid().ToString('N'))"
     $null = [IO.Directory]::CreateDirectory($attempt)
     $commandFile = Join-Path $attempt 'command.json'
-    $modeFlag = if ($Probe) { '--pair-status' } else { '--timings' }
+    $arguments = @('./tools/release-create.sh', $Tag, '--resume-draft', '--stage-independent',
+        '--draft-id', $DraftId, '--notes-file', (Convert-BashPath $NotesFile))
+    if ($Probe) { $arguments += '--batch-status' } else { $arguments += '--timings' }
+    foreach ($pair in $Pairs) { $arguments += @('--accepted-sha256', $pair.Digest) }
+    $arguments += '--'
+    foreach ($pair in $Pairs) {
+        $arguments += @((Convert-BashPath $pair.Package), (Convert-BashPath $pair.Checksum))
+    }
     $command = @{
         root = $root
-        lock_path = Join-Path $evidence "$($Pair.Archive).lock"
+        lock_path = Join-Path $evidence "$($first.Archive).lock"
         upload_coordinator_pid = $PID
         upload_coordinator_started = $coordinatorStarted
         command = $Bash
-        arguments = @('./tools/release-create.sh', $Tag, '--resume-draft', '--stage-independent',
-            '--draft-id', $DraftId, '--notes-file', (Convert-BashPath $NotesFile),
-            '--accepted-sha256', $Pair.Digest, $modeFlag, '--',
-            (Convert-BashPath $Pair.Package), (Convert-BashPath $Pair.Checksum))
+        arguments = $arguments
     }
     if ($state.mode -ceq 'serial') { $command.shared_stage_lock_path = $serialLock }
     Assert-AudioLibUnlinkedPath $command.lock_path
@@ -143,7 +158,7 @@ function Start-PairStage($Pair, [switch]$Probe) {
     }
     $process = [Diagnostics.Process]::Start($start)
     return [pscustomobject]@{
-        Archive = $Pair.Archive
+        Archive = $first.Archive
         Attempt = $attempt
         Process = $process
         Output = $process.StandardOutput.ReadToEndAsync()
@@ -229,6 +244,9 @@ try {
     }
 
     $failure = $null
+    # A new process must reconcile the saved receipts. Queued pairs already
+    # inspected in this process do not need a second idle-loop preflight.
+    $inspected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $idle = [Diagnostics.Stopwatch]::StartNew()
     :staging while ($completed.Count -lt $archives.Count) {
         foreach ($worker in $active.ToArray()) {
@@ -264,13 +282,22 @@ try {
                 @{ Expression = { $_.Archive -cnotin $dockerArchives } }, Ready)
             # A strict snapshot is only safe once our in-flight uploads have drained.
             if ($active.Count -eq 0 -and $pairs.Count -gt 0) {
-                foreach ($pair in $pairs) {
+                $batch = @($pairs | Where-Object { $recovering -or !$inspected.Contains($_.Archive) })
+            } else { $batch = @() }
+            if ($batch.Count) {
+                foreach ($pair in $batch) {
                     $state.accepted[$pair.Archive] = $pair.Digest
-                    Save-UploadState
-                    $probe = Start-PairStage $pair -Probe
-                    $result = Receive-PairStage $probe
-                    if ($result.Code -ne 0) { throw (Format-StageFailure $probe $result) }
-                    $status = Read-StageRecord $result.Stdout RELEASE_PAIR_STATUS $pair.Archive
+                }
+                Save-UploadState
+                $probe = Start-PairStage $batch -Probe
+                $result = Receive-PairStage $probe
+                if ($result.Code -ne 0) { throw (Format-StageFailure $probe $result) }
+                $lines = @($result.Stdout -split '\r?\n' | Where-Object { $_.StartsWith('RELEASE_PAIR_STATUS ') })
+                if ($lines.Count -ne $batch.Count) { throw "Incomplete batch response. See $($probe.Attempt)." }
+                for ($index = 0; $index -lt $batch.Count; $index++) {
+                    $pair = $batch[$index]
+                    $null = $inspected.Add($pair.Archive)
+                    $status = Read-StageRecord $lines[$index] RELEASE_PAIR_STATUS $pair.Archive
                     if ($status.missing -isnot [long] -or $status.missing -notin 0, 1, 2) {
                         throw "Invalid draft inspection result. See $($probe.Attempt)."
                     }

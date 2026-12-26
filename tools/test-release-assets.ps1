@@ -235,7 +235,14 @@ try {
     & git -C $repo -c user.name=Fixture -c user.email=test@example.invalid -c commit.gpgSign=false commit -qm 'Skill'
     & git -C $repo -c tag.gpgSign=false tag v1.2.0
     [IO.File]::WriteAllText("$skill/SKILL.md", 'private local edit')
-    $built = & $pack -Tag v1.2.0 | ConvertFrom-Json
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'release-handoff.ps1'),(Join-Path $PSScriptRoot 'build-cache.ps1') -Destination $tools
+    $inbox = Join-Path $testRoot 'shared inbox'
+    $built = & $pack -Tag v1.2.0 -HandoffDirectory $inbox | ConvertFrom-Json
+    $readyName = 'AudioLibExplorer-v1.2.0-cli-skill.zip'
+    $ready = Get-Content -LiteralPath "$inbox/ready/$readyName.ready.json" -Raw | ConvertFrom-Json
+    if ($ready.commit -cne $built.commit -or $ready.sha256 -cne $built.sha256 -or
+        $built.sha256 -ine (Get-FileHash "$inbox/assets/$readyName").Hash) { throw 'Skill handoff identity mismatch.' }
+    $script:assertionCount++
     $zip = [IO.Compression.ZipFile]::OpenRead($built.archive)
     try {
         $entries = @($zip.Entries | Where-Object Name)
@@ -386,6 +393,21 @@ if ($null -ne $body) { [IO.File]::WriteAllText("$dest/SKILL.md",$body) }
     & git @gitConfig commit -qm 'Client changes and workspace version bump'
     if ((& $comparison -Root $repo -ServerTag $serverTag).server_required) { throw 'Client-only change incorrectly required a server build.' }
     & git -C $repo -c tag.gpgSign=false tag $tag
+    $handoff = Join-Path $tools 'release-handoff.ps1'
+    $clap = Join-Path $dir "AudioLibDSP-$tag-win-x64-clap.zip"
+    $params = @{Tag=$tag;ExpectedCommit=(& git -C $repo rev-parse HEAD);HandoffDirectory=$inbox}
+    $sha = (Get-FileHash -LiteralPath $clap).Hash
+    Rejected 'out of scope server' { & $handoff @params -Archive "AudioLibServer-$tag-win-x64.zip" -AcceptedSha256 $sha } 'outside release scope'
+    Rejected 'wrong CLAP digest' { & $handoff @params -Archive $clap -AcceptedSha256 ('0'*64) } 'SHA256 mismatch'
+    $proofPath = Join-Path $testRoot 'unaccepted.json'
+    @{tag=$tag;commit=$params.ExpectedCommit;success=$false;archive_sha256=$sha} | ConvertTo-Json | Set-Content $proofPath
+    Rejected 'failed validation' { & $handoff @params -Archive $clap -ValidationReport $proofPath } 'Acceptance identity mismatch'
+    $clapReady = "$inbox/ready/AudioLibDSP-$tag-win-x64-clap.zip.ready.json"
+    if (Test-Path $clapReady) { throw 'Failed validation leaked a ready receipt.' }
+    Copy-Item -LiteralPath $clap -Destination "$inbox/assets"
+    & $handoff @params -Archive $clap -AcceptedSha256 $sha
+    if ((Get-Content $clapReady -Raw | ConvertFrom-Json).sha256 -ine $sha) { throw 'Interrupted CLAP handoff did not resume.' }
+    $script:assertionCount++
     [IO.File]::WriteAllText((Join-Path $sharedPath 'fixture.rs'), '// new shared behavior')
     & git @gitConfig commit -qam 'Shared changes after the client release'
     & git @gitConfig commit --allow-empty -qm 'Later release candidate'

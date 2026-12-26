@@ -2,7 +2,7 @@
 # Build only the portable client's two executables and their dependencies.
 # Servers use build-server-release.ps1; benchmarks are built on demand.
 [CmdletBinding()]
-param([switch]$WithoutAsio, [switch]$CleanBuildArtifacts = $true)
+param([switch]$WithoutAsio, [string]$CargoDiagnosticsDirectory, [switch]$CleanBuildArtifacts = $true)
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'build-cache.ps1')
@@ -70,8 +70,7 @@ try {
         . (Join-Path $PSScriptRoot 'prepare-asio.ps1')
         $buildArguments += @('--features', 'audiolib-desktop/asio,audiolib-cli/asio')
     }
-    cargo @buildArguments
-    if ($LASTEXITCODE -ne 0) { throw 'Rust release build failed.' }
+    Invoke-AudioLibReleaseCargo $buildArguments $buildEnvironment.TargetDirectory $CargoDiagnosticsDirectory
 } finally {
     if ($buildLease) { $buildLease.Dispose() }
     if ($buildEnvironment) { Exit-AudioLibBuildEnvironment $buildEnvironment }

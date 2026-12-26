@@ -224,7 +224,25 @@ gh api --hostname github.com --paginate 'repos/{owner}/{repo}/releases?per_page=
   --jq ".[] | select(.tag_name == \"$tag\") | [.id, .draft] | @tsv"
 ```
 
-每份原生包或 Docker 镜像通过验收后，将原归档和 `.sha256` 放入上传主机的 `accepted_assets` 目录。确认交接文件完整后，在 `ready` 目录原子提交对应的 `<archive>.ready.json`。先把 JSON 写到该目录的临时文件，关闭后再改名为最终文件名。收据的 `tag` 填冻结标签，`commit` 填发布 checkout 的完整 HEAD，`archive` 填归档 basename，`sha256` 填归档的 SHA256（64 个十六进制字符），可选 `ready_utc` 记录 UTC 就绪时间。各文件对可以独立到达。发布期间保留交付文件与收据的原始内容。
+创建空草稿并固定数字 ID 后，在上传主机为本次标签和草稿选一个独立的共享目录。先启动下面的协调器，再并行派发构建。各主机上的 `$inbox` 指向同一目录，按本机路径传入。协调器只写草稿，按标签范围等待四组或九组文件。
+
+```powershell
+./tools/release-stage-docker.ps1 -Tag $tag -DraftId $draftId -NotesFile $notes -HandoffDirectory $inbox
+```
+
+- Windows 正式客户端、Mac 客户端或 Mac 合并计划、Windows 和 Linux x64 服务端在 `release-pipeline.ps1` 的 Plan 和 Run 上传入 `-HandoffDirectory $inbox`。Windows 在 portable 验收后、固定安装前交接版本化 ZIP。Mac 在客户端验收后、服务端构建前交接。完整流程仍要确认所有计划、安装及缓存维护成功才能发布。交接失败后重跑同一计划，复用有效验收并重新核对交接内容。
+- 正式 `package-agent-skill.ps1` 同样传入 `-HandoffDirectory $inbox`。独立 CLAP 在隔离宿主验收成功后使用下方第一条命令，传入验收记录的归档摘要。无需等待 Windows 服务端。
+- 容器使用内部挂载路径。AMD64 专用计划的原生交接和两架构 Docker 镜像分别在各自验收成功后使用第二条命令，传入对应的验收 JSON。Linux ARM64 原生包只作为 Docker 输入。跨主机无法共享目录时，分别把已验收的归档、校验文件和私有验收证据送到上传主机，再逐包调用交接工具。
+- 交接工具验证冻结标签、提交、范围和摘要，向 `$inbox/assets` 放入归档与校验文件，最后原子写入 `$inbox/ready` 收据。重试时只接受内容相同的文件。发布使用 `assets` 中的清单文件，私有验收记录留在目录外。
+
+```powershell
+./tools/release-handoff.ps1 -Tag $tag -ExpectedCommit $commit -HandoffDirectory $inbox -Archive $clapZip -AcceptedSha256 $clapReceipt.sha256
+./tools/release-handoff.ps1 -Tag $tag -ExpectedCommit $commit -HandoffDirectory $inbox -Archive $archive -ValidationReport $validationJson
+```
+
+初检用 `--batch-status` 一次读取同一草稿的资产快照，逐项核对这批就绪包的摘要与大小。上传者仍在 POST 前后核验。断线后停止派发，等待所有在途上传结束，重新批量核对原草稿与全部已就绪包。确认中断项有缺失才切单路，已有文件继续复用，starter 或冲突暂停。
+
+也可沿用手动交接。每份原生包或 Docker 镜像通过验收后，将原归档和 `.sha256` 放入上传主机的 `accepted_assets` 目录。确认交接文件完整后，在 `ready` 目录原子提交对应的 `<archive>.ready.json`。先把 JSON 写到该目录的临时文件，关闭后再改名为最终文件名。收据的 `tag` 填冻结标签，`commit` 填发布 checkout 的完整 HEAD，`archive` 填归档 basename，`sha256` 填归档的 SHA256（64 个十六进制字符），可选 `ready_utc` 记录 UTC 就绪时间。各文件对可以独立到达。发布期间保留交付文件与收据的原始内容。
 
 在能直接读取交接文件的主机上，从冻结标签对应的 checkout 启动一次协调器。`-AllPairs` 按该标签的资产约定等待所有文件对。首轮合计最多两路，有空位时可先上传已就绪的原生包，等待队列中优先派发已就绪的 Docker 包。两个 Docker 架构都可首轮并行。用 `-Bash` 显式选择 Bash，或用 `-WaitSeconds` 调整就绪等待时长。
 
@@ -307,7 +325,7 @@ pwsh tools/verify-release-assets.ps1 -Tag v0.9.6 -ListExpectedAssets
 
 Windows 和 macOS 可各保留一个专用发布 checkout、一个已登记的 `CARGO_TARGET_DIR` 和一个正数缓存预算。Beta 候选和正式标签在同一个 checkout 路径使用自己的 Git 提交，正式产物仍由正式标签的管线生成。每个版本的 `RunDirectory` 单独保留。路径、工具链和 feature 选择固定后，Cargo 可以复用仍匹配的依赖和编译结果。
 
-同一 target 上依次完成客户端和服务端交付。Mac 正式发布使用 `macos-release.json`，由计划在最后统一维护 8 GiB 缓存。Windows 分开运行客户端和服务端时，前一个计划传 `-CleanBuildArtifacts:$false`，该 target 的最后一个计划指定 `-BuildCacheLimitGiB 8`。8 GiB 是两端的起始预算，可根据实际收据和可用磁盘空间调整。独立源码检查目录按开发检查的缓存规则管理。
+同一 target 上依次完成客户端和服务端交付。Mac 正式发布使用 `macos-release.json`，由计划在最后统一维护 8 GiB 缓存。Windows 的 Beta 客户端、正式客户端、服务端计划和正式 CLAP 默认保留 12 GiB。共用 target 时，前面的计划和 CLAP 打包传 `-CleanBuildArtifacts:$false`，由最后一个消费者负责维护一次。只发客户端时也要保留最后一次维护。Windows 发布计划按正预算保护主机和目标的 `release/build`、`release/deps`、`release/.fingerprint`。其他中间文件不足以回收时，检查清理收据中的 `budget_met=false` 和实际剩余字节。独立源码检查目录按开发检查的缓存规则管理。
 
 多份计划共享同一受管缓存时，等它们的构建与交付全部结束，再集中维护一次；不要给每条并行计划都追加清理。只复用原有结果、未构建/测试 Rust 的文档或流程任务不触发维护扫描。
 
@@ -332,6 +350,10 @@ pwsh -NoProfile -File tools/release-pipeline.ps1 \
 ```
 
 候选计划依次执行版本与[技能包预检](#beta-技能包验收)、所选源码检查、依赖许可证预检、原生构建和技能包导出比对。`build.json` 和两份技能包收据位于 `.rust-validation/release-pipeline/<tag>/macos-client-beta/`。
+
+### Windows 编译诊断
+
+Windows 发布计划的 Beta 与正式客户端、服务端和验收用 fixture 都在原 Cargo 命令上启用 `--timings` 和 `cargo::core::compiler::fingerprint=info`。在 `state.json` 里按阶段的 `log_directory` 查阅 `cargo-timing.html` 和 `cargo-fingerprint.log`。正式 CLAP 的对应目录为 `.rust-validation/release-pipeline/<tag>/windows-clap/attempts/build-*/`。复用时沿用原始构建证据。日志含本机路径，留在私有目录。
 
 ### macOS 正式发布顺序
 

@@ -44,11 +44,18 @@ try {
     }
     if ($stage.ContainsKey('script')) {
         $parameters = $stage.parameters
+        if ($stage.cargo_diagnostics) { $parameters.CargoDiagnosticsDirectory = Split-Path -Parent $CommandFile }
         & $stage.script @parameters
         if (!$?) { throw 'PowerShell stage failed.' }
     } else {
         $arguments = $stage.arguments
-        & $stage.command @arguments
+        if ($stage.cargo_diagnostics) {
+            if ($stage.command -cne 'cargo') { throw 'Expected a Cargo command for build diagnostics.' }
+            . (Join-Path $PSScriptRoot 'build-cache.ps1')
+            Invoke-AudioLibReleaseCargo $arguments $env:CARGO_TARGET_DIR (Split-Path -Parent $CommandFile)
+        } else {
+            & $stage.command @arguments
+        }
         if ($LASTEXITCODE -ne 0) { throw "Native stage exited with code $LASTEXITCODE." }
     }
     exit 0

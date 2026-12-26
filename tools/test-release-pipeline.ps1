@@ -258,7 +258,7 @@ $selection | ConvertTo-Json -Compress | Set-Content -LiteralPath target/compiler
     $taskStub=@'
 param($Tag,$Profile,[switch]$WithoutAsio,[switch]$SkipBuild,[switch]$SkipArchive,$BinaryDirectory,$Source,$Destination='local_release',$VersionManifest='Cargo.toml',[string[]]$Package,[switch]$Asio,
     $CandidateCommit,$RunDirectory,$CliPath,$ExpectedCommit,$ReportPath,$BuildReport,[switch]$ValidateRuntime,$SigningIdentity,$OutputDirectory,[switch]$RecordCargoFingerprint,
-    $Target,[switch]$BuildValidationFixture,$Action,$Mode,$MaxGiB,$Root,$TargetDirectory)
+    $Target,[switch]$BuildValidationFixture,$Action,$Mode,$MaxGiB,$Root,$TargetDirectory,[switch]$PreserveReleaseDependencies,$CargoDiagnosticsDirectory)
 $ErrorActionPreference='Stop'
 $fixtureRoot=[IO.Path]::GetFullPath((Get-Location).ProviderPath)
 . (Join-Path $PSScriptRoot 'build-cache.ps1')
@@ -300,6 +300,19 @@ switch -Exact ($scriptName) {
         if (Test-Path -LiteralPath (Join-Path $fixtureTarget 'missing-license')) { throw 'Synthetic external notice missing.' }
     }
     'build-release.ps1' {
+        if ($CargoDiagnosticsDirectory) {
+            function cargo {
+                if ($args -notcontains '--timings' -or $env:CARGO_LOG -cne 'cargo::core::compiler::fingerprint=info') {
+                    throw 'Missing Cargo diagnostics.'
+                }
+                Write-FixtureFile 'target/cargo-timings/cargo-timing.html' 'synthetic timings'
+                Write-Error 'fingerprint dirty fixture' -ErrorAction Continue
+                $global:LASTEXITCODE = 0
+            }
+            $priorLog = $env:CARGO_LOG
+            Invoke-AudioLibReleaseCargo @('build','--locked') $fixtureTarget $CargoDiagnosticsDirectory
+            if ($env:CARGO_LOG -cne $priorLog) { throw 'Leaked fingerprint settings.' }
+        }
         Write-FixtureFile 'target/x86_64-pc-windows-msvc/release/AudioLibExplorer.exe' "desktop without_asio=$WithoutAsio"
         Write-FixtureFile 'target/x86_64-pc-windows-msvc/release/AudioLibCli.exe' "cli without_asio=$WithoutAsio"
     }
@@ -323,6 +336,13 @@ switch -Exact ($scriptName) {
         }
         if (Test-Path -LiteralPath (Join-Path $fixtureTarget 'fail-macos-package')) { throw 'Synthetic Mac client acceptance failure.' }
         Write-FixtureFile (Join-Path $OutputDirectory 'accepted.fixture') $ExpectedCommit
+        $name = "AudioLibExplorer-$Tag-macos-arm64"
+        $archive = Join-Path $OutputDirectory "$name.zip"
+        Write-FixtureFile $archive 'accepted Mac payload'
+        $digest = (Get-FileHash -LiteralPath $archive).Hash
+        Write-FixtureFile "$archive.sha256" "$digest  $name.zip"
+        $validation = @{tag=$Tag;commit=$ExpectedCommit;success=$true;archive_sha256=$digest}
+        Write-FixtureFile (Join-Path $OutputDirectory "$name-report.json") ($validation | ConvertTo-Json)
     }
     'build-server-release.ps1' {
         if ($Target -cne 'aarch64-apple-darwin' -or !$BuildValidationFixture) { throw 'Wrong Mac server build route.' }
@@ -341,6 +361,7 @@ switch -Exact ($scriptName) {
         if ($Action -cne 'Run' -or $Mode -cne 'Intermediate' -or $TargetDirectory -cne $fixtureTarget -or $Root -cne $fixtureRoot) {
             throw 'Wrong Mac cache cleanup route.'
         }
+        if ($MaxGiB -eq 12 -and !$PreserveReleaseDependencies) { throw 'Lost Windows cache protection.' }
         $exclusive = Enter-AudioLibBuildLease $Root -Exclusive
         $exclusive.Dispose()
     }
@@ -356,6 +377,11 @@ switch -Exact ($scriptName) {
     'validate-portable.ps1' {
         if ($BinaryDirectory -cne 'dist/latest/portable') { throw 'Profile acceptance selected another payload.' }
         if (Test-Path -LiteralPath (Join-Path $fixtureTarget 'fail-accept')) { throw 'Synthetic acceptance failure.' }
+        if (Test-Path -LiteralPath (Join-Path $fixtureTarget 'swap-before-handoff')) {
+            $zip = 'dist/latest/AudioLibExplorer-latest-win-x64-portable.zip'
+            Write-FixtureFile $zip 'different ZIP'
+            Write-FixtureFile "$zip.sha256" ((Get-FileHash $zip).Hash + '  ' + [IO.Path]::GetFileName($zip))
+        }
     }
     'install-local-release.ps1' {
         if ($Source -cne 'dist/latest/portable') { throw 'Profile installation selected another payload.' }
@@ -701,17 +727,21 @@ $proof | ConvertTo-Json -Compress
     # Freeze a synthetic client-only tag and run the same Mac plan without any server stage.
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'verify-release-assets.ps1') -Destination (Join-Path $taskRoot 'tools/verify-release-assets.ps1')
     [IO.File]::WriteAllText((Join-Path $taskRoot 'tools/release-scopes.json'), '{"v1.7.13":"v1.7.12"}')
-    Invoke-FixtureGit @('add','tools/release-scopes.json','tools/verify-release-assets.ps1')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'release-handoff.ps1') -Destination (Join-Path $taskRoot 'tools')
+    Invoke-FixtureGit @('add','tools/release-scopes.json','tools/verify-release-assets.ps1','tools/release-handoff.ps1')
     Invoke-FixtureGit @('commit','-qm','Client-only scope')
     $taskTag = 'v1.7.13'
     Invoke-FixtureGit @('tag',$taskTag)
     $taskRun = Join-Path $taskRoot '.rust-validation/release-pipeline/macos-client-only'
-    $taskPreview = Invoke-Pipeline 'Plan' -WithCleanup | ConvertFrom-Json
-    if (($taskPreview.stages.id -join ',') -cne 'preflight,license-preflight,build,package-accept,build-cache-cleanup') {
+    $taskInbox = Join-Path $taskRoot '.rust-validation/shared handoff'
+    $handoffArgs = @('-HandoffDirectory',$taskInbox)
+    $taskPreview = Invoke-Pipeline 'Plan' 0 $handoffArgs -WithCleanup | ConvertFrom-Json
+    if (($taskPreview.stages.id -join ',') -cne 'preflight,license-preflight,build,package-accept,handoff-package-accept,build-cache-cleanup') {
         throw 'Client-only Mac plan retained server stages or lost acceptance/cleanup.'
     }
     [IO.File]::WriteAllText($taskCallsPath, '')
-    $null = Invoke-Pipeline 'Run' -WithCleanup
+    $null = Invoke-Pipeline 'Run' 0 $handoffArgs -WithCleanup
+    if (!(Test-Path -LiteralPath "$taskInbox/ready/AudioLibExplorer-$taskTag-macos-arm64.zip.ready.json")) { throw 'Missing Mac handoff.' }
     $taskCalls = Get-Content -LiteralPath $taskCallsPath | ForEach-Object { $_ | ConvertFrom-Json }
     if (($taskCalls.script -join ',') -cne 'check-release.ps1,check-release-licenses.ps1,build-macos-client.ps1,package-macos-client.ps1,clean-build-artifacts.ps1' -or
         $taskCalls[-1].max_gib -ne 8 -or (Read-State).stages.'build-cache-cleanup'.status -cne 'passed') {
@@ -720,6 +750,45 @@ $proof | ConvertTo-Json -Compress
     $taskPlanPath = Join-Path $PSScriptRoot 'release-plans/server-unix.json'
     if ((Invoke-Pipeline 'Plan' 1) -notmatch 'Server plan is out of scope') { throw 'Client-only tag was accepted by the server plan.' }
     Write-Host 'PASS: client-only Mac release accepted the client, skipped the server and kept the 8 GiB cleanup.'
+
+    Remove-Item -LiteralPath (Join-Path $taskMacTarget 'macos-profile')
+    $taskPlan = Get-Content (Join-Path $PSScriptRoot 'release-plans/windows-client.json') -Raw | ConvertFrom-Json -AsHashtable
+    $taskPlan.host='any'
+    $taskPlan.environment_tools=@()
+    $taskPlanPath=Join-Path $taskMacTarget 'windows-handoff.json'
+    $taskPlan | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $taskPlanPath
+    $taskRun = Join-Path $taskRoot '.rust-validation/release-pipeline/windows-handoff'
+    $name = "AudioLibExplorer-$taskTag-win-x64-portable.zip"
+    $ready = "$taskInbox/ready/$name.ready.json"
+    $failure = Join-Path $taskMacTarget 'fail-accept'
+    [IO.File]::WriteAllText($failure,'fail')
+    $null = Invoke-Pipeline 'Run' 1 $handoffArgs -WithCleanup
+    if ((Read-State).stages.accept.status -ne 'failed' -or (Test-Path $ready)) { throw 'Windows handoff before acceptance.' }
+    Remove-Item -LiteralPath $failure
+    $swap = Join-Path $taskMacTarget 'swap-before-handoff'
+    [IO.File]::WriteAllText($swap,'swap')
+    $swapResult = Invoke-Pipeline 'Run' 1 $handoffArgs -WithCleanup
+    if (($swapResult -join ' ') -notmatch 'Stage artifact changed after acceptance: package' -or (Test-Path $ready)) {
+        throw "Expected package identity refusal before handoff. $swapResult"
+    }
+    Remove-Item -LiteralPath $swap
+    [IO.File]::WriteAllText($taskCallsPath,'')
+    $null = Invoke-Pipeline 'Run' 0 $handoffArgs -WithCleanup
+    $proof = Read-State
+    $calls = Get-Content $taskCallsPath | ForEach-Object { $_ | ConvertFrom-Json }
+    if (($proof.stages.Keys -join ',') -cne 'preflight,license-preflight,build,package,accept,handoff-accept,install,build-cache-cleanup' -or
+        $calls[-1].max_gib -ne 12 -or $proof.stages.build.status -ne 'reused') { throw 'Wrong Windows handoff order or budget.' }
+    $attempt = $proof.stages.build.log_directory
+    if ([IO.File]::ReadAllText("$attempt/cargo-timing.html") -ne 'synthetic timings' -or
+        [IO.File]::ReadAllText("$attempt/cargo-fingerprint.log") -notmatch 'fingerprint dirty fixture') { throw 'Lost build diagnostics.' }
+    $receipt = Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json
+    if ($receipt.sha256 -ine (Get-FileHash "$taskInbox/assets/$name").Hash -or
+        [IO.File]::ReadAllText("$taskInbox/assets/$name.sha256").Trim() -cne "$($receipt.sha256)  $name") { throw 'Wrong public payload.' }
+    $null = Invoke-Pipeline 'Run' 0 $handoffArgs -WithCleanup
+    [IO.File]::WriteAllText("$taskInbox/assets/$name",'unexpected bytes')
+    $null = Invoke-Pipeline 'Run' 1 $handoffArgs -WithCleanup
+    if ((Read-State).stages.'handoff-accept'.status -ne 'failed') { throw 'Replaced a conflicting handoff.' }
+    Write-Host 'PASS: Windows diagnostics, 12 GiB maintenance and immediate handoff with retry/conflict checks.'
 } finally {
     [Environment]::SetEnvironmentVariable('AUDIOLIB_PIPELINE_TEST',$taskSaved)
     $env:GH_TOKEN=$taskSavedGhToken
