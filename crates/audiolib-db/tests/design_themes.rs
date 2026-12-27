@@ -68,6 +68,13 @@ fn union_legacy_protection_rollback_and_orphan_transfer() {
     let report = add(vec![1, 2, 2, 3]).unwrap();
     assert_eq!((report.changed, report.skipped), (3, 1));
     assert_eq!(
+        db.theme_members_in(ID, &[3, 4, 1, 3, 999]).unwrap(),
+        [3, 1, 3]
+    );
+    assert_eq!(db.theme_members_in(DEFAULT_THEME, &[3, 2, 1]).unwrap(), [1]);
+    assert!(db.theme_members_in(ID, &[]).unwrap().is_empty());
+    assert!(db.theme_members_in("invalid", &[1]).is_err());
+    assert_eq!(
         db.favorite_labels(1).unwrap(),
         [
             (DEFAULT_THEME.into(), "Default".into()),

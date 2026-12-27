@@ -282,6 +282,88 @@ fn child_actions() {
 }
 
 #[test]
+fn add_all_preserves_waveforms_and_selection_without_a_modal() {
+    isolated("agent_control::child_add_all");
+}
+
+#[test]
+#[ignore = "isolated label preview and owned library"]
+fn child_add_all() {
+    use audiolib_core::design_theme::DEFAULT_THEME;
+    let f = fixture();
+    search(&f, "gore", 3);
+    let ui = &f.ui;
+    let c = &f.controller;
+    let rows = ui.get_rows();
+    let target = rows.row_data(1).unwrap().id;
+    let id = target.parse::<i64>().unwrap();
+    c.select_id(id, false);
+    wait_for(ui, move |ui| ui.get_selected_id() == target);
+    ui.set_edit_notes("uncommitted".into());
+    ui.set_metadata_dirty(true);
+    c.capture_metadata(ui);
+    c.list_waveforms.suspend();
+    c.list_waveforms.invalidate();
+    let model = rows
+        .as_any()
+        .downcast_ref::<result_rows::ResultModel>()
+        .unwrap();
+    for (index, row) in rows.iter().enumerate() {
+        model.set_waveform(
+            index,
+            row.id.parse().unwrap(),
+            ListWaveformCell::Ready(
+                audiolib_core::ListWaveform::new(64, [-8192, 8192].repeat(128)).unwrap(),
+            ),
+        );
+    }
+    let mut expected = rows.iter().collect::<Vec<_>>();
+    let generation = c.search_generation.load(Ordering::Acquire);
+    let add_all = || {
+        ui.set_theme_stage(1);
+        ui.invoke_theme_apply(
+            1,
+            "results".into(),
+            "".into(),
+            DEFAULT_THEME.into(),
+            "Default".into(),
+            false,
+        );
+        assert!(ui.get_theme_counting());
+        assert!(!ui.get_library_busy() && !ui.get_background_blocked());
+    };
+    add_all();
+    ui.invoke_theme_cancel();
+    assert!(!ui.get_theme_counting());
+    assert!(ui.get_label_notice().is_empty());
+    assert!(!f.provider.get_audio(id).unwrap().favorite);
+    add_all();
+    wait_for(ui, |ui| {
+        assert!(!ui.get_library_busy() && !ui.get_background_blocked());
+        !ui.get_label_notice().is_empty() && !ui.get_theme_counting()
+    });
+    for row in &mut expected {
+        row.favorite = true;
+    }
+    assert_eq!(rows, ui.get_rows());
+    assert_eq!(rows.iter().collect::<Vec<_>>(), expected);
+    assert_eq!(ui.get_selected_row(), 1);
+    assert!(ui.get_edit_favorite() && ui.get_metadata_dirty());
+    assert_eq!(ui.get_edit_notes(), "uncommitted");
+    assert!(f.provider.get_audio(id).unwrap().notes.is_empty());
+    assert_eq!(f.provider.design_themes(None).unwrap()[0].count, 3);
+    let added = ui.get_label_notice();
+    add_all();
+    wait_for(ui, move |ui| {
+        !ui.get_label_notice().is_empty() && ui.get_label_notice() != added
+    });
+    assert_eq!(c.search_generation.load(Ordering::Acquire), generation);
+    assert_eq!(rows.iter().collect::<Vec<_>>(), expected);
+    c.list_waveforms.resume();
+    finish(&f);
+}
+
+#[test]
 fn design_theme_bulk_confirmation_and_selection() {
     isolated("agent_control::child_bulk");
 }
@@ -290,6 +372,13 @@ fn design_theme_bulk_confirmation_and_selection() {
 #[ignore = "isolated desktop and library"]
 fn child_bulk() {
     let f = fixture();
+    {
+        let mut table = f.controller.audio_table.lock().unwrap();
+        table.pagination_enabled = true;
+        table.page_size = 50;
+    }
+    f.ui.set_pagination_enabled(true);
+    f.ui.set_result_page_size(50);
     let conn = rusqlite::Connection::open(f.provider.database_path()).unwrap();
     audiolib_db::register_library_functions(&conn).unwrap();
     conn.execute_batch("WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<201)
@@ -340,11 +429,19 @@ fn child_bulk() {
     f.ui.set_theme_stage(0);
     assert_eq!(f.provider.design_themes(None).unwrap()[1].count, 2);
     preview();
+    let generation = f.controller.search_generation.load(Ordering::Acquire);
+    let rows = f.ui.get_rows();
+    assert!(rows.row_count() < 201, "exercise a match outside the page");
     f.ui.invoke_theme_apply(6, "results".into(), "".into(), "".into(), "".into(), false);
-    let c = f.controller.clone();
-    wait_for(&f.ui, move |ui| {
-        !c.library_busy.load(Ordering::Acquire) && !ui.get_searching() && fully_published(&c)
+    assert!(!f.ui.get_library_busy());
+    wait_for(&f.ui, |ui| {
+        !ui.get_label_notice().is_empty() && ui.get_rows().iter().all(|row| row.favorite)
     });
+    assert_eq!(rows, f.ui.get_rows());
+    assert_eq!(
+        f.controller.search_generation.load(Ordering::Acquire),
+        generation
+    );
     assert_eq!(f.provider.design_themes(None).unwrap()[1].count, 201);
     finish(&f);
 }

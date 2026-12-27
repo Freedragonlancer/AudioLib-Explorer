@@ -1534,13 +1534,18 @@ component SourceFooter inherits Rectangle {
 export struct DesignThemeRow { id: string, name: string, count: string, member: bool, system: bool }
 
 component FavoriteAllAction inherits Action {
-    dropdown: true; subtle: true;
+    in property <bool> counting;
+    in property <bool> chinese;
+    action-label: root.counting ? (root.chinese ? "取消统计" : "Cancel") : caption.text;
+    dropdown: !root.counting; subtle: true;
     min-height: 0px;
     width: caption.preferred-width + 54px * Theme.ui-scale;
     Image { x: 7px * Theme.ui-scale; y: (parent.height - self.height) / 2;
         width: 16px * Theme.ui-scale; height: self.width; image-fit: contain;
-        source: @image-url("icons/star.svg"); colorize: Theme.dim; }
-    caption := Text { x: 27px * Theme.ui-scale; height: parent.height; text: root.action-label;
+        source: root.counting ? @image-url("icons/close.svg") : @image-url("icons/star.svg"); colorize: Theme.dim; }
+    caption := Text { x: 27px * Theme.ui-scale; height: parent.height; text: root.chinese ? "全部收藏" : "Add all"; opacity: root.counting ? 0 : 1;
+        color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center; }
+    if root.counting: Text { x: caption.x; height: parent.height; text: root.action-label;
         color: Theme.dim; font-size: Theme.font(11); vertical-alignment: center; }
 }
 
@@ -3607,6 +3612,18 @@ export component AppWindow inherits Window {
     callback file-action-requested(string, int);
     // Stages: picker, create, rename, delete, count, confirm.
     in-out property <int> theme-stage: 0;
+    // A fast preview needs no intermediate frame. Slow counts stay cancellable
+    // in the original button without putting an overlay over the results.
+    in property <bool> theme-counting;
+    private property <bool> show-theme-count: false;
+    theme-count-delay := Timer {
+        running: false; interval: 300ms;
+        triggered => { self.running = false; root.show-theme-count = root.theme-counting; }
+    }
+    changed theme-counting => {
+        root.show-theme-count = false;
+        theme-count-delay.running = root.theme-counting;
+    }
     in-out property <string> design-theme-id;
     in property <string> design-theme-title;
     in property <string> theme-total;
@@ -3654,6 +3671,7 @@ export component AppWindow inherits Window {
     callback theme-cancel();
     function theme-picker(mode:string, audio:string, px:length, py:length) {
         if !root.theme-writable { return; }
+        if root.theme-counting { root.theme-cancel(); }
         label-notice-timer.running = false;
         root.theme-x=px; root.theme-y=py;
         root.theme-mode=mode; root.theme-audio=audio; root.theme-target=""; root.theme-name="";
@@ -4245,6 +4263,9 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         capture-key-pressed(event) => {
             root.wave-selection-shift-held = event.modifiers.shift || event.text == Key.Shift;
+            if root.theme-counting && !root.background-blocked && event.text == Key.Escape {
+                root.theme-cancel(); return accept;
+            }
             if root.server-release-visible && event.text == Key.Escape {
                 root.dismiss-modal();
                 return accept;
@@ -4682,9 +4703,12 @@ main-scroll := ScrollView {
                     Rectangle { y: (parent.height - self.height) / 2; height: 30px * Theme.ui-scale; background: Theme.trough; border-radius: 5px * Theme.ui-scale;
                         accessible-role: none;
                         HorizontalLayout { padding: 2px * Theme.ui-scale; spacing: 2px * Theme.ui-scale;
-                            FavoriteAllAction { action-label: root.chinese ? "全部收藏" : "Add all";
+                            FavoriteAllAction { chinese: root.chinese; counting: root.show-theme-count;
                                 enabled: root.theme-writable && !root.searching && root.rows.length>0;
-                                clicked => { root.theme-picker("results","",self.absolute-position.x,self.absolute-position.y+self.height); }
+                                clicked => {
+                                    if self.counting { root.theme-cancel(); }
+                                    else { root.theme-picker("results","",self.absolute-position.x,self.absolute-position.y+self.height); }
+                                }
                             }
 
                             IconSegment { icon: @image-url("icons/filter.svg"); label: root.chinese ? "筛选" : "Filters"; active: root.inspector-visible && root.filters-visible; count: root.filter-count; clicked => { root.show-sidebar-page(true); } }
@@ -5639,9 +5663,12 @@ main-scroll := ScrollView {
                         Rectangle { y: (parent.height - self.height) / 2; height: 30px * Theme.ui-scale; background: Theme.trough; border-radius: 7px * Theme.ui-scale; border-width: 1px; border-color: Theme.border;
                             accessible-role: none;
                             HorizontalLayout { padding: 2px * Theme.ui-scale; spacing: 2px * Theme.ui-scale;
-                                FavoriteAllAction { action-label: root.chinese ? "全部收藏" : "Add all";
+                                FavoriteAllAction { chinese: root.chinese; counting: root.show-theme-count;
                                     enabled: root.theme-writable && !root.searching && root.rows.length>0;
-                                clicked => { root.theme-picker("results","",self.absolute-position.x,self.absolute-position.y+self.height); }
+                                    clicked => {
+                                        if self.counting { root.theme-cancel(); }
+                                        else { root.theme-picker("results","",self.absolute-position.x,self.absolute-position.y+self.height); }
+                                    }
                                 }
 
                                 StudioIconSegment { icon: @image-url("icons/filter.svg"); show-label: root.wide-layout; label: root.chinese ? "筛选" : "Filters"; active: root.inspector-visible && root.filters-visible; count: root.filter-count; clicked => { root.show-sidebar-page(true); } }
@@ -6631,10 +6658,9 @@ main-scroll := ScrollView {
                     Rectangle { visible: root.theme-stage==2 || root.theme-stage==3; height: self.visible ? 40px * Theme.ui-scale : 0px;
                         theme-input := LineEdit { text-module: 1; text <=> root.theme-name; input-label: root.chinese ? "收藏标签名称" : "Favorite label name"; accepted => { root.apply-theme(); } }
                     }
-                    if root.theme-stage==4 || root.theme-stage==5: Text {
+                    if root.theme-stage==4: Text {
                         vertical-stretch: 1; wrap: word-wrap; color: Theme.ink; font-size: Theme.font(13); vertical-alignment: center;
-                        text: root.theme-stage==4 ? (root.chinese ? "删除「"+root.theme-name+"」？仅属于该收藏标签的音效会转入 Default。" : "Delete “"+root.theme-name+"”? Sounds only in this label move to Default.")
-                          : (root.chinese ? "正在统计全部匹配音效…" : "Counting all matching sounds…");
+                        text: root.chinese ? "删除「"+root.theme-name+"」？仅属于该收藏标签的音效会转入 Default。" : "Delete “"+root.theme-name+"”? Sounds only in this label move to Default.";
                     }
                     if root.theme-stage==6: VerticalLayout {
                         vertical-stretch: 1; spacing: 7px * Theme.ui-scale; alignment: center;
@@ -6647,7 +6673,7 @@ main-scroll := ScrollView {
                     if root.theme-stage>1: HorizontalLayout { height: 32px * Theme.ui-scale; spacing: 8px * Theme.ui-scale;
                         Rectangle { horizontal-stretch: 1; }
                         Action { width: 84px * Theme.ui-scale; label: root.chinese ? "取消" : "Cancel"; action-label: root.chinese ? "取消收藏标签操作" : "Cancel label action"; clicked => { root.dismiss-theme(); } }
-                        if root.theme-stage!=5: Action { width: 112px * Theme.ui-scale; primary: true;
+                        Action { width: 112px * Theme.ui-scale; primary: true;
                             label: root.theme-stage==4 ? (root.chinese ? "删除" : "Delete") : root.theme-stage==6 ? (root.chinese ? "确认加入" : "Add all") : (root.chinese ? "保存" : "Save");
                             enabled: root.theme-stage>=4 || root.theme-name!="";
                             clicked => { root.apply-theme(); }

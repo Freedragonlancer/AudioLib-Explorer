@@ -731,6 +731,22 @@ pub trait DataProvider: Send + Sync {
             .map(|theme| (theme.id, theme.name))
             .collect())
     }
+    /// Return the supplied audio IDs belonging to one favorite label, in input order.
+    /// This checks a client working set without fetching the entire label.
+    fn theme_members_in(&self, label: &str, ids: &[i64]) -> Result<Vec<i64>> {
+        design_theme::validate_id(label)?;
+        let mut members = Vec::new();
+        for &id in ids {
+            if self
+                .favorite_labels(id)?
+                .iter()
+                .any(|(name, _)| name == label)
+            {
+                members.push(id);
+            }
+        }
+        Ok(members)
+    }
     /// Count and bind the complete matching set, ignoring pagination.
     fn preview_theme(
         &self,
