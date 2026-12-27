@@ -142,6 +142,29 @@ pub(super) fn favorite_labels(
         .map_err(db_error)
 }
 
+pub(super) fn members_in(provider: &SqliteProvider, label: &str, ids: &[i64]) -> Result<Vec<i64>> {
+    validate_id(label)?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Probe only the supplied identities against the membership index. One
+    // statement keeps the read consistent even across SQLite's parameter limit.
+    let ids = serde_json::to_string(ids).map_err(|e| Error::Validation(e.to_string()))?;
+    let c = provider.reader()?;
+    let mut stmt = c
+        .prepare_cached(
+            "SELECT item.value FROM json_each(?1) item
+         WHERE EXISTS (SELECT 1 FROM design_theme_members
+                       WHERE theme_id=?2 AND audio_id=item.value)
+         ORDER BY item.key",
+        )
+        .map_err(db_error)?;
+    stmt.query_map(params![ids, label], |row| row.get(0))
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_error)
+}
+
 pub(super) fn list(provider: &SqliteProvider, audio: Option<i64>) -> Result<Vec<DesignTheme>> {
     let c = provider.reader()?;
     if !installed(&c)? {

@@ -960,6 +960,13 @@ impl MetadataState {
         });
     }
 
+    fn enqueue_label_add(&mut self, change: audiolib_core::design_theme::ThemeChange) {
+        // Search-wide jobs have no single editor ID. The label worker consumes
+        // the validated change before any per-file bookkeeping sees the job.
+        let id = change.ids().first().copied().unwrap_or_default();
+        self.enqueue(id, MetadataWrite::AddLabel(Arc::new(change)));
+    }
+
     fn enqueue_all(&mut self) -> Result<u64, String> {
         for draft in self.drafts.values() {
             draft.patch.validate().map_err(|error| error.to_string())?;
