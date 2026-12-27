@@ -3,7 +3,7 @@
 <img src="resources/icons/AudioLibExplorer.png" align="right" width="96" height="96" alt="AudioLib Explorer icon">
 
 <!-- BEGIN RELEASE DOWNLOADS -->
-**Latest stable releases** [Client v1.7.15](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.15) · [Server v1.7.15](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.15)
+**Latest stable releases** [Client v1.7.16](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.16) · [Server v1.7.16](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.16)
 <!-- END RELEASE DOWNLOADS -->
 
 [中文](README.md) · **English** · [Quick start](#download-and-quick-start) · [Agent CLI](#ai-agents-and-sound-design)
@@ -12,7 +12,7 @@
 
 **AI agents** can use the CLI to search your library, analyze waveforms and retrieve original WAVs or frame-accurate clips. Pair it with an end-to-end audio model such as [GPT-6.3 Astra](https://openai.com/index/introducing-gpt-6-3-astra/) to build a [sound design pipeline](#ai-agents-and-sound-design) from source selection through editing, layering and quality checks.
 
-**[What's new in v1.7.15](doc/Rust_Release_1.7.15.md)** New Find similar sounds tabs default to Hybrid. Adding a favorite tag keeps waveforms and selections in place.
+**[What's new in v1.7.16](doc/Rust_Release_1.7.16.md)** Add all results to favorites in the background and see how many were saved. Sidebar covers stay visible during refreshes.
 
 **[What's new in v1.7.12](doc/Rust_Release_1.7.12.md)** Click a folder name to select it and its arrow to expand or collapse it. Fixed window flashes with GPU rendering on Windows.
 

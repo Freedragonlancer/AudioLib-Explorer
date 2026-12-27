@@ -40,6 +40,7 @@ AI 智能搜索、可编辑 Skill 与设置使用见 [Rust AI Search](Rust_AI_Se
 | [Large-library GUI Search](Rust_GUI_Search_Performance.md) | Query cancellation, directory facet reuse, virtualized tree models and GUI benchmark |
 | [Release Notes](Rust_Release_Notes.md) | Candidate changes and published client/server release history |
 | [1.7.8 release record](Rust_Release_1.7.8.md) | Source-folder navigation from similarity matches and Beta CLI skill verification |
+| [1.7.16 release record](Rust_Release_1.7.16.md) | Background favorite updates and sidebar artwork |
 | [1.7.15 release record](Rust_Release_1.7.15.md) | Hybrid search defaults and favorite tags |
 | [1.7.14 release record](Rust_Release_1.7.14.md) | AI search settings, cover layout and favorite tags |
 | [1.7.13 release record](Rust_Release_1.7.13.md) | Waveform switching, remote retries and Windows window frames |

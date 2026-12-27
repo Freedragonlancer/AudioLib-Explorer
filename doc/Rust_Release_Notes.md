@@ -8,6 +8,8 @@
 
 本次同步发布客户端和服务端。已有音效库和索引无需重建。
 
+[下载 1.7.16](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.16) · [1.7.16 发布记录](Rust_Release_1.7.16.md)
+
 # 1.7.15 以声搜声默认融合与收藏体验改进
 
 程序 1.7.15 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
