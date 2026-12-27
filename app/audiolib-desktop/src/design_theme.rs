@@ -242,6 +242,9 @@ impl Controller {
     }
 
     fn cancel_theme_preview(&self) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_theme_counting(false);
+        }
         if let Some(cancel) = self.themes.cancel.lock().unwrap().take() {
             cancel.store(true, Ordering::Release)
         }
@@ -350,21 +353,52 @@ impl Controller {
             ui.set_status(err.to_string().into());
             return;
         }
-        // Adding explicit IDs always sets the favorite projection. Removing a
-        // membership may leave other labels, so keep its authoritative reload.
-        if let ThemeChange::Add { ids, .. } = &change {
+        // Both forms of addition can only turn stars on. Removing a membership
+        // may leave other labels, so keep its authoritative reload.
+        if matches!(
+            change,
+            ThemeChange::Add { .. } | ThemeChange::AddSearch { .. }
+        ) {
             if let Err(error) = self.require_metadata_writable() {
                 ui.set_status(error.into());
                 return;
             }
-            self.metadata
-                .lock()
-                .unwrap()
-                .enqueue(ids[0], MetadataWrite::AddLabel(Arc::new(change)));
+            self.metadata.lock().unwrap().enqueue_label_add(change);
             self.metadata_wake.notify_all();
             return;
         }
         self.run_library_operation(LibraryOperation::Theme(change));
+    }
+
+    /// An AddSearch receipt contains counts, not IDs. Read back just the stars
+    /// that can change in this client, including a selection parked on another tab.
+    /// Neither the page at confirmation nor a later search is the write target.
+    fn loaded_label_members(&self, label: &str) -> audiolib_core::Result<HashSet<i64>> {
+        let mut ids: HashSet<_> = self
+            .records
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|file| !file.favorite)
+            .map(|file| file.id)
+            .collect();
+        if let Some(file) = self.selected.lock().unwrap().as_ref() {
+            ids.insert(file.id);
+        }
+        if let Some(job) = self.latest_selection.lock().unwrap().as_ref() {
+            ids.insert(job.id);
+        }
+        {
+            let state = self.metadata.lock().unwrap();
+            ids.extend(state.drafts.keys().chain(state.saved.keys()).copied());
+        }
+        self.collect_unstarred_matches(&mut ids);
+        let ids = ids.into_iter().collect::<Vec<_>>();
+        Ok(self
+            .provider()
+            .theme_members_in(label, &ids)?
+            .into_iter()
+            .collect())
     }
 
     /// Run on the Metadata worker so close and source changes drain this write.
@@ -386,7 +420,25 @@ impl Controller {
                 )
             },
         );
-        let ids: HashSet<_> = change.ids().iter().copied().collect();
+        let mut refresh_needed = false;
+        let ids = match (&*change, &result) {
+            (ThemeChange::AddSearch { .. }, Ok(report)) => {
+                // The write is already committed. A read failure must never prompt
+                // a duplicate submission or leave the FIFO stalled.
+                survive_panic(
+                    || {
+                        self.loaded_label_members(&report.id)
+                            .map_err(|e| e.to_string())
+                    },
+                    || "Favorite label read failed".to_string(),
+                )
+                .unwrap_or_else(|_| {
+                    refresh_needed = true;
+                    HashSet::new()
+                })
+            }
+            _ => change.ids().iter().copied().collect(),
+        };
         let mut state = self.metadata.lock().unwrap();
         if result.is_ok() {
             for id in &ids {
@@ -423,7 +475,7 @@ impl Controller {
             match result {
                 Err(error) => ui.set_status(error.into()),
                 Ok(report) => {
-                    c.publish_label_add(&ui, &ids, &report);
+                    c.publish_label_add(&ui, &ids, &report, &change, refresh_needed);
                 }
             }
         });
@@ -436,6 +488,8 @@ impl Controller {
         ui: &AppWindow,
         ids: &HashSet<i64>,
         report: &ThemeReport,
+        change: &ThemeChange,
+        refresh_needed: bool,
     ) {
         if let Some(job) = self.latest_selection.lock().unwrap().as_ref()
             && ids.contains(&job.id)
@@ -466,19 +520,43 @@ impl Controller {
         }
         // An in-flight read may still contain pre-write flags. Membership filters
         // may gain records outside the displayed window. Ordinary pages stay put.
-        let membership_filter = {
+        let may_gain_rows = {
             let request = self.request.lock().unwrap();
-            request.filters.favorites_only
-                || request.filters.design_theme_id.as_ref() == Some(&report.id)
+            let favorites = request.filters.favorites_only;
+            let target = request.filters.design_theme_id.as_ref() == Some(&report.id);
+            if let ThemeChange::AddSearch {
+                request: original, ..
+            } = change
+            {
+                // A user can navigate into a different favorites view during the write.
+                (favorites
+                    && !original.filters.favorites_only
+                    && original.filters.design_theme_id.is_none())
+                    || (target && original.filters.design_theme_id.as_ref() != Some(&report.id))
+            } else {
+                (favorites || target) && ids.iter().any(|&id| self.result_row_index(id).is_none())
+            }
         };
-        if ui.get_searching()
-            || (membership_filter
-                && report.changed != 0
-                && ids.iter().any(|&id| self.result_row_index(id).is_none()))
-        {
+        if refresh_needed || ui.get_searching() || (may_gain_rows && report.changed != 0) {
             self.refresh_result_window(ui);
         }
-        let message = if report.changed == 0 {
+        let message = if matches!(change, ThemeChange::AddSearch { .. }) {
+            let added = grouped_count(report.changed);
+            let skipped = grouped_count(report.skipped);
+            if report.changed == 0 {
+                self.localized("全部已在该收藏标签中", "All sounds already in this label")
+            } else if report.skipped > 0 {
+                self.localized(
+                    &format!("已收藏 {added} 条，跳过重复 {skipped} 条"),
+                    &format!("Added {added} · {skipped} already in label"),
+                )
+            } else {
+                self.localized(
+                    &format!("已全部加入收藏标签 · {added} 条"),
+                    &format!("Added all {added} to label"),
+                )
+            }
+        } else if report.changed == 0 {
             self.localized("已在该收藏标签中", "Already in this label")
         } else if ids.len() == 1 {
             self.localized("已加入收藏标签", "Added to favorite label")
@@ -514,12 +592,23 @@ impl Controller {
         let search = self.search_generation.load(Ordering::Acquire);
         let cancel = Arc::new(AtomicBool::new(false));
         *self.themes.cancel.lock().unwrap() = Some(cancel.clone());
-        ui.set_theme_stage(5);
+        ui.set_theme_stage(0);
+        ui.set_theme_counting(true);
         let c = self.clone();
         std::thread::spawn(move || {
             let result = provider.preview_theme(&target, &request, cancel.clone());
             post(c.ui.clone(), move |ui| {
-                if cancel.load(Ordering::Acquire) || ui.get_theme_stage() != 5 {
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                ui.set_theme_counting(false);
+                if !c.available()
+                    || ui.get_theme_stage() != 0
+                    || ui.get_background_blocked()
+                    || ui.get_timbre_visible()
+                    || library != c.library_generation.load(Ordering::Acquire)
+                    || search != c.search_generation.load(Ordering::Acquire)
+                {
                     return;
                 }
                 let preview = match result {

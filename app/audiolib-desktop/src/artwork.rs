@@ -10,6 +10,10 @@ const MAX_ENCODED_BYTES: usize = 8 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 4096;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+/// Retain enough pixels for the large high-DPI sidebar, even under cache pressure.
+pub(crate) const SIDEBAR_MAX_SIDE: u32 = 192;
+// More than a full RGBA preview with PNG framing. Never repeatedly shrink a preview.
+const LARGE_ENTRY_BYTES: u64 = 160 * 1024;
 
 /// Stable filename component; no source paths or server addresses appear in filenames.
 pub(crate) fn key(parts: &[&str]) -> String {
@@ -108,23 +112,97 @@ pub(crate) fn cache_stats(cache: &Path) -> std::io::Result<(usize, u64)> {
     Ok((files.len(), bytes))
 }
 
-/// Clear/prune only this application's flat thumbnail files. Never follow child links.
-pub(crate) fn clean_cache(cache: &Path, clear: bool) -> std::io::Result<usize> {
-    let mut files = owned_cache_files(cache)?;
+/// Clear only this application's flat thumbnail files. Never follow child links.
+pub(crate) fn clear_cache(cache: &Path) -> std::io::Result<usize> {
+    let files = owned_cache_files(cache)?;
+    for file in &files {
+        std::fs::remove_file(&file.path)?;
+    }
+    Ok(files.len())
+}
+
+/// A single desktop owns the cache. Charge even replacements at full size so
+/// the remaining allowance is conservative between directory enumerations.
+#[derive(Default)]
+pub(crate) struct CacheBudget {
+    remaining: u64,
+}
+
+impl CacheBudget {
+    pub(crate) fn record_write(&mut self, path: &Path, validator_bytes: usize) {
+        let bytes = std::fs::symlink_metadata(path)
+            .map(|info| info.len().saturating_add(validator_bytes as u64))
+            .unwrap_or(u64::MAX);
+        self.remaining = self.remaining.checked_sub(bytes).unwrap_or_else(|| {
+            path.parent()
+                .and_then(Path::parent)
+                .and_then(|cache| prune_cache(cache, MAX_CACHE_BYTES).ok())
+                .unwrap_or_default()
+        });
+    }
+}
+
+/// Reclaim detail resolution before evicting whole covers. The validator is
+/// only valid for the original pixels. A foreground read can fetch them again.
+fn prune_cache(cache: &Path, limit: u64) -> std::io::Result<u64> {
+    let files = owned_cache_files(cache)?;
     let mut total = files
         .iter()
         .fold(0_u64, |total, file| total.saturating_add(file.bytes));
-    files.sort_by_key(|file| file.modified);
-    let mut removed = 0;
-    for file in files {
-        if !clear && total <= MAX_CACHE_BYTES {
-            break;
-        }
-        std::fs::remove_file(file.path)?;
-        total = total.saturating_sub(file.bytes);
-        removed += 1;
+    if total <= limit {
+        return Ok(limit - total);
     }
-    Ok(removed)
+    let (images, tags): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|file| file.path.extension().is_some_and(|ext| ext == "png"));
+    let mut tags: std::collections::HashMap<_, _> = tags
+        .into_iter()
+        .map(|file| (file.path.with_extension("png"), file))
+        .collect();
+    let mut entries: Vec<_> = images
+        .into_iter()
+        .map(|image| {
+            let tag = tags.remove(&image.path);
+            (image, tag)
+        })
+        .collect();
+    // Older caches can have orphaned validators. Drop those first.
+    for tag in tags.into_values() {
+        std::fs::remove_file(tag.path)?;
+        total = total.saturating_sub(tag.bytes);
+    }
+    entries.sort_by_key(|(image, _)| image.modified);
+    for (file, tag) in entries
+        .iter_mut()
+        .filter(|(file, _)| file.bytes > LARGE_ENTRY_BYTES)
+    {
+        if total <= limit {
+            return Ok(limit - total);
+        }
+        let Some(preview) = read_thumbnail(&file.path, SIDEBAR_MAX_SIDE) else {
+            continue;
+        };
+        if let Some(tag) = tag.take() {
+            std::fs::remove_file(tag.path)?;
+            total = total.saturating_sub(tag.bytes);
+        }
+        save_thumbnail(&file.path, &preview)?;
+        let bytes = std::fs::symlink_metadata(&file.path)?.len();
+        total = total.saturating_sub(file.bytes).saturating_add(bytes);
+        file.bytes = bytes;
+    }
+    for (image, tag) in entries {
+        if total <= limit {
+            return Ok(limit - total);
+        }
+        if let Some(tag) = tag {
+            std::fs::remove_file(tag.path)?;
+            total = total.saturating_sub(tag.bytes);
+        }
+        std::fs::remove_file(image.path)?;
+        total = total.saturating_sub(image.bytes);
+    }
+    Ok(limit.saturating_sub(total))
 }
 
 /// Decode with strict dimensions and an allocation budget, then retain only display pixels.
@@ -176,6 +254,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pressure_keeps_sidebar_pixels_and_invalidates_only_reduced_details() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("artwork");
+        let detail = cache.join("0123456789abcdef.png");
+        let small = cache.join("fedcba9876543210.png");
+        let mut seed = 1u32;
+        let pixels = RgbaImage::from_fn(512, 512, |_, _| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            image::Rgba(seed.to_le_bytes())
+        });
+        save_thumbnail(&detail, &pixels).unwrap();
+        assert!(detail.metadata().unwrap().len() > LARGE_ENTRY_BYTES);
+        save_thumbnail(&small, &RgbaImage::new(32, 32)).unwrap();
+        for path in [&detail, &small] {
+            std::fs::write(path.with_extension("etag"), "full").unwrap();
+        }
+        let limit = LARGE_ENTRY_BYTES;
+        let free = prune_cache(root.path(), limit).unwrap();
+        assert_eq!(cache_stats(root.path()).unwrap(), (3, limit - free));
+        let preview = read_thumbnail(&detail, 512).unwrap();
+        assert_eq!(preview.dimensions(), (SIDEBAR_MAX_SIDE, SIDEBAR_MAX_SIDE));
+        assert!(!detail.with_extension("etag").exists());
+        assert!(small.is_file() && small.with_extension("etag").is_file());
+        // Even compact entries eventually obey the hard ceiling, in pairs.
+        prune_cache(root.path(), 0).unwrap();
+        assert_eq!(cache_stats(root.path()).unwrap(), (0, 0));
+    }
+
+    #[test]
     fn cache_stats_and_cleanup_share_flat_owned_file_boundaries() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(cache_stats(root.path()).unwrap(), (0, 0));
@@ -198,7 +305,7 @@ mod tests {
             std::fs::read(directory.join("0123456789abcdef.png")).unwrap(),
             b"image"
         );
-        assert_eq!(clean_cache(root.path(), true).unwrap(), 2);
+        assert_eq!(clear_cache(root.path()).unwrap(), 2);
         assert_eq!(cache_stats(root.path()).unwrap(), (0, 0));
         assert!(directory.join("manual.png").is_file());
         assert!(directory.join("0123456789abcdef.hidden").is_file());
@@ -225,7 +332,7 @@ mod tests {
         symlink(&target, directory.join("0123456789abcdef.png")).unwrap();
         symlink(root.path(), directory.join("fedcba9876543210.etag")).unwrap();
         assert_eq!(cache_stats(&cache).unwrap(), (0, 0));
-        assert_eq!(clean_cache(&cache, true).unwrap(), 0);
+        assert_eq!(clear_cache(&cache).unwrap(), 0);
         assert!(directory.join("0123456789abcdef.png").is_symlink());
         assert_eq!(std::fs::read(&target).unwrap(), b"outside bytes");
 
@@ -233,7 +340,7 @@ mod tests {
         std::fs::create_dir(&linked_cache).unwrap();
         symlink(&directory, linked_cache.join("artwork")).unwrap();
         assert!(cache_stats(&linked_cache).is_err());
-        assert!(clean_cache(&linked_cache, true).is_err());
+        assert!(clear_cache(&linked_cache).is_err());
     }
 
     fn encoded(width: u32, height: u32) -> Vec<u8> {

@@ -3023,6 +3023,9 @@ impl DataProvider for SqliteProvider {
     fn favorite_labels(&self, audio: i64) -> Result<Vec<(String, String)>> {
         design_theme::favorite_labels(self, audio)
     }
+    fn theme_members_in(&self, label: &str, ids: &[i64]) -> Result<Vec<i64>> {
+        design_theme::members_in(self, label, ids)
+    }
     fn preview_theme(
         &self,
         target: &audiolib_core::design_theme::ThemeTarget,

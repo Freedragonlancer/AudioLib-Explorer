@@ -332,6 +332,24 @@ impl Controller {
 
     // A label operation can target a match outside the normal search page. Refresh
     // from the committed provider while the library write gate is still held.
+    pub(in crate::controller) fn collect_unstarred_matches(&self, ids: &mut HashSet<i64>) {
+        let state = self.timbre.state.lock().unwrap();
+        let parked = [&state.text_view, &state.sound_view]
+            .into_iter()
+            .flatten()
+            .filter_map(|view| view.file.as_ref());
+        ids.extend(
+            state
+                .browser
+                .entries
+                .iter()
+                .map(|entry| &entry.file)
+                .chain(parked)
+                .filter(|file| !file.favorite)
+                .map(|file| file.id),
+        );
+    }
+
     pub(in crate::controller) fn match_favorites(
         &self,
         db: &SqliteProvider,

@@ -116,6 +116,7 @@ impl Controller {
         let mut found = 0;
         let mut done = 0usize;
         let mut updates = Vec::new();
+        let mut last_update = Instant::now();
         let mut first_error = None;
         for (index, facet) in albums.into_iter().enumerate() {
             if cancel.load(Ordering::Acquire)
@@ -160,7 +161,13 @@ impl Controller {
                 }
             }
             done += 1;
-            if done == 1 || done.is_multiple_of(8) || done == total {
+            if shared_album_artwork::cover_batch_due(
+                updates.len(),
+                last_update.elapsed(),
+                done == total,
+            ) && (done < total || !updates.is_empty())
+            {
+                last_update = Instant::now();
                 let batch = std::mem::take(&mut updates);
                 let confirmed = self.clone();
                 let run_cancel = cancel.clone();
@@ -171,7 +178,13 @@ impl Controller {
                     {
                         return;
                     }
-                    confirmed.apply_sidebar_covers(&ui, batch);
+                    if !batch.is_empty() {
+                        confirmed.apply_sidebar_covers(&ui, batch);
+                    }
+                    // The completion callback publishes the definitive count.
+                    if done == total {
+                        return;
+                    }
                     ui.set_artwork_precache_status(
                         if ui.get_chinese() {
                             format!("正在载入封面：{done}/{total}，找到 {found} 张")
