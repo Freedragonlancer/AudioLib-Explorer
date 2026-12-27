@@ -1,6 +1,7 @@
 // app/audiolib-desktop/src/shared_album_artwork.rs
 //! Directory-scoped cover resolution; shared albums and source Metadata stay unchanged.
 use super::*;
+use crate::artwork::SIDEBAR_MAX_SIDE;
 use crate::directory_artwork_choices::Choice;
 use audiolib_remote::ArtworkReply;
 
@@ -8,7 +9,6 @@ use audiolib_remote::ArtworkReply;
 const ARTWORK_BUSY_RETRIES: u32 = 3;
 // Pixel budgets for compact and expanded library rows on high-DPI displays.
 const SIDEBAR_COVER_SIDE: u32 = 96;
-const LARGE_SIDEBAR_COVER_SIDE: u32 = 192;
 
 #[cfg(test)]
 #[path = "shared_album_artwork_migration_tests.rs"]
@@ -26,13 +26,49 @@ pub(super) fn sidebar_image(pixels: &image::RgbaImage) -> Image {
     ))
 }
 
+// Slint compares embedded buffers by identity and two empty images as unequal.
+// Compare pixels only for the initial window or selected row, never for the full model.
+pub(super) fn same_pixels(previous: &Image, pixels: &image::RgbaImage) -> bool {
+    let size = previous.size();
+    (size.width, size.height) == pixels.dimensions()
+        && previous
+            .to_rgba8()
+            .is_some_and(|old| old.as_bytes() == pixels.as_raw())
+}
+
+pub(super) fn reuse_sidebar_image(previous: Image, pixels: &image::RgbaImage) -> Image {
+    if same_pixels(&previous, pixels) {
+        previous
+    } else {
+        sidebar_image(pixels)
+    }
+}
+
+pub(super) fn same_album_content(before: &AlbumRow, after: &AlbumRow) -> bool {
+    before.name == after.name
+        && before.count == after.count
+        && (before.cover == after.cover
+            || (before.cover.size().width == 0 && after.cover.size().width == 0))
+}
+
 pub(super) struct SidebarCover {
     pub(super) hint: Option<ArtworkFolderContext>,
     pub(super) pixels: image::RgbaImage,
 }
 
+// Bound pixel payloads even on a hot cache. On a slow pass, publish at most
+// once per interval, including when progress advances without finding covers.
+const COVER_BATCH_SIZE: usize = 64;
+const COVER_REFRESH: Duration = Duration::from_millis(200);
+
+pub(super) fn cover_batch_due(pending: usize, elapsed: Duration, last: bool) -> bool {
+    last || pending >= COVER_BATCH_SIZE || elapsed >= COVER_REFRESH
+}
+
 pub(super) enum SidebarThumbnail {
     Cached(SidebarCover),
+    /// No cache read yet. The displayed image is still valid within this revision.
+    Deferred,
     Missing,
     Busy(Option<ArtworkFolderContext>),
 }
@@ -46,6 +82,7 @@ impl Controller {
     ) {
         let rows = ui.get_albums();
         let provider = self.provider();
+        let mut positions = None;
         for (index, album_id, cover) in batch {
             if self.remembered_album_folder(&provider, album_id) != cover.hint {
                 continue;
@@ -57,7 +94,15 @@ impl Controller {
             {
                 Some(index)
             } else {
-                rows.iter().position(|row| row.id.as_str() == id)
+                positions
+                    .get_or_insert_with(|| {
+                        rows.iter()
+                            .enumerate()
+                            .map(|(index, row)| (row.id, index))
+                            .collect::<HashMap<_, _>>()
+                    })
+                    .get(id.as_str())
+                    .copied()
             };
             if let Some(at) = at
                 && let Some(mut row) = rows.row_data(at)
@@ -255,7 +300,7 @@ impl Controller {
 
     pub(super) fn sidebar_cover_side(&self) -> u32 {
         if self.window_layout.lock().unwrap().album_large_cover == Some(true) {
-            LARGE_SIDEBAR_COVER_SIDE
+            SIDEBAR_MAX_SIDE
         } else {
             SIDEBAR_COVER_SIDE
         }
@@ -679,26 +724,34 @@ impl Controller {
                 return cached;
             }
             let allowed = self.config.lock().unwrap().allowed_scan_roots.clone();
+            let mut incomplete = false;
             for member in members {
                 if !self.artwork_current(job) {
                     return None;
                 }
-                let Some(path) =
-                    audiolib_core::validate_wav_path(Path::new(&member.file_path), &allowed).ok()
-                else {
-                    continue;
+                let artwork =
+                    audiolib_core::validate_wav_path(Path::new(&member.file_path), &allowed)
+                        .and_then(|path| audiolib_audio::probe_with_artwork(&path));
+                let art = match artwork {
+                    Ok((_, Some(art))) => art,
+                    Err(audiolib_core::Error::Io(_)) => {
+                        incomplete = true;
+                        continue;
+                    }
+                    _ => continue,
                 };
-                let pixels = audiolib_audio::probe_with_artwork(&path)
-                    .ok()
-                    .and_then(|(_, art)| art)
-                    .and_then(|art| crate::artwork::decode_thumbnail(&art.bytes, 512));
-                if let Some(pixels) = pixels {
+                if let Some(pixels) = crate::artwork::decode_thumbnail(&art.bytes, 512) {
                     return self.finish_album_cache(
                         job,
                         &image_path,
-                        Some((pixels, Some(&fingerprint))),
+                        Some((pixels, (!incomplete).then_some(fingerprint.as_str()))),
                     );
                 }
+            }
+            // A compact preview intentionally has no full-size validator. An
+            // offline source cannot confirm its removal. Retry on selection.
+            if incomplete && self.artwork_current(job) {
+                return cached;
             }
             self.finish_album_cache(job, &image_path, None)
         }
@@ -710,7 +763,19 @@ impl Controller {
         path: &Path,
         replacement: Option<(image::RgbaImage, Option<&str>)>,
     ) -> Option<image::RgbaImage> {
-        let _cache = self.artwork_cache_lock.lock().unwrap();
+        // A warmup only needs the largest sidebar resolution. Don't associate
+        // reduced pixels with a full-size ETag or local source fingerprint.
+        let replacement = replacement.map(|(pixels, validator)| {
+            if job.background && pixels.width().max(pixels.height()) > SIDEBAR_MAX_SIDE {
+                let preview = image::DynamicImage::ImageRgba8(pixels)
+                    .thumbnail(SIDEBAR_MAX_SIDE, SIDEBAR_MAX_SIDE)
+                    .into_rgba8();
+                (preview, None)
+            } else {
+                (pixels, validator)
+            }
+        });
+        let mut budget = self.artwork_cache_lock.lock().unwrap();
         if !self.artwork_current(job) {
             return None;
         }
@@ -728,15 +793,20 @@ impl Controller {
             }
             return None;
         };
+        // Never publish reduced or replaced pixels under an old validator,
+        // even if the process exits between the PNG and sidecar writes.
+        let validator_path = path.with_extension("etag");
+        if let Err(error) = std::fs::remove_file(&validator_path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Some(pixels);
+        }
         if crate::artwork::save_thumbnail(path, &pixels).is_ok() {
             if let Some(etag) = etag {
-                let _ = std::fs::write(path.with_extension("etag"), etag);
-            } else {
-                let _ = std::fs::remove_file(path.with_extension("etag"));
+                let _ = std::fs::write(validator_path, etag);
             }
+            budget.record_write(path, etag.map_or(0, str::len));
         }
-        let cache = self.config.lock().unwrap().paths.cache.clone();
-        let _ = crate::artwork::clean_cache(&cache, false);
         Some(pixels)
     }
 }

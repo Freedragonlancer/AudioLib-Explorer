@@ -3,6 +3,75 @@
 use super::*;
 
 #[test]
+fn sidebar_cover_publication_skips_unchanged_rows_and_batches_a_hot_cache() {
+    use shared_album_artwork::{
+        cover_batch_due, reuse_sidebar_image, same_album_content, sidebar_image,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let pixels = image::RgbaImage::from_pixel(8, 8, image::Rgba([25, 85, 120, 255]));
+    let mut pending = 0;
+    let mut batches = 0;
+    let rows: Vec<_> = (0..6938)
+        .map(|i| {
+            let mut row = AlbumRow {
+                id: i.to_string().into(),
+                ..Default::default()
+            };
+            if i < 1158 {
+                row.cover = sidebar_image(&pixels);
+                pending += 1;
+            }
+            if cover_batch_due(pending, Duration::ZERO, i == 6937) && pending > 0 {
+                batches += 1;
+                pending = 0;
+            }
+            row
+        })
+        .collect();
+    assert_eq!(pending, 0);
+    assert!(batches < 32);
+    assert!(cover_batch_due(0, Duration::from_secs(1), false));
+    let model = ModelRc::new(VecModel::from(rows.clone()));
+    // FilterModel observes real row notifications, including empty images.
+    let changes = Rc::new(Cell::new(0));
+    let count = changes.clone();
+    let _observer = slint::FilterModel::new(model.clone(), move |_| {
+        count.set(count.get() + 1);
+        true
+    });
+    changes.set(0);
+    let publish = |rows| {
+        publish_stable_rows_by(
+            model.clone(),
+            rows,
+            |a, b| a.id == b.id,
+            same_album_content,
+            |_| panic!("same identities must retain their delegates"),
+        )
+    };
+    let mut next = rows.clone();
+    for row in next.iter_mut().take(ALBUM_THUMBNAILS) {
+        row.cover = reuse_sidebar_image(row.cover.clone(), &pixels);
+    }
+    let start = Instant::now();
+    publish(next);
+    eprintln!(
+        "6938 rows, 1158 covers: {batches} hot batches, {} unchanged row notifications in {:?}",
+        changes.get(),
+        start.elapsed()
+    );
+    assert_eq!(changes.get(), 0);
+    let mut changed = rows;
+    changed[0].cover = Default::default();
+    changed[1].count = "2".into();
+    changed[2].cover = reuse_sidebar_image(changed[2].cover.clone(), &image::RgbaImage::new(8, 8));
+    publish(changed);
+    assert_eq!(changes.get(), 3);
+}
+
+#[test]
 fn startup_cover_option_populates_an_unselected_library() {
     isolated("album_review::management::contracts::child_startup_cover_option");
 }
@@ -101,6 +170,29 @@ fn child_manual_sidebar_covers() {
     });
     assert_eq!(fixture.ui.get_selected_id(), selected);
     assert!(!fixture.ui.get_artwork_precache_enabled());
+    // A new publication must not blank the tail while it waits for the cache.
+    let rows = fixture.ui.get_albums();
+    let mut last = rows.row_data(ALBUM_THUMBNAILS).unwrap();
+    let loaded = last.cover.clone();
+    last.name = "".into();
+    rows.set_row_data(ALBUM_THUMBNAILS, last);
+    let held = fixture.controller.artwork_cache_lock.lock().unwrap();
+    search(&fixture, "Poster", ALBUM_THUMBNAILS + 1);
+    wait_for(&fixture.ui, |ui| {
+        ui.get_albums()
+            .row_data(ALBUM_THUMBNAILS)
+            .is_some_and(|row| !row.name.is_empty())
+    });
+    assert_eq!(
+        fixture
+            .ui
+            .get_albums()
+            .row_data(ALBUM_THUMBNAILS)
+            .unwrap()
+            .cover,
+        loaded
+    );
+    drop(held);
     search(&fixture, "gore", 3);
     wait_for(&fixture.ui, |ui| ui.get_albums().row_count() == 0);
     search(&fixture, "Poster", ALBUM_THUMBNAILS + 1);
