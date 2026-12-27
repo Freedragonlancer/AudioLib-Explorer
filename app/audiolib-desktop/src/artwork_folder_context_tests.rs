@@ -188,6 +188,56 @@ fn child_late_background_cache_replies() {
             .is_none()
     );
     assert!(!path.exists() && !path.with_extension("etag").exists());
+    let full = image::RgbaImage::from_pixel(512, 256, image::Rgba(FIRST_COLOR));
+    controller
+        .finish_album_cache(&background, &path, Some((full.clone(), Some("detail"))))
+        .unwrap();
+    let preview = crate::artwork::read_thumbnail(&path, 512).unwrap();
+    assert_eq!(preview.dimensions(), (192, 96));
+    assert!(!path.with_extension("etag").exists());
+    assert_eq!(controller.load_artwork(&background).unwrap(), preview);
+    controller
+        .finish_album_cache(&foreground, &path, Some((full.clone(), Some("detail"))))
+        .unwrap();
+    assert_eq!(crate::artwork::read_thumbnail(&path, 512).unwrap(), full);
+    assert_eq!(
+        std::fs::read_to_string(path.with_extension("etag")).unwrap(),
+        "detail"
+    );
+    finish(&fixture);
+}
+
+#[test]
+fn offline_source_keeps_the_preview_until_revalidation_succeeds() {
+    isolated("album_review::management::folder_context::child_offline_preview");
+}
+
+#[test]
+#[ignore = "isolated local artwork revalidation"]
+fn child_offline_preview() {
+    let fixture = fixture();
+    let file = selected_artwork_file(&fixture);
+    let controller = &fixture.controller;
+    let path = controller.cached_artwork_path(&file).unwrap();
+    let mut background = artwork_job(controller, &file);
+    background.background = true;
+    let full = image::RgbaImage::from_pixel(512, 256, image::Rgba(FIRST_COLOR));
+    let preview = controller
+        .finish_album_cache(&background, &path, Some((full, Some("detail"))))
+        .unwrap();
+    let held = fixture.root.join("offline.wav");
+    std::fs::rename(&file.file_path, &held).unwrap();
+    assert_eq!(selected_pixels(controller, &file).as_ref(), Some(&preview));
+    assert_eq!(crate::artwork::read_thumbnail(&path, 512), Some(preview));
+    assert!(!path.with_extension("etag").exists());
+
+    // Once readable, the fixture WAV really has no embedded artwork.
+    std::fs::rename(&held, &file.file_path).unwrap();
+    assert!(selected_pixels(controller, &file).is_none());
+    assert!(!path.exists());
+    embedded_cover_color(Path::new(&file.file_path), SECOND_COLOR);
+    assert_pixels(controller, &file, SECOND_COLOR);
+    assert!(path.with_extension("etag").is_file());
     finish(&fixture);
 }
 

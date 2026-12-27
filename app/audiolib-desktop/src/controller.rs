@@ -794,6 +794,16 @@ fn publish_stable_rows<T: Clone + PartialEq + 'static>(
     same_item: impl Fn(&T, &T) -> bool,
     replace: impl FnOnce(ModelRc<T>),
 ) {
+    publish_stable_rows_by(current, rows, same_item, PartialEq::eq, replace);
+}
+
+fn publish_stable_rows_by<T: Clone + 'static>(
+    current: ModelRc<T>,
+    rows: Vec<T>,
+    same_item: impl Fn(&T, &T) -> bool,
+    unchanged: impl Fn(&T, &T) -> bool,
+    replace: impl FnOnce(ModelRc<T>),
+) {
     if current.row_count() != rows.len() || !current.as_any().is::<VecModel<T>>() {
         replace(ModelRc::new(VecModel::from(rows)));
         return;
@@ -804,7 +814,7 @@ fn publish_stable_rows<T: Clone + PartialEq + 'static>(
             replace(ModelRc::new(VecModel::from(rows)));
             return;
         }
-        if before != *after {
+        if !unchanged(&before, after) {
             changed.push(index);
         }
     }
@@ -1206,7 +1216,7 @@ pub struct Controller {
     artwork_epoch: AtomicU64,
     artwork_edit_generation: AtomicU64,
     artwork_cancel: Mutex<Arc<AtomicBool>>,
-    artwork_cache_lock: Mutex<()>,
+    artwork_cache_lock: Mutex<crate::artwork::CacheBudget>,
     artwork_album_hints: Mutex<artwork_album_hints::ArtworkAlbumHints>,
     artwork_actions: Mutex<artwork_controller::ArtworkActions>,
     artwork_actions_wake: Condvar,
@@ -1562,7 +1572,7 @@ impl Controller {
             artwork_epoch: AtomicU64::new(0),
             artwork_edit_generation: AtomicU64::new(0),
             artwork_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
-            artwork_cache_lock: Mutex::new(()),
+            artwork_cache_lock: Mutex::new(crate::artwork::CacheBudget::default()),
             artwork_album_hints: Mutex::new(artwork_album_hints::ArtworkAlbumHints::default()),
             artwork_actions: Mutex::new(artwork_controller::ArtworkActions::default()),
             artwork_actions_wake: Condvar::new(),
@@ -5353,7 +5363,7 @@ impl Controller {
                     if include_later_covers {
                         later_covers.push((visible_index, facet.album.clone()));
                     }
-                    SidebarThumbnail::Missing
+                    SidebarThumbnail::Deferred
                 };
                 visible_index += 1;
                 thumbnail
@@ -5365,6 +5375,10 @@ impl Controller {
         let generation = job.generation;
         let facet_revision = job.facet_revision;
         let cancel = job.cancel.clone();
+        // Feed the worker a per-publication snapshot of rows that already have
+        // enough pixels. It can start immediately, without waiting for Slint.
+        let ready = Arc::new(std::sync::OnceLock::new());
+        let displayed_covers = ready.clone();
         post(ui, move |ui| {
             if confirmed.search_generation.load(Ordering::Acquire) != generation
                 || confirmed.source_generation.load(Ordering::Acquire) != source_generation
@@ -5386,38 +5400,42 @@ impl Controller {
             let same_facets =
                 confirmed.displayed_album_revision.load(Ordering::Acquire) == facet_revision;
             let previous = ui.get_albums();
+            // A filtered list may have moved any album. Index existing images
+            // once, without scanning the old model for every deferred row.
+            let enabled = ui.get_artwork_enabled();
+            let mut displayed = HashMap::new();
+            if enabled && same_facets {
+                for row in previous.iter().filter(|row| row.cover.size().width > 0) {
+                    displayed.insert(row.id, row.cover);
+                }
+            }
             let rows: Vec<AlbumRow> = rows
                 .into_iter()
                 .filter(|(album, _, _)| album.kind == AlbumKind::Metadata)
                 .map(|(album, count, thumbnail)| {
                     let id = album.id.to_string();
-                    let previous_cover = || {
-                        if !same_facets {
-                            return slint::Image::default();
-                        }
-                        previous
-                            .iter()
-                            .find(|row| row.id.as_str() == id)
-                            .map(|row| row.cover)
-                            .unwrap_or_default()
-                    };
-                    let cover = if ui.get_artwork_enabled() {
+                    let previous_cover = displayed.remove(id.as_str()).unwrap_or_default();
+                    let cover = if enabled {
                         match thumbnail {
+                            SidebarThumbnail::Deferred => previous_cover,
                             SidebarThumbnail::Cached(cover) => {
                                 if current_artwork
                                     && cover.hint
                                         == confirmed.remembered_album_folder(&provider, album.id)
                                 {
-                                    shared_album_artwork::sidebar_image(&cover.pixels)
+                                    shared_album_artwork::reuse_sidebar_image(
+                                        previous_cover,
+                                        &cover.pixels,
+                                    )
                                 } else {
-                                    previous_cover()
+                                    previous_cover
                                 }
                             }
                             SidebarThumbnail::Busy(hint)
                                 if hint
                                     == confirmed.remembered_album_folder(&provider, album.id) =>
                             {
-                                previous_cover()
+                                previous_cover
                             }
                             _ => slint::Image::default(),
                         }
@@ -5432,10 +5450,22 @@ impl Controller {
                     }
                 })
                 .collect();
-            publish_stable_rows(
+            if enabled && same_facets && include_later_covers {
+                let side = confirmed.sidebar_cover_side();
+                let _ = displayed_covers.set(
+                    rows.iter()
+                        .map(|row| {
+                            let size = row.cover.size();
+                            size.width.max(size.height) >= side
+                        })
+                        .collect::<Vec<_>>(),
+                );
+            }
+            publish_stable_rows_by(
                 previous,
                 rows,
                 |a, b| a.id == b.id,
+                shared_album_artwork::same_album_content,
                 |model| ui.set_albums(model),
             );
             confirmed
@@ -5454,29 +5484,39 @@ impl Controller {
         // cancels this pass and invalidates any batches already queued on the event loop.
         // A single short retry budget keeps contention from delaying newer searches.
         let retry_deadline = Instant::now() + Duration::from_millis(200);
-        for chunk in later_covers.chunks(8) {
-            let mut batch = Vec::new();
-            for (index, album) in chunk {
-                loop {
-                    if !current()
-                        || self.artwork_edit_generation.load(Ordering::Acquire)
-                            != artwork_edit_generation
-                    {
-                        return;
+        let mut batch = Vec::new();
+        let mut last_update = Instant::now();
+        for (offset, (index, album)) in later_covers.iter().enumerate() {
+            loop {
+                if !current()
+                    || self.artwork_edit_generation.load(Ordering::Acquire)
+                        != artwork_edit_generation
+                {
+                    return;
+                }
+                if ready.get().is_some_and(|rows| rows[*index]) {
+                    break;
+                }
+                match self.album_thumbnail(&job.provider, album) {
+                    SidebarThumbnail::Cached(cover) => {
+                        batch.push((*index, album.id, cover));
+                        break;
                     }
-                    match self.album_thumbnail(&job.provider, album) {
-                        SidebarThumbnail::Cached(cover) => {
-                            batch.push((*index, album.id, cover));
-                            break;
-                        }
-                        SidebarThumbnail::Busy(_) if Instant::now() < retry_deadline => {
-                            std::thread::sleep(Duration::from_millis(10));
-                        }
-                        _ => break,
+                    SidebarThumbnail::Busy(_) if Instant::now() < retry_deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
                     }
+                    _ => break,
                 }
             }
-            if !batch.is_empty() {
+            if !batch.is_empty()
+                && shared_album_artwork::cover_batch_due(
+                    batch.len(),
+                    last_update.elapsed(),
+                    offset + 1 == later_covers.len(),
+                )
+            {
+                let batch = std::mem::take(&mut batch);
+                last_update = Instant::now();
                 let confirmed = self.clone();
                 let cancel = job.cancel.clone();
                 let provider = job.provider.clone();

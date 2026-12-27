@@ -70,13 +70,26 @@ and BOOM SMED Picture tags can supply pixels, including different Construction
 Kit and Designed posters within one Library. A new scan or explicit reload
 revalidates changed pictures. Explicit directory choices precede inherited ones.
 
-Generated thumbnails live under `<cache>/artwork/` with a 256 MiB budget. Keys
-identify the album/directory context, namespace and indexed folder identity when
-available. Local validation includes member IDs, source paths, sizes and recorded
-modification times; HTTP uses context-bound ETags. The sidebar retains at most
+Generated thumbnails live under `<cache>/artwork/` with a 256 MiB budget. Background
+loading stores new previews at up to 192 pixels on the longest side. When the cache
+fills, the client first reduces large detail images to sidebar resolution. If space
+is still short, it evicts the oldest entries with their validators. The number of
+covers found during a pass can exceed the number retained on disk. A reduced
+preview has no full-size validator, so selecting a sound can fetch detail pixels
+up to 512 pixels again. If a local source is offline, the preview remains available
+until the directory can be checked again. Manual images and hidden choices remain
+outside this budget.
+
+Keys identify the album/directory context, namespace and indexed folder identity
+when available. Local validation includes member IDs, source paths, sizes and
+recorded modification times. HTTP uses context-bound ETags. The sidebar retains at most
 128 source/directory hints, showing the last successfully browsed directory for
 an album. By default it reads cached pixels for the first 12 rows. A manual load
-enables cached covers for later results from the same source during this session. Hint validation or
+enables cached covers for later results from the same source during this session.
+Ordinary navigation keeps loaded images by album ID while later rows wait for
+cache reads. A scan, relink or artwork edit invalidates that reuse. The worker
+batches updates every 200 ms, at 64 pending covers or at completion.
+Hint validation or
 an owned representative `get_audio` lookup runs on the search worker, without
 opening WAVs or issuing per-album search/count queries. Sidebar hints never
 supply detail pixels to another directory.

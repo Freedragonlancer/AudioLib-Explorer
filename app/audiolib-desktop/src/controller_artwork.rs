@@ -192,32 +192,29 @@ impl Controller {
                             if let Some(notice) = notice {
                                 ui.set_artwork_message(notice.into());
                             }
-                            let ready = pixels.is_some();
-                            let image = pixels
-                                .map(|pixels| {
-                                    Image::from_rgba8(
-                                        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                                            pixels.as_raw(),
-                                            pixels.width(),
-                                            pixels.height(),
-                                        ),
-                                    )
-                                })
-                                .unwrap_or_default();
-                            ui.set_album_cover(image.clone());
-                            ui.set_album_cover_ready(ready);
-                            if !ready {
+                            let Some(pixels) = pixels else {
+                                ui.set_album_cover(Image::default());
+                                ui.set_album_cover_ready(false);
                                 return;
-                            }
+                            };
+                            let image = shared_album_artwork::reuse_sidebar_image(
+                                ui.get_album_cover(),
+                                &pixels,
+                            );
+                            ui.set_album_cover(image.clone());
+                            ui.set_album_cover_ready(true);
                             confirmed.remember_album_artwork(&job);
                             let album = job.album.id.to_string();
-                            for index in 0..ui.get_albums().row_count() {
-                                if let Some(mut row) = ui.get_albums().row_data(index)
-                                    && row.id.as_str() == album
-                                {
-                                    row.cover = image.clone();
-                                    ui.get_albums().set_row_data(index, row);
-                                }
+                            let rows = ui.get_albums();
+                            if let Some((index, mut row)) = rows
+                                .iter()
+                                .enumerate()
+                                .find(|(_, row)| row.id.as_str() == album)
+                                && row.cover != image
+                                && !shared_album_artwork::same_pixels(&row.cover, &pixels)
+                            {
+                                row.cover = image;
+                                rows.set_row_data(index, row);
                             }
                         });
                     }
@@ -260,7 +257,7 @@ impl Controller {
             return Ok(true);
         }
         if action == 1 {
-            crate::artwork::clean_cache(&context.cache_root, true)
+            crate::artwork::clear_cache(&context.cache_root)
                 .map_err(|error| ArtworkActionError::Transient(error.to_string()))?;
             return Ok(true);
         }
