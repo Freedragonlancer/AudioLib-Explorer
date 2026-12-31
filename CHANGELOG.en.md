@@ -2,6 +2,8 @@
 
 # Changelog
 
+**[What's new in v1.7.17](doc/Rust_Release_1.7.17.md)** Agents can choose search terms and preview edits. Upgrade the server before submitting remote Agent edits.
+
 **[What's new in v1.7.16](doc/Rust_Release_1.7.16.md)** Add all results to favorites in the background and see how many were saved. Sidebar covers stay visible during refreshes.
 
 **[What's new in v1.7.12](doc/Rust_Release_1.7.12.md)** Click a folder name to select it and its arrow to expand or collapse it. Fixed window flashes with GPU rendering on Windows.

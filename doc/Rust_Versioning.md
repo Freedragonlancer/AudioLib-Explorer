@@ -2,9 +2,11 @@
 
 客户端与服务端各自使用最近一次包含对应完整资产的正式版本。按 [发布范围](Rust_Release_Pipeline.md#选择是否发布服务端) 判断是否需要同步发布服务端，并通过中英文 README 的版本入口分发。
 
-当前正式版为 **[1.7.16](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.16)**，本次 PATCH 同时发布客户端与服务端。见 [发布记录](Rust_Release_1.7.16.md)。
+当前正式版为 **[1.7.17](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.17)**，本次 PATCH 同时发布客户端与服务端。见 [发布记录](Rust_Release_1.7.17.md)。
 
-上一正式版为 **[1.7.15](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.15)**，本次 PATCH 同时发布客户端与服务端。见 [发布记录](Rust_Release_1.7.15.md)。
+上一正式版为 **[1.7.16](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.16)**，本次 PATCH 同时发布客户端与服务端。见 [发布记录](Rust_Release_1.7.16.md)。
+
+历史正式版为 **[1.7.15](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.15)**，本次 PATCH 同时发布客户端与服务端。见 [发布记录](Rust_Release_1.7.15.md)。
 
 历史正式版为 **[1.7.14](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.14)**，本次 PATCH 同时发布客户端与服务端。见 [发布记录](Rust_Release_1.7.14.md)。
 
