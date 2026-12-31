@@ -24,7 +24,7 @@ Agent 自主构词，直接用 `search` 检索。无需离线词表、`suggest` 
 | 任意已加星标的素材 | 在 `search` 或 `index` 的 JSON 中加 `"filters":{"favorites_only":true}`。 |
 | 用户或源文件里的普通标签 | `"filters":{"include_tags":["wood","dry"],"exclude_tags":["wet"]}`。包含项均需命中，排除项命中任一即剔除。只看标签文本，不能排除所有含某种声音的录音。 |
 
-需要「某个收藏标签里的木门声」时，可将该标签成员与同来源、同快照的 `search` 结果按 `asset_ref` 求交。不要把收藏标签名送进 `include_tags`。`search` 和 `index` 不接受收藏标签 ID。完整交集需考虑两边的分页、格式与缺失状态。
+需要「某个收藏标签里的木门声」时，用同一来源的标签 ID 直接调用 `search`，传 `{"query":["wood door"],"filters":{"design_theme_id":"<uuid>"}}`。先筛选再统计和分页，`index` 也支持。文件格式和可见性限制仍生效。普通标签用 `include_tags`。旧版可用 `describe search` 检查支持情况，缺少该字段时才将同一来源、同一快照的 `theme show` 和 `search` 分页结果按 `asset_ref` 求交，不扩大范围。
 
 ## 交叉索引与评分
 

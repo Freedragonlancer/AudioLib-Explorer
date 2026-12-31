@@ -512,6 +512,11 @@ schema 仍为 5；`audiolib_schema_features.tokenization` 从旧修订 1/2 升�
 
 ### 6.3 Metadata 写入（已实现）
 
+#### Agent 条件批量编辑
+
+`POST /audio/metadata/batch/conditional` 使用与批量编辑相同的身份、权限和格式检查。请求为 `{"expected_revision":42,"request":{"ids":[7],"patch":{"notes":"reviewed"},"tag_mode":"append"}}`。服务器在同一写入临界区检查版本并提交整批。版本不符、正在扫描或状态不确定时返回 HTTP 409 `CONFLICT`，拒绝本次提交。成功响应沿用原有批量结果。此接口独立于旧版批量接口，旧服务器无法识别时不得退回无条件写入。
+
+
 两个 Metadata 写入端点及播放兼容端点都按 §2.2 鉴权，库未就绪时 503 `UNAVAILABLE`，受 30 秒超时约束。Metadata 请求体为 JSON，必须声明 `Content-Type: application/json`（可带 `charset`，见 §2），最大 8 MiB（超出 413 `PAYLOAD_TOO_LARGE`）。只改库，永远不写源 WAV。Metadata 成功后 `revision == revision_before + 1`，客户端按 §4 的规则应用返回的记录。播放兼容端点不改变 revision。
 
 `PATCH /audio/{id}/metadata`，请求体 `MetadataPatch`，省略的字段不变（`color` 传 `""` 清除颜色）：

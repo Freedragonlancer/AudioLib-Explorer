@@ -11,7 +11,7 @@ Agent 直接根据想听到的动作、材质或变化构思检索词，**无需
 - 只要关键词时直接给建议。实际查库时按 `audiolib-explorer` 的定位规则选定可信 CLI，先运行 `AudioLibCli agent capabilities`，确认 `success`、`api_version=1` 和 `data.operations`，只调用已支持的操作。
 - 用 `agent describe search` 查看当前版本的字段和默认范围。1.6 起 `agent search` 默认 `all`，涵盖文件名、Metadata 和已索引目录。指定范围时显式传入 `main`、`filename`、`path` 或 `all`。目录索引未就绪时，省略范围可能只查主字段。
 - 有参考录音或片段、想找近似声音时，使用 `audiolib-explorer` 的 `agent audio_find_similar`。这里的 `keyword` 按命中词比例加分，不会强制包含或排除。用户指定的必选词和排除项需要另行核对。
-- `agent index` 可交叉查看目录和音效库，`agent theme` 查收藏标签。普通标签用 `filters.include_tags` / `exclude_tags`。收藏和评分仅供参考。选库时默认将 `0.0` 和 `null` 都视为未评分，不加权、不降级。
+- `agent index` 可交叉查看目录和音效库，`agent theme` 查收藏标签。按指定收藏检索时，若当前版本支持，用同来源的 `filters.design_theme_id`。普通标签用 `filters.include_tags` / `exclude_tags`。收藏和评分仅供参考。选库时默认将 `0.0` 和 `null` 都视为未评分，不加权、不降级。
 
 旧版 CLI 明确不支持 `agent` 或缺少 `search` 操作时，按[旧版查库说明](references/output-contract.md#旧版查库)处理。遇到权限、库或索引错误时报告原因，保留用户指定的来源和范围。
 

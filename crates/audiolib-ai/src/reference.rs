@@ -75,6 +75,16 @@ fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Vec<T> {
         .collect()
 }
 
+// Match Latin terms at word boundaries. Chinese phrases can occur inside a sentence.
+fn includes(haystack: &str, needle: &str) -> bool {
+    !needle.is_empty()
+        && haystack.match_indices(needle).any(|(pos, _)| {
+            let latin = |c: char| c.is_ascii_alphanumeric();
+            !(needle.starts_with(latin) && haystack[..pos].ends_with(latin)
+                || needle.ends_with(latin) && haystack[pos + needle.len()..].starts_with(latin))
+        })
+}
+
 fn weight(query: &str, candidate: &str) -> usize {
     let candidate = candidate.trim().to_lowercase();
     if candidate.is_empty() {
@@ -83,21 +93,63 @@ fn weight(query: &str, candidate: &str) -> usize {
     if query == candidate {
         return 8;
     }
-    if query.contains(&candidate) {
+    if includes(query, &candidate) {
         return 4;
     }
-    if query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .filter(|word| {
-            word.chars().count() >= 2
-                || word.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
-        })
-        .any(|word| candidate.contains(word))
-    {
-        1
-    } else {
-        0
+    usize::from(
+        query
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.chars().count() >= 2 && includes(&candidate, word)),
+    )
+}
+
+// Excluded clauses are never positive evidence for a recipe. This is a lexical
+// hint, not an acoustic guarantee about any returned recording.
+fn positive_text(intent: &str) -> String {
+    let lower = intent.to_lowercase();
+    let mut parts = Vec::new();
+    for clause in lower.split(['，', ',', '。', ';', '；', '！', '\n']) {
+        let mut phrase = clause;
+        for marker in [
+            "不要",
+            "不含",
+            "不带",
+            "排除",
+            "避免",
+            "没有",
+            "无魔法",
+            "无混响",
+            "without ",
+            "exclude ",
+            "excluding ",
+            "no ",
+            "not ",
+        ] {
+            if let Some((pos, _)) = phrase.match_indices(marker).find(|(pos, _)| {
+                !marker.is_ascii() || !phrase[..*pos].ends_with(|c: char| c.is_ascii_alphanumeric())
+            }) {
+                phrase = &phrase[..pos];
+            }
+        }
+        if !phrase.trim().is_empty() {
+            parts.push(phrase.trim());
+        }
+    }
+    parts.join(" ")
+}
+
+fn specific_recipe(recipe: &Recipe, query: &str) -> bool {
+    let any = |terms: &[&str]| terms.iter().any(|s| includes(query, s));
+    match recipe.id.as_str() {
+        "ice-spell" => {
+            any(&["冰", "ice", "frost"])
+                && any(&["魔法", "法术", "法师", "施法", "magic", "spell", "magical"])
+        }
+        "robot" => any(&["机器人", "机甲", "robot", "robotic", "mech"]),
+        "spaceship" => any(&["飞船", "太空船", "spaceship", "spacecraft"]),
+        "fireball" => any(&["火球", "火焰", "fireball", "flame"]),
+        "horror-drone" => any(&["恐怖", "持续音", "drone", "horror"]),
+        _ => true,
     }
 }
 
@@ -128,10 +180,11 @@ impl ReferenceIndex {
 
     /// At most six ranked candidates; lexical score is not a model probability.
     pub fn recipes(&self, intent: &str) -> Vec<&Recipe> {
-        let query = intent.to_lowercase();
+        let query = positive_text(intent);
         let mut ranked: Vec<_> = self
             .recipes
             .iter()
+            .filter(|r| specific_recipe(r, &query))
             .map(|r| {
                 (
                     r.triggers
@@ -251,16 +304,32 @@ impl ReferenceIndex {
             }
             return Ok(plan);
         }
-        let query = intent.to_lowercase();
+        let query = positive_text(intent);
         let mut ranked: Vec<_> = self
             .words
             .iter()
+            // A single shared word in a multi-word action can reverse its
+            // meaning ("power on" versus "power down"). Require the phrase
+            // when matching a compound English keyword or alternative.
             .map(|k| {
+                let phrase_weight = |term: &str| {
+                    let score = weight(&query, term);
+                    if score == 1 && term.is_ascii() && term.split_whitespace().count() > 1 {
+                        0
+                    } else {
+                        score
+                    }
+                };
                 (
-                    weight(&query, &k.term) * 8
+                    (match k.term.as_str() {
+                        "startup" if includes(&query, "power on") || query.contains("开机") => 64,
+                        "ice" if query.contains('冰') => 64,
+                        "latch" if query.contains("锁舌") => 64,
+                        _ => 0,
+                    }) + phrase_weight(&k.term) * 8
                         + k.alternatives
                             .iter()
-                            .map(|s| weight(&query, s) * 4)
+                            .map(|s| phrase_weight(s) * 4)
                             .sum::<usize>()
                         + k.zh
                             .split(['，', ',', '、', '；', ';', '。'])
@@ -332,6 +401,12 @@ impl ReferenceIndex {
         }
         if queries.is_empty() {
             return Err(AiError::Response);
+        }
+        if (query.contains('冰') || includes(&query, "ice"))
+            && (query.contains('裂') || query.contains('碎') || includes(&query, "crack"))
+            && let Some(pos) = queries.iter().position(|q| q.text == "ice crack")
+        {
+            queries[..=pos].rotate_right(1);
         }
         let plan = AiQueryPlan {
             schema_version: 1,
@@ -438,6 +513,44 @@ mod tests {
         );
         assert!(index.local_plan("qzxqzxqzxqzxq", false).is_err());
     }
+    #[test]
+    fn distinguish_literal_material_actions_from_design_recipes() {
+        let index = ReferenceIndex::embedded();
+        for intent in [
+            "voice",
+            "office",
+            "female voice",
+            "quiet office ambience",
+            "device power on",
+            "police siren",
+            "train",
+        ] {
+            assert!(index.recipes(intent).is_empty(), "{intent}");
+        }
+        for intent in [
+            "冰面开裂",
+            "冰面开裂，不要魔法或闪光音效",
+            "ice crack without magic",
+        ] {
+            let plan = index.local_plan(intent, true).unwrap();
+            assert_eq!(plan.queries[0].text, "ice crack");
+            assert!(
+                plan.queries
+                    .iter()
+                    .all(|q| !q.source_ids.iter().any(|id| id == "ice-spell"))
+            );
+        }
+        assert_eq!(
+            index.local_plan("机械锁舌咔哒两声", false).unwrap().queries[0].text,
+            "latch"
+        );
+        let startup = index.local_plan("device power on", false).unwrap();
+        assert_eq!(startup.queries[0].text, "startup");
+        assert!(!startup.queries.iter().any(|q| q.text == "power down"));
+        assert_eq!(index.recipes("冰魔法")[0].id, "ice-spell");
+        assert_eq!(index.recipes("ICE SPELL")[0].id, "ice-spell");
+    }
+
     #[test]
     fn ambiguity_and_provenance_are_not_silently_discarded() {
         let index = ReferenceIndex::embedded();

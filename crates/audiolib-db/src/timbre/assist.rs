@@ -262,7 +262,7 @@ impl Index {
             .split_whitespace()
             .map(str::to_lowercase)
             .collect::<Vec<_>>();
-        let conn = self.connection()?;
+        let conn = self.read_connection()?;
         let mut positive = feedback(&conn, db, &hints.positive, 4, &open, cancel)?;
         let mut negative = feedback(&conn, db, &hints.negative, 4, &open, cancel)?;
         positive.extend(

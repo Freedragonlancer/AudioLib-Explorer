@@ -37,6 +37,8 @@ use std::{
 
 const SIDECAR_SUFFIX: &str = ".server-state.json";
 const SIDECAR_FORMAT: u32 = 1;
+/// The precondition failed before entering the write closure.
+pub(crate) const REVISION_CONFLICT: &str = "Library changed or is scanning. Sync and retry.";
 
 /// Identity and current revision of the served library.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -439,9 +441,7 @@ impl RevisionTracker {
                 || inner.holds > 0
                 || inner.uncertain_write)
         {
-            return Err(audiolib_core::Error::Busy(
-                "Library changed or is scanning. Sync and retry.".into(),
-            ));
+            return Err(audiolib_core::Error::Busy(REVISION_CONFLICT.into()));
         }
         // Once the operation is attempted, every error is potentially post-commit.
         // Keep that uncertainty across an otherwise unchanged scan's end_hold(false).

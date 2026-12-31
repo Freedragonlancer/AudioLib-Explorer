@@ -16,7 +16,7 @@ description: 用 AudioLib Explorer（Audio Lib）检索、试听和导出音效�
 
 ## 按任务查阅
 
-- **找素材**　`agent search` 查文件，`agent index` 查目录与专辑，`agent theme list` 查收藏。见[检索示例](references/semantic-search.md)和[标签与评分](references/cli-api.md)。
+- **找素材**　默认由 Agent 按需求自主构词，直接用 `agent search` 查文件。无需先调用离线 AI 或推荐工具。用 `agent index` 查目录与专辑，`agent theme list` 查收藏，按指定标签检索用 `filters.design_theme_id`。见[检索示例](references/semantic-search.md)和[标签与评分](references/cli-api.md)。
 - **以声搜声**　先查 `agent audio_tools` 和目标库的索引覆盖。用 `audio_find_similar` 搜索，复用 `data.results[].reference` 试听，按反馈用 `audio_refine` 调整。保留原参考和范围，关键词只加分。见[相似音频工具](references/cli-api.md#相似音频工具)。
 - **试听与导出**　沿用[桌面条件](references/desktop-control.md)先查 `agent desktop context` 的 `data.active_view`。以声搜声读 `similarity`，文本检索读 `request`。用 [Waveform](references/waveform.md) 定位，再[导出原件或切片](references/asset-export.md)。区分推断、测量和实际听感。
 - **制作**　查[声音设计](references/sound-design.md)和 [Audio Process](audio-process/SKILL.md)。从零发声用 `agent dsp describe --tool synth` 获取[合成模板](references/dsp.md#离线合成)。

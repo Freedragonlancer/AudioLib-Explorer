@@ -6,6 +6,8 @@
 
 远程原件首次读取可能需要等 NAS 硬盘唤醒约 15–30 秒。看到 stderr 的 `audio_wait` 时继续等当前进程，按最终 stdout JSON 和退出码判断结果，避免重复启动下载或导出。给单次读取预留至少 120 秒的外层执行时间，大文件和批量操作另加传输与处理时间。
 
+工具版本有疑问时用 `agent skill status --to <技能父目录>` 比较受管文件和内嵌版本。检查不读取个人绑定，也不会覆盖文件。核对 `data.matches`、`missing` 和 `different`。刷新前保留个人修改。
+
 ## 只读操作
 
 - `agent libraries` 返回可用的 `source`。默认跟随当前库。传 `--source` 可显式选择来源，无需改动当前库。切换来源后重新取得 ID 和引用。`source_key` 用于核对返回的库身份。
@@ -20,7 +22,7 @@
 以下操作沿用同一 `--source`。结果不确定时先读回状态，避免重复写入。
 
 - **收藏标签**　`agent theme create --name <name>` 新建，`rename --id <uuid> --name <name>` 改名。`agent theme add --id <uuid> --input -` 或 `remove` 接收 `{"refs":["<asset_ref>"]}`，每批 1–100 条。可同时属于多个收藏标签，移出最后一个会取消星标。`agent theme delete --id <uuid> --confirm` 删除自定义标签，仅属于该标签的成员转入 `Default`。
-- **素材标注**　`agent edit --input -` 可传 `{"refs":["<asset_ref>"],"favorite":true,"tags":"review","tag_mode":"append"}`。普通标签默认追加，也可 `remove` 或 `replace`。`notes`、`color` 会覆盖原值。移出指定收藏标签用 `theme remove`。
+- **素材标注**　`agent edit --input -` 可传 `{"refs":["<asset_ref>"],"favorite":true,"tags":"review","tag_mode":"append"}`。先加 `"dry_run":true` 检查 `before` 和 `patch`。远程提交必须附上本次审阅的 `snapshot_revision` 作为 `expected_revision`，去掉 `dry_run`。若遇到 `CONFLICT`，核对来源、按授权更新快照并重新审阅，禁止自动套用新版本重试。旧服务器不支持条件写入时停止。普通标签默认追加，也可 `remove` 或 `replace`。`notes`、`color` 会覆盖原值。移出指定收藏标签用 `theme remove`。
 - **共享评分**　桌面和 CLI 共用同一个值。`agent rate --input -` 可用 `index` 的 `data.source_key` 和目标 `identity` 保护写入。目录用 `folder` 指定 ID，`identity` 填完整 `path`。专辑用 `album_id` 指定 ID，`identity` 填 `album_name`。加 `score` 覆盖评分（0–10，最多一位小数），或加 `"clear":true` 清除。两者互斥。
 - **库维护**　`agent scan --path <dir>` 扫描本地目录，`agent sync` 同步服务器快照。
 
@@ -28,7 +30,7 @@
 
 用户要求沿用桌面条件时先读[桌面上下文](desktop-control.md)。`data.active_view=similarity` 时，`data.similarity.query` 表示召回条件，`result_scope`、`filters` 是返回结果上的二次筛选。`data.request` 属于文本任务。缺少视图标识时不要猜测前台范围。
 
-先用 `agent capabilities` 确认 `audio_tools`，再从 `agent audio_tools` 的 `data.tools[]` 读取 `name`、`inputSchema` 和 `annotations.readOnlyHint`。实际调用用 `AudioLibCli agent <name> --input -`，一次传一个 UTF-8 JSON 对象。旧版只提供 `agent timbre search` 时先读 `agent describe timbre`，无法保留范围或角色就说明限制。始终使用可信的 CLI、同一数据目录和 `agent libraries` 返回的同一 `source`。核对 `success`、顶层 `warnings` 及结果中的 `data.source_key`。
+遇到 `INDEX_UPGRADE_REQUIRED` 时，报告派生索引需要升级，由用户选择是否建库，不自动重建。先用 `agent capabilities` 确认 `audio_tools`，再从 `agent audio_tools` 的 `data.tools[]` 读取 `name`、`inputSchema` 和 `annotations.readOnlyHint`。实际调用用 `AudioLibCli agent <name> --input -`，一次传一个 UTF-8 JSON 对象。旧版只提供 `agent timbre search` 时先读 `agent describe timbre`，无法保留范围或角色就说明限制。始终使用可信的 CLI、同一数据目录和 `agent libraries` 返回的同一 `source`。核对 `success`、顶层 `warnings` 及结果中的 `data.source_key`。
 
 ### 先确认范围
 

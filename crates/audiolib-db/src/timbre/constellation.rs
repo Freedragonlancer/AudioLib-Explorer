@@ -20,9 +20,9 @@ impl Index {
         }
         let mut c = if let Some(id) = &q.model {
             api::check_model(id)?;
-            self.style_connection()?
+            self.style_reader()?
         } else {
-            self.connection()?
+            self.read_connection()?
         };
         let tx = c.transaction().map_err(db_error)?;
         let mut vectors = vec![];

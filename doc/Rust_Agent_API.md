@@ -2,6 +2,8 @@
 
 外部 Agent 通过 `AudioLibCli agent` 调用软件。适合从自然语言需求找到真实音效、取得本机路径、把原件或片段交付给项目，并按需联动桌面。常用入口有 [Agent Skill](../.agents/skills/audiolib-explorer/SKILL.md)、[调用代码](../app/audiolib-cli/src/agent/mod.rs) 和 [输入与输出定义](../app/audiolib-cli/src/agent/api.rs)。
 
+**默认检索路径**　Agent 根据需求自主构词，直接用 `agent search`。无需先查离线词表，无需运行 `suggest` 或 `ai-search`。用户明确选择内置推荐时才使用相应工具。配置模型可能外发描述并产生费用。
+
 ## 从 Release 安装 Skill
 
 从 [GitHub Releases](https://github.com/Freedragonlancer/AudioLib-Explorer/releases) 下载与客户端版本匹配的 `AudioLibExplorer-<tag>-cli-skill.zip` 和 `.sha256`。核对 ZIP 的 SHA256 后解压，将整个 `audiolib-explorer` 目录放入支持 Agent Skills 的工具的技能目录。Codex 用户级目录为 `$HOME/.agents/skills/`，安装后应能看到 `$HOME/.agents/skills/audiolib-explorer/SKILL.md`。保留已有的个人配置。
@@ -44,6 +46,10 @@ macOS 使用实际安装的应用路径。
 - **何时调用**　使用触发词 `audio lib`，例如「audio lib 为这个项目找 5 个冰裂 WAV，先列出候选」。Codex 可根据 Skill 描述自动匹配，也可以用 `$audiolib-explorer` 显式调用。若新安装的 Skill 未出现，可重启 Codex。
 - **程序位置**　`--bind-cli` 在用户级 Skill 内额外写入 `local-cli.json`，只保存导出进程自身的绝对路径 `cli_path`。无需设置 PATH 或启动常驻服务。Skill 优先使用用户指定的 `AUDIOLIB_CLI`，其次读取用户级绑定，两者都没有才尝试 PATH 和可信的安装目录。移动软件后可用 `AUDIOLIB_CLI` 覆盖旧路径。同名 Skill 目录不会被覆盖。分发或提交仓库时不要带 `--bind-cli` 或分享本机路径文件。
 - **音库位置**　先运行 `agent capabilities` 核对版本，再用 `agent libraries` 枚举当前配置的音库，无需提供数据库文件位置。程序路径不会改变数据目录。使用单独的 beta 资料库时，应让 Codex 与 beta 启动器使用相同的 `AUDIOLIB_DATA_DIR`，以免误用另一套配置。
+
+### 核对 Skill 与当前 CLI
+
+`agent capabilities` 的 `data.skill` 包含内嵌技能版本、API 版本、受管文件数量、内容 SHA256 和 DSP 目录修订号。`agent skill status --to "$HOME/.agents/skills"` 或 `skill check` 只读比较指定父目录下的 `audiolib-explorer`，忽略 CRLF 差异，不读取个人绑定或额外文件，不跟随包内链接。命令成功表示检查完成。用 `data.matches` 判断内容一致性，用 `missing` 和 `different` 查看差异。内容不同可能是个人定制。可导出到新目录对照，保留个人绑定和修改。
 
 ### 从当前库复制第一条匹配素材
 
@@ -116,7 +122,7 @@ AudioLibCli agent rate --album-id 7 --clear
 
 1. Agent 自主构词，直接向 `search` 提交相互独立的短关键词组。可以同时查成品与分层素材，无需离线词表或额外模型。
 2. 直接向 `ai-search` 提交描述。默认 `offline` 用软件内置的词表、UCS 和场景配方生成候选，再按当前筛选条件通过 FTS5 验证。离线词表的覆盖有限，可改用多组同义词查询。
-3. 显式设置 `--engine configured` 使用已保存的模型、提示词、凭据、请求路由及用量记录。可能发送输入描述并产生费用。用户明确要求时调用，不自动付费重试。只需要关键词计划时改用 `suggest`，它不会验证音库命中。`--layers` 启用分层建议。两种内置方式都基于关键词与 Metadata 检索，未分析实际音频听感。
+3. 显式设置 `--engine configured` 使用已保存的模型、提示词、凭据、请求路由及用量记录。可能发送输入描述并产生费用。用户明确要求时调用，不自动付费重试。只需要关键词计划时改用 `suggest`，它不会验证音库命中。直接复用 `data.search.stdin` 可向 `search --input -` 传递可执行字段，另外保留原来源与筛选。离线推荐按英文词边界及中文短语匹配，忽略常见排除子句。关键词无法保证录音中不含某种声音，仍需试听。`--layers` 启用分层建议。两种内置方式都基于关键词与 Metadata 检索，未分析实际音频听感。
 
 例如将以下对象传给 `agent search --input -`。
 
@@ -303,10 +309,16 @@ AudioLibCli agent theme delete --source <source> --id <uuid> --confirm
 ```
 
 - `list` 返回 themes。`show` 返回 theme、items、total_count、offset 和下一页 next_offset，末页为 null。清单包含所有音频格式和缺失记录。请先检查 missing 再试听。
-- 按收藏标签和关键词取交集时，可将 `show` 的成员和同来源、同快照的 `search` 命中按 `asset_ref` 匹配。完整统计要考虑两侧分页与文件范围。`filters.favorites_only` 覆盖全部星标，`include_tags` 和 `exclude_tags` 只匹配素材标签。详见[检索示例](../.agents/skills/audiolib-explorer/references/semantic-search.md)。
+- 用 `theme list` 取同来源的标签 ID，`search`、`index` 和可选的 `ai-search` 均接受 `filters.design_theme_id`，在计数和分页之前与其他条件取交集。示例为 `{"query":["wood door"],"filters":{"design_theme_id":"00000000-0000-0000-0000-000000000001"}}`。该 ID 为 Default，`filters.favorites_only` 覆盖全部星标。普通素材标签仍用 `include_tags` 和 `exclude_tags`。
 - `add` 和 `remove` 的标准输入为 `{"refs":["<asset_ref>"]}`，每次 1 至 100 条，同批原子提交。使用同一来源，跨库、失效引用会被拒绝。写入结果包含 id、changed 和 skipped。
 - 已有星标进入 `Default`。一条音效可以属于多个收藏标签，移出最后一个收藏标签后取消星标。删除自定义收藏标签时仅属于该收藏标签的音效转入 `Default`。旧版 favorite=false 无法移除自定义收藏标签中的成员。
 - 桌面运行时写入走同一实例的 IPC，关闭后 CLI 直接走本地库或服务器 API。切库、版本冲突或写入结果不确定时，先核对来源和同步状态再重读清单。
+
+## 只读检查与有条件的写入
+
+- `history --kind plays` 无历史时返回空数组，不初始化历史库。查询旧版音色索引会返回 `INDEX_UPGRADE_REQUIRED`。只有明确选择维护或建库才升级派生表，旧特征可能需要重算。旧服务端的读取行为取决于其版本。
+- `edit` 可加 `dry_run=true`，返回修改前的 `before`、拟应用的 `patch`、`tag_mode` 及 `snapshot_revision`，不提交写入。远程提交须从审阅时的 search、info 或 dry_run 取 `snapshot_revision` 并传入 `expected_revision`。举例为 `{"refs":["<asset_ref>"],"notes":"reviewed","expected_revision":42}`。本地编辑不传版本。
+- 远程条件写入要求匹配的客户端、桌面（运行时）及支持条件批量接口的服务器。版本冲突或扫描期间可能返回 `CONFLICT`，整批不执行。核实来源、按授权同步、重新审阅后再提交，禁止盲目替换版本重试。旧服务器拒绝时不会退回无条件写入。
 
 ## 桌面与写操作
 

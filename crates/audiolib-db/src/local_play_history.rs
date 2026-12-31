@@ -230,7 +230,11 @@ fn checked_directory(parent: &Path, name: &str) -> Result<PathBuf> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error.into()),
     }
-    let metadata = fs::symlink_metadata(&path)?;
+    validate_directory(parent, &path)
+}
+
+fn validate_directory(parent: &Path, path: &Path) -> Result<PathBuf> {
+    let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() || is_link(&metadata) {
         return Err(invalid(
             "History directory must not be a link or non-directory",
@@ -371,6 +375,41 @@ fn row_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalPlayRecord> {
 }
 
 impl LocalPlayHistory {
+    /// Read existing events without creating any history store or applying retention.
+    pub fn existing_page(
+        root: &Path,
+        library_id: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<LocalPlayRecord>> {
+        let encoded = safe_library_id(library_id)?;
+        if !root.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let mut parent = root.canonicalize()?;
+        for component in ["play-history", &encoded] {
+            let path = parent.join(component);
+            match fs::symlink_metadata(&path) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                result => {
+                    result?;
+                }
+            }
+            parent = validate_directory(&parent, &path)?;
+        }
+        let path = parent.join("history.db");
+        check_files(&path)?;
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        Self {
+            path,
+            library_id: library_id.into(),
+            limit: 0,
+        }
+        .page(limit, offset)
+    }
+
     /// Open/create only this library's client-local event store. `data_root` should
     /// be AppConfig::data_root(), not a library, server-cache or snapshot directory.
     pub fn open(data_root: &Path, library_id: &str, limit: u32) -> Result<Self> {

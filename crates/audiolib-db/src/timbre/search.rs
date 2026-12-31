@@ -164,7 +164,7 @@ impl Index {
             let budget = (MAX_REFERENCES - features.len()) / (query.refs.len() - i);
             if cached {
                 features.extend(assist::feedback(
-                    &self.connection()?,
+                    &self.read_connection()?,
                     db,
                     std::slice::from_ref(item),
                     budget,
@@ -196,7 +196,7 @@ impl Index {
                 scale: codec::inv(&f.values, opt.mode),
             })
             .collect();
-        let mut conn = self.connection()?;
+        let mut conn = self.read_connection()?;
         let tx = conn.transaction().map_err(db_error)?;
         let bank = self.bank(&tx, cancel)?;
         let shortlist = shortlist(&bank, &prompts, query, cancel, candidates)?;
