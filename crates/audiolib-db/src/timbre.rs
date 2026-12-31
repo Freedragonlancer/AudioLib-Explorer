@@ -83,6 +83,9 @@ fn concurrency() -> usize {
 pub struct Index {
     path: PathBuf,
     owner: String,
+    // Protected by the provider's timbre_index mutex. Inspecting an index may
+    // populate its vector caches but must never count as explicit preparation.
+    prepared: AtomicBool,
     progress: Mutex<Progress>,
     cancel: AtomicBool,
     paused: AtomicBool,
@@ -97,18 +100,22 @@ pub struct Index {
 impl SqliteProvider {
     /// Prepare/upgrade the local or authoritative server index lazily. The source database is untouched.
     pub fn timbre(&self, server_id: Option<&str>) -> Result<Arc<Index>> {
-        self.open_timbre(server_id, true)?
+        self.open_timbre(server_id, true, true)?
             .ok_or_else(|| Error::Database("Audio index could not be opened".into()))
     }
     /// Readers never create a vector database. Building is a separate, explicit operation.
     pub fn existing_timbre(&self, server_id: Option<&str>) -> Result<Arc<Index>> {
-        self.migrate_timbre(server_id)?.ok_or_else(|| {
+        self.inspect_timbre(server_id)?.ok_or_else(|| {
             Error::Validation("Build DSP 384 first / 请先选择范围并建立 DSP 384".into())
         })
     }
     /// Upgrade an existing derived database on demand without starting analysis.
     pub fn migrate_timbre(&self, server_id: Option<&str>) -> Result<Option<Arc<Index>>> {
-        self.open_timbre(server_id, false)
+        self.open_timbre(server_id, false, true)
+    }
+    /// Inspect an existing index without initializing, migrating or invalidating features.
+    pub fn inspect_timbre(&self, server_id: Option<&str>) -> Result<Option<Arc<Index>>> {
+        self.open_timbre(server_id, false, false)
     }
     /// Stop the current provider's background indexer when its owner is going away.
     pub fn stop_timbre(&self) -> bool {
@@ -127,7 +134,12 @@ impl SqliteProvider {
         }
         false
     }
-    fn open_timbre(&self, server_id: Option<&str>, create: bool) -> Result<Option<Arc<Index>>> {
+    fn open_timbre(
+        &self,
+        server_id: Option<&str>,
+        create: bool,
+        prepare: bool,
+    ) -> Result<Option<Arc<Index>>> {
         let mut slot = self.timbre_index.lock().unwrap_or_else(|e| e.into_inner());
         let owner = format!(
             "{}:{}",
@@ -135,6 +147,9 @@ impl SqliteProvider {
             self.album_namespace()
         );
         if let Some(index) = slot.as_ref().filter(|v| v.owner == owner) {
+            if prepare && !index.prepared.load(Ordering::Acquire) {
+                index.prepare_for_write()?;
+            }
             return Ok(Some(index.clone()));
         }
         let suffix = format!(".{:x}.timbre.db", Sha256::digest(owner.as_bytes()));
@@ -145,6 +160,7 @@ impl SqliteProvider {
         }
         let index = Arc::new(Index {
             path: PathBuf::from(name),
+            prepared: false.into(),
             owner,
             progress: Default::default(),
             cancel: false.into(),
@@ -157,15 +173,25 @@ impl SqliteProvider {
             handoff: Default::default(),
             clock: Default::default(),
         });
-        index.prepare()?;
-        if index.upgrade_style().is_err() {
-            tracing::warn!("Style 128 upgrade deferred; DSP index remains available");
+        if prepare {
+            index.prepare_for_write()?;
+        } else {
+            index.read_connection()?;
         }
         *slot = Some(index.clone());
         Ok(Some(index))
     }
 }
 impl Index {
+    fn prepare_for_write(&self) -> Result<()> {
+        self.prepare()?;
+        if self.upgrade_style().is_err() {
+            tracing::warn!("Style 128 upgrade deferred; DSP index remains available");
+        }
+        self.prepared.store(true, Ordering::Release);
+        Ok(())
+    }
+
     fn update_elapsed(&self, p: &mut Progress) {
         let mut since = self.clock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(last) = since.take() {

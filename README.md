@@ -171,7 +171,7 @@ audiolib-migrate start --db /path/to/library.db
 
 在桌面搜索栏打开 AI，输入声音描述并点击**生成标签**。例如，输入“冰面裂开，碎冰落水”，可用**允许分层**分别寻找主声音和水花等素材。应用在当前目录和筛选条件下验证英文关键词，只显示实际命中的标签。点击标签在当前任务中搜索，点击 **+** 新建任务，或用**查询全部**打开整组结果。
 
-在**设置 → AI 智能搜索**中可选择离线词表，无需账号、网络或 API Key。CLI 也能按描述检索，`AudioLibCli agent ai-search "冰面裂开" --layers` 默认离线运行，只有显式指定 `--engine configured` 才使用已配置的模型。
+在**设置 → AI 智能搜索**中可选择离线词表，无需账号、网络或 API Key。外部 Agent 默认自主构词，直接用 `AudioLibCli agent search --query "ice crack" --query "ice break"`。需要内置推荐时可选 `agent ai-search`，默认离线运行，只有显式指定 `--engine configured` 才使用已配置的模型。
 
 云端关键词搜索可选，供应商可能收费。请求包含描述、提示词和有限的参考摘录。应用不会自动附带音频、文件路径或资料库 Metadata。服务端转发默认关闭。详见[模型配置与隐私说明](doc/Rust_AI_Search.md)。
 

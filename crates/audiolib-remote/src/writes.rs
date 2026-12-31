@@ -455,6 +455,22 @@ impl RemoteWriter {
         &self,
         request: &BatchMetadataRequest,
     ) -> Result<WriteOutcome<(BatchMetadataReport, Vec<AudioFile>)>> {
+        self.batch(request, None)
+    }
+    /// Reject a superseded client snapshot before sending an Agent write.
+    pub fn conditional_batch(
+        &self,
+        snapshot: &SqliteProvider,
+        request: &BatchMetadataRequest,
+        revision: u64,
+    ) -> Result<WriteOutcome<(BatchMetadataReport, Vec<AudioFile>)>> {
+        self.batch(request, Some((snapshot, revision)))
+    }
+    fn batch(
+        &self,
+        request: &BatchMetadataRequest,
+        guard: Option<(&SqliteProvider, u64)>,
+    ) -> Result<WriteOutcome<(BatchMetadataReport, Vec<AudioFile>)>> {
         let _write = WRITE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -463,7 +479,21 @@ impl RemoteWriter {
             mut files,
             revision_before,
             revision,
-        } = self.during_migration(|| self.client.batch_metadata(request))?;
+        } = self.during_migration(|| {
+            if let Some((snapshot, revision)) = guard {
+                if !self.cache.state(&self.library_id).is_some_and(|s| {
+                    s.revision == revision
+                        && self.cache.database_path(&s) == snapshot.database_path()
+                }) {
+                    return Err(RemoteError::Validation(
+                        "CONFLICT: refresh the selected snapshot".into(),
+                    ));
+                }
+                self.client.conditional_batch(request, revision)
+            } else {
+                self.client.batch_metadata(request)
+            }
+        })?;
         let outcome = self.finish((), &files, revision_before, revision);
         if matches!(outcome.cache, CacheUpdate::Applied { .. }) {
             self.enrich_album_projection(&mut files);
@@ -539,6 +569,19 @@ impl RemoteProvider {
     ) -> Self {
         self.list_waveforms = Some(service);
         self
+    }
+
+    /// Submit a desktop Agent edit with the revision captured before queuing.
+    pub fn conditional_batch(
+        &self,
+        request: &BatchMetadataRequest,
+        revision: u64,
+    ) -> audiolib_core::Result<BatchMetadataReport> {
+        self.settle(
+            self.writer
+                .conditional_batch(&self.snapshot, request, revision),
+        )
+        .map(|(report, _)| report)
     }
 
     pub fn writer(&self) -> &RemoteWriter {
@@ -1605,6 +1648,42 @@ mod tests {
             apply_server_write(&cache, "other-library", &[], 43, 44),
             CacheUpdate::Resync { .. }
         ));
+    }
+
+    #[test]
+    fn conditional_batch_rejects_stale_state_and_never_retries_legacy_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = cached_library(directory.path(), 7);
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let server = server(seen.clone(), |_, _| {
+            TestResponse::json(409, r#"{"error_code":"CONFLICT","message":"stale"}"#)
+        });
+        let writer = RemoteWriter::new(
+            RemoteClient::new(&server.url, "").unwrap(),
+            cache.clone(),
+            LIBRARY,
+        );
+        let reader = snapshot(&cache);
+        let request = BatchMetadataRequest {
+            ids: vec![7],
+            patch: MetadataPatch {
+                tags: Some("tag".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(writer.conditional_batch(&reader, &request, 6).is_err());
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(
+            matches!(writer.conditional_batch(&reader,&request,7),Err(RemoteError::Busy{message,..}) if message.starts_with("CONFLICT:"))
+        );
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].path, "/api/v1/audio/metadata/batch/conditional");
+        let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+        assert_eq!(body["expected_revision"], 7);
+        assert_eq!(body["request"]["ids"][0], 7);
+        assert_eq!(cache.state(LIBRARY).unwrap().revision, 7);
     }
 
     #[test]

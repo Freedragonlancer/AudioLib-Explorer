@@ -27,7 +27,7 @@ if ($commit -cne (& git -C $root rev-parse HEAD)) { throw 'Switch to the release
 $skill = 'audiolib-explorer'
 $tree = "$($commit):.agents/skills/$skill"
 $files = @('SKILL.md', 'agents/openai.yaml', 'references/asset-export.md',
-    'references/cli-api.md', 'references/desktop-control.md', 'references/semantic-search.md',
+    'references/cli-api.md', 'references/desktop-control.md', 'references/semantic-search.md', 'references/keyword-prompt.md',
     'references/waveform.md', 'references/sound-design.md','references/dsp.md','references/envelopes.md',
     'audio-process/references/constructive-dsp.md', 'audio-process/references/corrective-dsp.md',
     'audio-process/references/creative-dsp.md', 'audio-process/references/effect-chain-recipes.md',

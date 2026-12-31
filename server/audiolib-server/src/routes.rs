@@ -164,6 +164,7 @@ pub fn router_with_request_timeout(service: impl Into<Service>, timeout: Duratio
             .route("/timbre/jobs", post(timbre_job).route_layer(manage()))
             .route("/audio/{id}/metadata", patch(update_metadata))
             .route("/audio/metadata/batch", post(update_metadata_batch))
+            .route("/audio/metadata/batch/conditional", post(conditional_batch))
             .route("/audio/{id}/plays", post(record_play))
             .route("/audio/remove", post(remove_audio).route_layer(manage()))
             .route("/folders/{id}", delete(remove_folder).route_layer(manage()))
@@ -593,6 +594,7 @@ fn library_mutation(request: &Request) -> bool {
         Method::POST => [
             "/roots",
             "/audio/metadata/batch",
+            "/audio/metadata/batch/conditional",
             "/design-themes",
             "/ratings",
             "/audio/{id}/plays",
@@ -1220,7 +1222,7 @@ async fn timbre_release(
 ) -> Result<Json<audiolib_core::timbre::IndexStorage>, ApiError> {
     require_timbre_binding(&headers)?;
     blocking(
-        move || match state.provider().migrate_timbre(Some(state.library_id()))? {
+        move || match state.provider().inspect_timbre(Some(state.library_id()))? {
             Some(index) => index.release_memory(),
             None => Ok(Default::default()),
         },
@@ -1299,7 +1301,7 @@ async fn timbre_status(
 ) -> Result<Json<audiolib_core::timbre::Progress>, ApiError> {
     require_timbre_binding(&headers)?;
     blocking(
-        move || match state.provider().migrate_timbre(Some(state.library_id()))? {
+        move || match state.provider().inspect_timbre(Some(state.library_id()))? {
             Some(index) => index.control(audiolib_core::timbre::Action::Status),
             None => Ok(Default::default()),
         },
@@ -1433,7 +1435,7 @@ async fn style_status(
     let permit = AUDIO_STATUS.enter().await?;
     blocking(move || {
         let _permit = permit;
-        match state.provider().migrate_timbre(Some(state.library_id()))? {
+        match state.provider().inspect_timbre(Some(state.library_id()))? {
             Some(index) => index.style_status_in(scope.job.as_deref()),
             None if scope.job.is_none() => Ok(style_api::Coverage {
                 model: style_api::active_model().into(),
@@ -2023,6 +2025,41 @@ async fn update_metadata(
         .map_err(|error| ApiError::validation(format!("Invalid JSON body: {error}")))?;
     Ok(Json(
         blocking(move || state.update_metadata(id, &patch)).await?,
+    ))
+}
+
+// A dedicated route makes older servers fail closed, even if their legacy
+// batch parser would silently discard an unknown revision field.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConditionalBatch {
+    expected_revision: u64,
+    request: BatchMetadataRequest,
+}
+async fn conditional_batch(
+    Extension(state): Extension<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<BatchWriteResponse>, ApiError> {
+    let input: ConditionalBatch = json_body(&headers, body)?;
+    Ok(Json(
+        blocking_api(move || {
+            state
+                .update_metadata_batch_at(&input.request, Some(input.expected_revision))
+                .map_err(|err| match err {
+                    audiolib_core::Error::Busy(msg)
+                        if msg == crate::revision::REVISION_CONFLICT =>
+                    {
+                        ApiError::new(
+                            StatusCode::CONFLICT,
+                            "CONFLICT",
+                            "Refresh the snapshot and review the pending edit",
+                        )
+                    }
+                    other => ApiError::from(other),
+                })
+        })
+        .await?,
     ))
 }
 
@@ -3892,6 +3929,7 @@ mod tests {
             (Method::HEAD, "/audio/{id}/artwork"),
             (Method::PATCH, "/audio/{id}/metadata"),
             (Method::POST, "/audio/metadata/batch"),
+            (Method::POST, "/audio/metadata/batch/conditional"),
             (Method::POST, "/audio/{id}/plays"),
             (Method::GET, "/history/scans"),
             (Method::GET, "/history/plays"),

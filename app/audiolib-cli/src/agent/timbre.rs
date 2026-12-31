@@ -91,7 +91,7 @@ pub(super) fn run(lib: &Library, input: &Value, cancel: &AtomicBool) -> Result<V
                 open,
                 cancel,
             )?
-        } else if let Some(index) = lib.db.migrate_timbre(None)? {
+        } else if let Some(index) = lib.db.inspect_timbre(None)? {
             index.control(action)?
         } else {
             ensure!(action == Action::Status, "INVALID_INPUT: no active index");

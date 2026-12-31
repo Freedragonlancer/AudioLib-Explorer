@@ -143,9 +143,12 @@ impl Library {
             Some(s) => format!("server-{}", s.library_id),
             None => local_library_id(&self.cfg.paths.database)?,
         };
-        let history =
-            LocalPlayHistory::open(&self.cfg.data_root(), &scope, self.cfg.play_history_limit)?;
-        Ok(json!(history.page(limit, offset)?))
+        Ok(json!(LocalPlayHistory::existing_page(
+            &self.cfg.data_root(),
+            &scope,
+            limit,
+            offset
+        )?))
     }
     pub fn edit(&self, input: &Value) -> Result<Value> {
         let refs = input["refs"]
@@ -162,19 +165,59 @@ impl Library {
             Some("remove") => TagEditMode::Remove,
             _ => TagEditMode::Append,
         };
-        let ids = refs
-            .iter()
-            .map(|r| self.record(r.as_str().unwrap()).map(|f| f.id))
-            .collect::<Result<Vec<_>>>()?;
+        let preview = input["dry_run"] == true;
+        let mut before = Vec::new();
+        let mut ids = Vec::with_capacity(refs.len());
+        for reference in refs {
+            let file = self.record(reference.as_str().context("INVALID_INPUT: invalid ref")?)?;
+            ids.push(file.id);
+            if preview {
+                let mut row = json!({"asset_ref":reference});
+                // Include only the annotations affected by this patch.
+                if patch.tags.is_some() {
+                    row["tags"] = json!(file.tags);
+                }
+                if patch.color.is_some() {
+                    row["color"] = json!(file.color);
+                }
+                if patch.notes.is_some() {
+                    row["notes"] = json!(file.notes);
+                }
+                if patch.favorite.is_some() {
+                    row["favorite"] = json!(file.favorite);
+                }
+                before.push(row);
+            }
+        }
         let request = BatchMetadataRequest {
             ids,
             patch,
             tag_mode,
         };
         request.validate()?;
+        let revision = self.state.as_ref().map(|state| state.revision);
+        if let Some(expected) = input["expected_revision"].as_u64() {
+            ensure!(
+                revision.is_some(),
+                "INVALID_INPUT: expected_revision is for server snapshots"
+            );
+            ensure!(
+                revision == Some(expected),
+                "CONFLICT: refresh the snapshot and review changes"
+            );
+        }
+        if preview {
+            return Ok(
+                json!({"dry_run":true,"source_key":self.key,"snapshot_revision":revision,"before":before,"patch":request.patch,"tag_mode":request.tag_mode}),
+            );
+        }
+        ensure!(
+            revision.is_none() || input.get("expected_revision").is_some(),
+            "INVALID_INPUT: remote edits require expected_revision from the reviewed search, info or dry_run"
+        );
         let Ok(_guard) = super::super::require_closed_desktop(&self.cfg.paths.settings) else {
             let reply = desktop(
-                json!({"command":"agent","action":"edit","source_key":self.key,"refs":refs,"request":request}),
+                json!({"command":"agent","action":if revision.is_some() {"edit_at"}else{"edit"},"expected_revision":revision,"source_key":self.key,"refs":refs,"request":request}),
             )?;
             return wait_job(reply, &AtomicBool::new(false));
         };
@@ -186,15 +229,17 @@ impl Library {
                 cache.clone(),
                 state.library_id.clone(),
             );
-            let result = writer.update_metadata_batch(&request).map(|o| {
-                (
-                    "batch",
-                    json!({"report":o.value.0}),
-                    o.revision_before,
-                    o.revision,
-                    o.cache,
-                )
-            });
+            let result = writer
+                .conditional_batch(&self.db, &request, state.revision)
+                .map(|o| {
+                    (
+                        "batch",
+                        json!({"report":o.value.0}),
+                        o.revision_before,
+                        o.revision,
+                        o.cache,
+                    )
+                });
             return super::super::remote_write_reply(&client, &cache, result);
         }
         let provider =

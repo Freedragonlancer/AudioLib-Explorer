@@ -1554,6 +1554,13 @@ impl AppState {
         &self,
         request: &BatchMetadataRequest,
     ) -> Result<BatchWriteResponse> {
+        self.update_metadata_batch_at(request, None)
+    }
+    pub(crate) fn update_metadata_batch_at(
+        &self,
+        request: &BatchMetadataRequest,
+        expected: Option<u64>,
+    ) -> Result<BatchWriteResponse> {
         request.validate()?;
         let mut seen = std::collections::HashSet::new();
         let ids: Vec<i64> = request
@@ -1562,14 +1569,20 @@ impl AppState {
             .copied()
             .filter(|id| seen.insert(*id))
             .collect();
-        let outcome = self.write(|provider| {
-            let report = provider.update_metadata_batch(request)?;
-            let files = ids
-                .iter()
-                .map(|id| provider.get_audio(*id))
-                .collect::<Result<Vec<_>>>()?;
-            Ok((report, files))
-        })?;
+        let outcome = self.inner.tracker.record_own_write_at(
+            expected,
+            || {
+                let provider = self.inner.provider.as_ref();
+                let report = provider.update_metadata_batch(request)?;
+                let files = ids
+                    .iter()
+                    .map(|id| provider.get_audio(*id))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok((report, files))
+            },
+            |_| true,
+            || self.inner.provider.foreign_data_version(),
+        )?;
         self.carry_stats_forward(&outcome);
         let (report, files) = outcome.value;
         Ok(BatchWriteResponse {

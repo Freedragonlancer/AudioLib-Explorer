@@ -176,7 +176,7 @@ The tool keeps `audiolib-rollback-mig9-*.db` beside the library. Replacing the b
 
 Turn on AI in the desktop search bar, describe a sound and select **Get tags**. For a scene like “ice cracking and shards falling into water,” **Allow layers** can suggest separate searches for the main sound and details such as splashes. The app tests English keywords against the current folder and filters, keeping only tags with matches. Click a tag to search in the current task, **+** to open a new task or **Search all** to open the entire set.
 
-Choose **Local reference (offline)** in **Settings → AI Search…** to work without an account, network or API key. The CLI command `AudioLibCli agent ai-search "ice cracking" --layers` also runs offline by default. Use `--engine configured` to explicitly request the configured model.
+Choose **Local reference (offline)** in **Settings → AI Search…** to work without an account, network or API key. Agents should compose their own terms and call `AudioLibCli agent search --query "ice crack" --query "ice break"` directly. The optional `agent ai-search` planner runs offline by default. Use `--engine configured` to explicitly request the configured model.
 
 Cloud keyword search is optional and the provider may charge for requests. A request includes the description, prompt and a limited reference excerpt. The app does not automatically attach audio, file paths or library Metadata. Server relay is off by default. See [model settings and privacy](doc/Rust_AI_Search.md).
 

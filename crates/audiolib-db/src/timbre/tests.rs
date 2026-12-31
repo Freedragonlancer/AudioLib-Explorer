@@ -202,6 +202,13 @@ fn local_and_server_automatic_migrations_preserve_library_and_fail_closed() {
             .unwrap();
         }
         let db = reopen();
+        let before = std::fs::read(&side).unwrap();
+        assert!(
+            matches!(db.inspect_timbre(server),Err(Error::Validation(ref message)) if message.starts_with("INDEX_UPGRADE_REQUIRED"))
+        );
+        assert!(db.timbre_inventory(server, &[]).is_err());
+        assert!(db.existing_timbre(server).is_err());
+        assert_eq!(std::fs::read(&side).unwrap(), before);
         let upgraded = db.migrate_timbre(server).unwrap().unwrap();
         let p = upgraded.control(Action::Status).unwrap();
         assert_eq!((p.indexed, p.events, p.representatives), (0, 0, 0));

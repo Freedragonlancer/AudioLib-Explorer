@@ -69,6 +69,7 @@ pub(super) struct Receipt {
     job: Job,
     key: String,
     refs: Vec<String>,
+    pub(super) expected_revision: Option<u64>,
 }
 impl Receipt {
     pub(super) fn validate(&self, provider: &SqliteProvider, ids: &[i64]) -> Result<(), String> {
@@ -278,6 +279,7 @@ impl Controller {
                                 job,
                                 key,
                                 refs: Vec::new(),
+                                expected_revision: None,
                             }),
                         );
                         Ok(response)
@@ -309,11 +311,25 @@ impl Controller {
                         let response = job.accepted();
                         c.run_with_receipt(
                             LibraryOperation::Theme(change),
-                            Some(Receipt { job, key, refs }),
+                            Some(Receipt {
+                                job,
+                                key,
+                                refs,
+                                expected_revision: None,
+                            }),
                         );
                         Ok(response)
                     }
-                    "edit" => {
+                    "edit" | "edit_at" => {
+                        let expected_revision = value["expected_revision"].as_u64();
+                        if server.is_some() != (action == "edit_at")
+                            || server.is_some() != expected_revision.is_some()
+                        {
+                            return Err(
+                                "INVALID_INPUT: remote Agent edits require a snapshot revision"
+                                    .into(),
+                            );
+                        }
                         let request: BatchMetadataRequest =
                             serde_json::from_value(value["request"].clone())
                                 .map_err(|_| "Invalid edit")?;
@@ -327,7 +343,12 @@ impl Controller {
                         let response = job.accepted();
                         c.run_with_receipt(
                             LibraryOperation::Batch(request),
-                            Some(Receipt { job, key, refs }),
+                            Some(Receipt {
+                                job,
+                                key,
+                                refs,
+                                expected_revision,
+                            }),
                         );
                         Ok(response)
                     }

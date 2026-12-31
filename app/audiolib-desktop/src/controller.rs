@@ -3230,11 +3230,15 @@ impl Controller {
                         if let Some(receipt) = &receipt {
                             receipt.validate(&provider, &request.ids)?;
                         }
-                        json(serde_json::json!(
-                            c.metadata_provider()?
-                                .update_metadata_batch(request)
-                                .map_err(|e| e.to_string())?
-                        ))
+                        let result = if let Some(expected) =
+                            receipt.as_ref().and_then(|r| r.expected_revision)
+                        {
+                            c.require_metadata_writable()?;
+                            c.remote_provider()?.conditional_batch(request, expected)
+                        } else {
+                            c.metadata_provider()?.update_metadata_batch(request)
+                        };
+                        json(serde_json::json!(result.map_err(|e| e.to_string())?))
                     }
                     LibraryOperation::DataSource(target) => {
                         c.switch_data_source_with_progress(target, &mut progress)?
