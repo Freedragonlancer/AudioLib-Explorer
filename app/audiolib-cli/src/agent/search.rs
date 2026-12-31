@@ -95,10 +95,6 @@ fn base(input: &Value) -> Result<SearchRequest> {
 }
 
 fn direct(input: &Value) -> Result<Vec<Value>> {
-    ensure!(
-        input["query"].is_null() != input["queries"].is_null(),
-        "INVALID_INPUT: supply query or queries"
-    );
     let mut rows = if let Some(words) = input["query"].as_array() {
         words
             .iter()
@@ -115,11 +111,6 @@ fn direct(input: &Value) -> Result<Vec<Value>> {
     for q in &mut rows {
         let text = string(q, "text")?;
         validate_ai_query(text)?;
-        let layer = q["layer"].as_str().unwrap_or_default();
-        ensure!(
-            layer.chars().count() <= 40 && (q["kind"] != "layer" || !layer.trim().is_empty()),
-            "INVALID_INPUT: invalid layer"
-        );
         if q["kind"].is_null() {
             q["kind"] = json!("main")
         }

@@ -30,7 +30,7 @@ impl SqliteProvider {
         roots: &[PathBuf],
     ) -> Result<IndexInventory> {
         let mut inventory = (*self.covered_members(server_id, roots)?).clone();
-        if let Some(index) = self.migrate_timbre(server_id)? {
+        if let Some(index) = self.inspect_timbre(server_id)? {
             inventory.storage = index.storage()?;
         }
         Ok(inventory)
@@ -41,13 +41,13 @@ impl SqliteProvider {
         server_id: Option<&str>,
         roots: &[PathBuf],
     ) -> Result<Arc<IndexInventory>> {
-        let Some(index) = self.migrate_timbre(server_id)? else {
+        let Some(index) = self.inspect_timbre(server_id)? else {
             return Ok(Arc::default());
         };
         // Serialize only other overview readers, never DSP queries, builds or progress polls.
         let mut cache = index.coverage.lock().unwrap_or_else(|err| err.into_inner());
         let revision = self.search_revision()?;
-        let mut dsp = index.connection()?;
+        let mut dsp = index.read_connection()?;
         let tx = dsp.transaction().map_err(db_error)?;
         let epoch = tx
             .query_row("SELECT epoch FROM timbre_meta", [], |r| r.get::<_, i64>(0))

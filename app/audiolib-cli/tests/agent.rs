@@ -603,6 +603,24 @@ fn discovery_validation_and_skill_are_library_independent() {
     for op in caps["data"]["operations"].as_array().unwrap() {
         let spec = call(root, &["agent", "describe", op.as_str().unwrap()], None, 0);
         assert!(spec["data"]["input_schema"]["properties"].is_object());
+        let success = &spec["data"]["output_schema"]["properties"]["data"]["anyOf"][0];
+        assert_ne!(success, &json!({"type":"object"}), "{op}");
+        if matches!(
+            op.as_str(),
+            Some("theme" | "desktop" | "playback" | "skill" | "dsp")
+        ) {
+            let schema = &spec["data"]["input_schema"];
+            for action in schema["properties"]["action"]["enum"].as_array().unwrap() {
+                assert!(
+                    schema["oneOf"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|branch| branch["properties"]["action"]["const"] == *action),
+                    "{op}: {action}"
+                );
+            }
+        }
         if op == "search" || op == "ai-search" || op == "index" {
             assert_eq!(
                 spec["data"]["input_schema"]["properties"]["scope"]["default"],
@@ -629,6 +647,18 @@ fn discovery_validation_and_skill_are_library_independent() {
     );
     let skill = root.join("skills/audiolib-explorer");
     assert!(skill.join("SKILL.md").is_file());
+    let guidance = fs::read_to_string(skill.join("references/keyword-prompt.md")).unwrap();
+    assert!(!guidance.trim().is_empty());
+    let search = call(root, &["agent", "describe", "search"], None, 0);
+    assert_eq!(search["data"]["keyword_prompt"], guidance.trim());
+    assert!(
+        search["data"]["input_schema"]["properties"]
+            .get("keyword_prompt")
+            .is_none()
+    );
+    let other = call(root, &["agent", "describe", "index"], None, 0);
+    assert!(other["data"].get("keyword_prompt").is_none());
+    assert!(!root.join("profile").exists());
     assert!(skill.join("audio-process/SKILL.md").is_file());
     for guide in ["sound-design.md", "waveform.md", "dsp.md", "envelopes.md"] {
         assert!(skill.join("references").join(guide).is_file());
@@ -658,6 +688,23 @@ fn discovery_validation_and_skill_are_library_independent() {
         0,
     );
     let installed = root.join("user skills/audiolib-explorer");
+    let check =
+        |action: &str, path: &str| call(root, &["agent", "skill", action, "--to", path], None, 0);
+    assert_eq!(check("check", "absent")["data"]["installed"], false);
+    assert!(!root.join("absent").exists());
+    let status = check("status", "user skills");
+    assert_eq!(status["data"]["matches"], true);
+    assert_eq!(status["data"]["embedded"], caps["data"]["skill"]);
+    fs::write(skill.join("SKILL.md"), "personal version").unwrap();
+    fs::remove_file(skill.join("references/dsp.md")).unwrap();
+    let diff = check("status", "skills");
+    assert_eq!(diff["data"]["matches"], false);
+    assert_eq!(diff["data"]["different"], json!(["SKILL.md"]));
+    assert_eq!(diff["data"]["missing"], json!(["references/dsp.md"]));
+    assert_eq!(
+        fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+        "personal version"
+    );
     assert_eq!(bound["data"]["bound"], true);
     let binding: Value =
         serde_json::from_slice(&fs::read(installed.join("local-cli.json")).unwrap()).unwrap();
@@ -951,8 +998,18 @@ fn mock(reply: impl Fn(&str) -> (Vec<u8>, String) + Send + 'static) -> Server {
 }
 
 fn mock_with_first_head_delay(
-    mut delay: std::time::Duration,
+    delay: std::time::Duration,
     reply: impl Fn(&str) -> (Vec<u8>, String) + Send + 'static,
+) -> Server {
+    mock_http(delay, move |request| {
+        let (body, extra) = reply(request);
+        ("200 OK", body, extra)
+    })
+}
+
+fn mock_http(
+    mut delay: std::time::Duration,
+    reply: impl Fn(&str) -> (&'static str, Vec<u8>, String) + Send + 'static,
 ) -> Server {
     use std::{
         io::{BufRead, BufReader, Read},
@@ -1004,9 +1061,10 @@ fn mock_with_first_head_delay(
                 .unwrap_or(0);
             let mut body = vec![0; length];
             input.read_exact(&mut body).unwrap();
-            let (output, extra) = reply(&format!("{header}{}", String::from_utf8_lossy(&body)));
+            let (status, output, extra) =
+                reply(&format!("{header}{}", String::from_utf8_lossy(&body)));
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n\r\n",
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n\r\n",
                 output.len()
             );
             if header.starts_with("HEAD ") && !delay.is_zero() {
@@ -1189,6 +1247,21 @@ fn server_snapshot_is_scoped_and_original_download_never_uses_preview() {
     let search = call(root, &["agent", "search", "metal"], None, 0);
     assert_eq!(search["data"]["returned_count"], 1, "{search}");
     let asset = search["data"]["results"][0]["asset_ref"].as_str().unwrap();
+    let edit = json!({"refs":[asset],"notes":"new"});
+    let mut check = edit.clone();
+    check["dry_run"] = json!(true);
+    let before = call(root, &["agent", "edit"], Some(check), 0);
+    assert_eq!(before["data"]["snapshot_revision"], 1);
+    assert_eq!(
+        call(root, &["agent", "edit"], Some(edit.clone()), 2)["error_code"],
+        "INVALID_INPUT"
+    );
+    let mut stale = edit;
+    stale["expected_revision"] = json!(0);
+    assert_eq!(
+        call(root, &["agent", "edit"], Some(stale), 1)["error_code"],
+        "CONFLICT"
+    );
     assert_eq!(
         call(
             root,
@@ -2127,6 +2200,30 @@ fn design_theme_cli_round_trip_and_guarded_deletion() {
         0,
     );
     assert_eq!(add["data"]["changed"], 2);
+    let filters = json!({"design_theme_id":id});
+    let filtered = call(
+        root,
+        &["agent", "search"],
+        Some(json!({"query":["door"],"filters":filters,"limit":1,"type":"all"})),
+        0,
+    );
+    assert_eq!(filtered["data"]["groups"][0]["total_count"], 2);
+    assert_eq!(filtered["data"]["returned_count"], 1);
+    let catalog = call(
+        root,
+        &["agent", "index"],
+        Some(json!({"filters":filters,"type":"all"})),
+        0,
+    );
+    assert_eq!(catalog["data"]["total_matches"], 2);
+    assert_eq!(catalog["data"]["groups"][0]["search"]["filters"], filters);
+    let other = call(
+        root,
+        &["agent", "ai-search", "科幻爆炸"],
+        Some(json!({"filters":filters})),
+        0,
+    );
+    assert_eq!(other["data"]["returned_count"], 0);
     call(
         root,
         &["agent", "theme", "rename", "--id", id, "--name", "door"],
@@ -2615,5 +2712,185 @@ fn timbre_local_joint_style_reuses_both_indexes() {
             .iter()
             .all(|r| r["asset_ref"] != item["asset_ref"]
                 && r["reference"]["start_frame"].is_number())
+    );
+}
+
+#[test]
+fn action_contracts_and_direct_queries_work_without_personal_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for (op, args) in [
+        ("theme", json!({"action":"show"})),
+        (
+            "search",
+            json!({"queries":[{"text":"click","kind":"layer"}]}),
+        ),
+        (
+            "search",
+            json!({"queries":[{"text":"click","kind":"layer","layer":"  "}]}),
+        ),
+        (
+            "search",
+            json!({"queries":[{"text":"click","layer":"x".repeat(41)}]}),
+        ),
+        (
+            "search",
+            json!({"query":["click"],"queries":[{"text":"snap"}]}),
+        ),
+        ("audio_compare", json!({"asset_ref":"only-one"})),
+        ("edit", json!({"refs":["no-changes"]})),
+        (
+            "search",
+            json!({"query":["door"],"filters":{"design_theme_id":"invalid"}}),
+        ),
+        ("desktop", json!({"action":"select"})),
+        ("playback", json!({"action":"volume","volume":2})),
+        (
+            "waveform",
+            json!({"ref":"unknown","metrics":true,"quality":"cached"}),
+        ),
+        ("dsp", json!({"action":"list","jobs":[{}]})),
+        (
+            "skill",
+            json!({"action":"check","destination":"skills","bind_cli":true}),
+        ),
+    ] {
+        assert_eq!(
+            call(root, &["agent", op], Some(args), 2)["error_code"],
+            "INVALID_INPUT"
+        );
+    }
+    fixture(root);
+    let before = root.join("profile/play-history");
+    assert!(!before.exists());
+    let history = call(root, &["agent", "history", "--kind", "plays"], None, 0);
+    assert_eq!(history["data"], json!([]));
+    assert!(!before.exists());
+    let plan = call(root, &["agent", "suggest", "科幻爆炸"], None, 0);
+    let found = call(
+        root,
+        &["agent", "search"],
+        Some(plan["data"]["search"]["stdin"].clone()),
+        0,
+    );
+    assert!(found["data"]["returned_count"].as_u64().unwrap() > 0);
+    let asset = &found["data"]["results"][0]["asset_ref"];
+    let preview = call(
+        root,
+        &["agent", "edit"],
+        Some(json!({"refs":[asset],"notes":"preview","dry_run":true})),
+        0,
+    );
+    let info = call(
+        root,
+        &["agent", "info", "--ref", asset.as_str().unwrap()],
+        None,
+        0,
+    );
+    assert_eq!(info["data"]["notes"], preview["data"]["before"][0]["notes"]);
+    assert_ne!(info["data"]["notes"], "preview");
+}
+
+#[test]
+fn remote_edits_never_downgrade_after_conflict_or_missing_endpoint() {
+    use audiolib_core::{
+        DataProvider,
+        config::{ActiveSource, AppConfig},
+    };
+    use audiolib_remote::{CacheState, RemoteCache};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fixture(root);
+    let writes = Arc::new(AtomicUsize::new(0));
+    let seen = writes.clone();
+    let format = audiolib_core::compatibility::LibraryFormat::target();
+    let snapshot = audiolib_core::compatibility::SnapshotFormat {
+        id: format.snapshot_format_id().unwrap(),
+        format,
+    };
+    let http = mock_http(std::time::Duration::ZERO, move |req| {
+        let (status, body) = match req
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+        {
+            "/api/v1/library" => (
+                "200 OK",
+                json!({"library_id":"p1","schema_version":8,"snapshot_format":snapshot,"identity_bound_writes":true,"revision":7}),
+            ),
+            "/api/v1/health" => (
+                "200 OK",
+                json!({"status":"ok","version":env!("CARGO_PKG_VERSION")}),
+            ),
+            "/api/v1/capabilities" => (
+                "200 OK",
+                json!({"compatibility":audiolib_core::compatibility::compatibility_manifest()}),
+            ),
+            "/api/v1/audio/metadata/batch/conditional" => {
+                let body: Value =
+                    serde_json::from_str(req.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert_eq!(body["expected_revision"], 7);
+                assert_eq!(body["request"]["patch"]["notes"], "test");
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    (
+                        "409 Conflict",
+                        json!({"error_code":"CONFLICT","message":"stale"}),
+                    )
+                } else {
+                    (
+                        "404 Not Found",
+                        json!({"error_code":"NOT_FOUND","message":"unsupported"}),
+                    )
+                }
+            }
+            other => panic!("Unexpected request to {other}"),
+        };
+        (
+            status,
+            body.to_string().into_bytes(),
+            "Content-Type: application/json".into(),
+        )
+    });
+    let profile = root.join("profile");
+    let mut cfg = AppConfig::load_in(profile.clone()).unwrap();
+    let id = cfg.data_source.add_profile("test", &http.url).unwrap();
+    cfg.data_source.profile_mut(&id).unwrap().library_id = Some("p1".into());
+    cfg.data_source
+        .set_active(&ActiveSource::Profile(id))
+        .unwrap();
+    cfg.save().unwrap();
+    let cache = RemoteCache::new(&profile);
+    let state = CacheState {
+        library_id: "p1".into(),
+        server_url: cfg.data_source.server_url.clone(),
+        revision: 7,
+        schema_version: 8,
+        database_file: "snapshot.db".into(),
+        ..Default::default()
+    };
+    fs::create_dir_all(cache.library_dir("p1")).unwrap();
+    audiolib_db::SqliteProvider::open(&profile.join("library.db"))
+        .unwrap()
+        .backup_library(&cache.database_path(&state))
+        .unwrap();
+    cache.save_state(&state).unwrap();
+    let results = call(root, &["agent", "search", "metal"], None, 0);
+    let asset = results["data"]["results"][0]["asset_ref"].as_str().unwrap();
+    let command = json!({"refs":[asset],"expected_revision":results["data"]["snapshot_revision"],"notes":"test"});
+    for code in ["CONFLICT", "REMOTE_FAILED"] {
+        let result = call(root, &["agent", "edit"], Some(command.clone()), 1);
+        assert_eq!(result["error_code"], code, "{result}");
+    }
+    assert_eq!(writes.load(Ordering::SeqCst), 2);
+    assert_ne!(
+        call(root, &["agent", "info", "--ref", asset], None, 0)["data"]["notes"],
+        "test"
     );
 }

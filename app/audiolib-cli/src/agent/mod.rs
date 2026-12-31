@@ -73,6 +73,8 @@ pub(super) fn main(args: &[String], database: &Option<PathBuf>) -> std::process:
 
 fn code(e: &anyhow::Error) -> &'static str {
     for key in [
+        "INDEX_UPGRADE_REQUIRED",
+        "CONFLICT",
         "PCM_CLIPPING",
         "STALE_ASSET",
         "STALE_SELECTION",
@@ -93,6 +95,16 @@ fn code(e: &anyhow::Error) -> &'static str {
         if e.chain().any(|cause| cause.to_string().starts_with(key)) {
             return key;
         }
+    }
+    if e.chain()
+        .any(|cause| cause.to_string().contains("CONFLICT:"))
+    {
+        return "CONFLICT";
+    }
+    if e.chain()
+        .any(|cause| cause.to_string().contains("INDEX_UPGRADE_REQUIRED:"))
+    {
+        return "INDEX_UPGRADE_REQUIRED";
     }
     match e.downcast_ref::<audiolib_core::Error>() {
         Some(audiolib_core::Error::Validation(_)) => "INVALID_INPUT",
@@ -143,13 +155,20 @@ fn execute(
         "audio_tools" => return similarity::tools(),
         "audio_style_status" => return similarity::model_status(input["verify"] == true),
         "describe" => return api::describe(input["operation"].as_str().unwrap()),
+        "skill" if input["action"] != "export" => {
+            return skill::status(string(input, "destination")?);
+        }
         "skill" => return skill::export(string(input, "destination")?, input["bind_cli"] == true),
         "suggest" => {
-            return Ok(json!(search::suggest(
-                &AppConfig::load_for_agent()?,
-                input,
-                cancel
-            )?));
+            let plan = search::suggest(&AppConfig::load_for_agent()?, input, cancel)?;
+            let queries = plan
+                .queries
+                .iter()
+                .map(|q| json!({"text":q.text,"kind":q.kind,"layer":q.layer}))
+                .collect::<Vec<_>>();
+            let mut data = json!(plan);
+            data["search"] = json!({"stdin":{"queries":queries}});
+            return Ok(data);
         }
         "capabilities" => {
             let config = AppConfig::load_for_agent();
@@ -163,7 +182,7 @@ fn execute(
                 .is_some_and(|store| store.selected().is_some());
             return Ok(
                 json!({"version":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,
-                "operations":api::OPS,"audio_similarity":{"version":1,"discovery":"audio_tools","analysis_opt_in":true,"review_provider":null},"dsp":dsp::summary(),"desktop":info,"configured_profile":ai,"offline_ai":true,
+                "operations":api::OPS,"skill":skill::identity(),"search_entrypoint":"search","audio_similarity":{"version":1,"discovery":"audio_tools","analysis_opt_in":true,"review_provider":null},"dsp":dsp::summary(),"desktop":info,"configured_profile":ai,"offline_ai":true,
                 "sources":config.as_ref().ok().map(source::libraries),"config_readable":config.is_ok(),
                 "limits":{"input_bytes":1048576,"queries":12,"query_chars":500,"limit":500,"exports":100,"edits":100,"waveform_buckets":2048,"waveform_channel_buckets":32768}}),
             );
@@ -317,7 +336,11 @@ fn execute(
         "history" => lib.history(input["kind"] == "scans", limit, offset),
         "build-peaks" => reapeaks::build(&lib, input, cancel),
         "waveform" => waveform::run(&lib, input, cancel),
-        "info" => Ok(json!(lib.record(string(input, "ref")?)?)),
+        "info" => {
+            let mut file = json!(lib.record(string(input, "ref")?)?);
+            file["snapshot_revision"] = json!(lib.state.as_ref().map(|s| s.revision));
+            Ok(file)
+        }
         "probe" | "resolve" | "export" => assets::run(&lib, op, input, cancel),
         "theme" => theme::run(&lib, input, limit, offset, cancel),
         "edit" => lib.edit(input),

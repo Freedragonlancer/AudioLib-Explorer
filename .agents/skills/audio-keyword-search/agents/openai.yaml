@@ -1,6 +1,6 @@
 interface:
   display_name: "Audio Keyword Search"
   short_description: "根据声音意图自主构思检索词，探索不同材质和替代声源"
-  default_prompt: "用 $audio-keyword-search 为冰面裂开的声音找一些可直接检索的词。"
+  default_prompt: "用 $audio-keyword-search 把我描述的听感转成适合音效库的专业检索词，选词和创意方向由你判断。"
 policy:
   allow_implicit_invocation: true

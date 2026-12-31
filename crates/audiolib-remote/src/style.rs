@@ -256,7 +256,7 @@ impl Target<'_> {
     }
     fn coverage(self, scope: Option<&str>) -> Result<Coverage> {
         match self {
-            Self::Local(db, _) => match db.migrate_timbre(None)? {
+            Self::Local(db, _) => match db.inspect_timbre(None)? {
                 Some(index) => index.style_status_in(scope),
                 None if scope.is_none() => Ok(Coverage {
                     model: active_model().into(),

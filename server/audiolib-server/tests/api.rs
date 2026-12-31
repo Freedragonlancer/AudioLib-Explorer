@@ -1889,6 +1889,43 @@ async fn patch_metadata_returns_the_record_and_bumps_the_revision_once() {
 }
 
 #[tokio::test]
+async fn batch_metadata_rejects_stale_agent_without_partial_changes() {
+    let f = fixture();
+    let door = audio_id(&f, "door.wav");
+    let other = audio_id(&f, "flyby_01.wav");
+    let revision = library_revision(&f.state).await;
+    let path = "/api/v1/audio/metadata/batch/conditional";
+    let request = |ids: Vec<i64>, tags: &str| {
+        serde_json::json!({"expected_revision":revision,"request":{"ids":ids,"patch":{"tags":tags},"tag_mode":"replace"}}).to_string()
+    };
+    let first = send_json(
+        &f.state,
+        Method::POST,
+        path,
+        Some(&request(vec![door], "kept")),
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let stale = send_json(
+        &f.state,
+        Method::POST,
+        path,
+        Some(&request(vec![door, other], "stale")),
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let error: serde_json::Value = json(stale).await;
+    assert_eq!(error["error_code"], "CONFLICT");
+    assert_eq!(f.state.audio(door).unwrap().tags, "kept");
+    assert_eq!(f.state.audio(other).unwrap().tags, "");
+    assert_eq!(library_revision(&f.state).await, revision + 1);
+    let bad = send_json(&f.state, Method::POST, path, Some("{}"), Some(TOKEN)).await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn batch_metadata_returns_the_report_and_changed_files_in_request_order() {
     let f = fixture();
     let door = audio_id(&f, "door.wav");

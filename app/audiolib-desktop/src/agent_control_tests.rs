@@ -219,6 +219,12 @@ fn child_actions() {
         },
         ..Default::default()
     };
+    let wrong_scope = request(
+        &f,
+        json!({"command":"agent","action":"edit_at","expected_revision":1,"source_key":key,"refs":[reference],"request":batch}),
+    );
+    assert_eq!(wrong_scope["success"], false);
+    assert!(!f.provider.get_audio(id).unwrap().favorite);
     let response = request(
         &f,
         json!({"command":"agent","action":"edit","source_key":key,"refs":[reference],"request":batch}),

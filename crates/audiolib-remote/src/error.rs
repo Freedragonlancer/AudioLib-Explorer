@@ -306,6 +306,10 @@ impl RemoteError {
             (_, "MANAGE_FORBIDDEN") => Self::Forbidden(message),
             (_, "HOST_FORBIDDEN") => Self::HostForbidden(message),
             (_, "ADMIN_LAN_ONLY") => Self::AdminLanOnly(message),
+            (409, "CONFLICT") => Self::Busy {
+                message: "CONFLICT: refresh the library and review changes before editing".into(),
+                retry_after: None,
+            },
             // Before the generic 409 arm; other 409 codes stay `Busy`.
             (_, "SCAN_STATE") => Self::ScanState(message),
             (_, "JOB_STATE") => Self::JobState(message),

@@ -166,6 +166,24 @@ impl Index {
             .map_err(db_error)?;
         Ok(())
     }
+    pub(super) fn read_connection(&self) -> Result<Connection> {
+        let conn = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(db_error)?;
+        conn.busy_timeout(Duration::from_secs(3))
+            .map_err(db_error)?;
+        conn.pragma_update(None, "trusted_schema", false)
+            .map_err(db_error)?;
+        let version = schema(&conn)?;
+        if check(&conn, &self.owner, version)? != timbre::VERSION || version != SCHEMA {
+            return Err(Error::Validation(
+                "INDEX_UPGRADE_REQUIRED: DSP index needs an explicit build".into(),
+            ));
+        }
+        Ok(conn)
+    }
     pub(super) fn connection(&self) -> Result<Connection> {
         let conn = self.connect(false)?;
         if schema(&conn)? != SCHEMA || check(&conn, &self.owner, SCHEMA)? != timbre::VERSION {
@@ -175,12 +193,12 @@ impl Index {
     }
     /// Legacy bit retained for format compatibility. It no longer authorizes background scans.
     pub fn enabled(&self) -> Result<bool> {
-        self.connection()?
+        self.read_connection()?
             .query_row("SELECT enabled FROM timbre_meta", [], |r| r.get(0))
             .map_err(db_error)
     }
     pub(super) fn counts(&self, p: &mut Progress) -> Result<()> {
-        let conn = self.connection()?;
+        let conn = self.read_connection()?;
         let (n, h, t): (i64, i64, i64) = conn
             .query_row(
                 "SELECT files,head_bytes,tail_bytes FROM timbre_meta",

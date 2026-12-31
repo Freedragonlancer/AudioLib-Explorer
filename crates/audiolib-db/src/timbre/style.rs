@@ -108,6 +108,26 @@ impl Index {
         }
         Ok(())
     }
+    pub(super) fn style_reader(&self) -> Result<Connection> {
+        let conn = Connection::open_with_flags(
+            self.style_path(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(db_error)?;
+        conn.busy_timeout(Duration::from_secs(4))
+            .map_err(db_error)?;
+        conn.pragma_update(None, "trusted_schema", false)
+            .map_err(db_error)?;
+        let version = conn
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .map_err(db_error)?;
+        if check_schema(&conn, &self.owner, version)?.1 != timbre::VERSION || version != VERSION {
+            return Err(Error::Validation(
+                "INDEX_UPGRADE_REQUIRED: Style index needs an explicit build".into(),
+            ));
+        }
+        self.attach_dsp(conn)
+    }
     pub(super) fn style_connection(&self) -> Result<Connection> {
         let path = self.style_path();
         let new = !path.try_exists()?;
@@ -163,8 +183,11 @@ impl Index {
             c.execute_batch("PRAGMA journal_mode=WAL;")
                 .map_err(db_error)?;
         }
+        self.attach_dsp(c)
+    }
+    fn attach_dsp(&self, c: Connection) -> Result<Connection> {
         // Only attach this provider's validated DSP store. No user or HTTP path enters SQL.
-        drop(self.connection()?);
+        drop(self.read_connection()?);
         c.execute(
             "ATTACH DATABASE ?1 AS dsp",
             [self.path.to_str().ok_or_else(invalid)?],
@@ -223,7 +246,7 @@ impl Index {
     /// Limit the denominator to the same immutable plan as a specific DSP build.
     pub fn style_status_in(&self, job: Option<&str>) -> Result<api::Coverage> {
         if !self.style_path().try_exists()? {
-            let conn = self.connection()?;
+            let conn = self.read_connection()?;
             let (first, last) = self.bind_selection(&conn, job)?;
             let total:i64=if job.is_some(){
                 conn.query_row("SELECT coalesce(sum(length(heads)),0)/?1 FROM sounds WHERE id BETWEEN ?2 AND ?3 AND in_build(id)", params![codec::FULL as i64,first,last],|r|r.get(0))
@@ -236,7 +259,7 @@ impl Index {
                 ..Default::default()
             });
         }
-        let mut conn = self.style_connection()?;
+        let mut conn = self.style_reader()?;
         let (first, last) = self.bind_selection(&conn, job)?;
         let c = conn.transaction().map_err(db_error)?;
         let (indexed,leased,quiet):(i64,i64,i64)=c.query_row("SELECT coalesce(sum(length(e.data)/?1),0),coalesce(sum(CASE WHEN e.expires>?2 THEN e.quota ELSE 0 END),0),coalesce(sum(length(e.quiet)/2),0)
@@ -830,7 +853,7 @@ impl Index {
         cancel: &AtomicBool,
     ) -> Result<api::Seed> {
         let row = if self.style_path().try_exists()? {
-            indexed(&self.style_connection()?, item.id)?
+            indexed(&self.style_reader()?, item.id)?
         } else {
             None
         };
@@ -885,7 +908,7 @@ impl Index {
             verified_file(db, item.id, &item.stamp, None, &open)?;
             candidates.omit.push(item.id);
         }
-        let mut c = self.style_connection()?;
+        let mut c = self.style_reader()?;
         let tx = c.transaction().map_err(db_error)?;
         let rows = self.bank128(&tx, cancel)?;
         if rows.is_empty() {
@@ -1079,6 +1102,11 @@ mod tests {
         )
         .unwrap();
         drop(old);
+        let before = std::fs::read(idx.style_path()).unwrap();
+        assert!(
+            matches!(idx.style_status(),Err(Error::Validation(ref message)) if message.starts_with("INDEX_UPGRADE_REQUIRED"))
+        );
+        assert_eq!(std::fs::read(idx.style_path()).unwrap(), before);
         let conn = idx.style_connection().unwrap();
         let (raw, quiet, epoch): (Vec<u8>, Vec<u8>, i64) = conn
             .query_row(

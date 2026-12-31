@@ -9,6 +9,7 @@ macro_rules! files{
 const FILES: &[(&str, &str)] = files!(
     "agents/openai.yaml",
     "references/semantic-search.md",
+    "references/keyword-prompt.md",
     "references/waveform.md",
     "references/sound-design.md",
     "references/dsp.md",
@@ -81,5 +82,89 @@ pub(super) fn export(root: &str, bind_cli: bool) -> Result<Value> {
     }
     Ok(
         json!({"directory":dest.canonicalize()?,"files":FILES.len()+usize::from(bind_cli),"bound":bind_cli}),
+    )
+}
+
+// Hash the embedded, distributable text only. CRLF checkout policy and private
+// local-cli.json bindings must not change the identity of the public guide.
+fn digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{:x}",
+        Sha256::digest(text.replace("\r\n", "\n").as_bytes())
+    )
+}
+
+pub(super) fn identity() -> Value {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for &(name, text) in FILES {
+        hash.update(name.as_bytes());
+        hash.update([0]);
+        hash.update(digest(text));
+    }
+    json!({"version":env!("CARGO_PKG_VERSION"),"api_version":1,"files":FILES.len(),
+        "sha256":format!("{:x}",hash.finalize()),"catalog_revision":super::dsp::summary()["catalog_revision"]})
+}
+
+// Never read through a linked package or a linked managed text file. Ignore
+// extra files, including personal notes, credentials and executable bindings.
+fn present(path: &Path, directory: bool) -> Result<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            meta.file_attributes() & 0x400 == 0,
+            "INVALID_INPUT: linked skill entry"
+        );
+    }
+    ensure!(
+        if directory {
+            meta.is_dir()
+        } else {
+            meta.is_file()
+        },
+        "INVALID_INPUT: unexpected skill entry"
+    );
+    Ok(true)
+}
+
+pub(super) fn status(root: &str) -> Result<Value> {
+    use std::io::Read;
+    let dir = Path::new(root).join("audiolib-explorer");
+    let installed = present(&dir, true)?;
+    let mut missing = Vec::new();
+    let mut different = Vec::new();
+    for &(name, expected) in FILES {
+        let mut path = dir.clone();
+        let mut exists = installed;
+        let mut components = Path::new(name).components().peekable();
+        while let Some(part) = components.next() {
+            path.push(part);
+            if !exists || !present(&path, components.peek().is_some())? {
+                exists = false;
+                break;
+            }
+        }
+        if !exists {
+            missing.push(name);
+            continue;
+        }
+        let mut actual = Vec::new();
+        fs::File::open(path)?
+            .take((2 * expected.len() + 1) as u64)
+            .read_to_end(&mut actual)?;
+        if !std::str::from_utf8(&actual).is_ok_and(|s| digest(s) == digest(expected)) {
+            different.push(name);
+        }
+    }
+    Ok(
+        json!({"installed":installed,"matches":missing.is_empty()&&different.is_empty(),
+        "missing":missing,"different":different,"embedded":identity()}),
     )
 }

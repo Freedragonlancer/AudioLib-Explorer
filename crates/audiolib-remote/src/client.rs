@@ -1316,6 +1316,22 @@ impl RemoteClient {
         self.write("POST", "/design-themes", Some(&serde_json::json!(request)))
     }
 
+    /// Submit an Agent batch only against the exact reviewed revision. Never retry via legacy POST.
+    pub(crate) fn conditional_batch(
+        &self,
+        request: &audiolib_core::BatchMetadataRequest,
+        expected_revision: u64,
+    ) -> Result<BatchWrite> {
+        request
+            .validate()
+            .map_err(|e| RemoteError::Validation(e.to_string()))?;
+        self.write(
+            "POST",
+            "/audio/metadata/batch/conditional",
+            Some(&serde_json::json!({"request":request,"expected_revision":expected_revision})),
+        )
+    }
+
     /// `POST /audio/metadata/batch` (one server transaction; any unknown id → `404`).
     pub fn batch_metadata(
         &self,

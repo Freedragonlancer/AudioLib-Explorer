@@ -2,6 +2,7 @@
 //! One vocabulary for JSON input, command-line flags and capability discovery.
 use super::*;
 use std::io::Read;
+mod contract;
 
 pub(super) const OPS: &[&str] = &[
     "dsp",
@@ -54,6 +55,21 @@ fn page(fields: &mut Value) {
 }
 
 pub(super) fn describe(op: &str) -> Result<Value> {
+    let mut description = contract_for(op)?;
+    if op == "search" {
+        // Only return the optional guide on discovery. It never enters search
+        // input, local recommendations, or configured provider requests.
+        description["keyword_prompt"] = json!(
+            include_str!(
+                "../../../../.agents/skills/audiolib-explorer/references/keyword-prompt.md"
+            )
+            .trim()
+        );
+    }
+    Ok(description)
+}
+
+fn contract_for(op: &str) -> Result<Value> {
     ensure!(
         OPS.contains(&op),
         "Unknown operation. Use agent capabilities"
@@ -172,8 +188,9 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                 "album":s,"album_id":i,"include_tags":refs,"exclude_tags":refs,"tag_contains":s,"color":s,"favorites_only":b,"tagged_only":b,
                 "visibility":{"type":"string","enum":["present","all","missing"]}}),
                 );
+                f["filters"]["properties"]["design_theme_id"] = json!({"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$","description":"Favorite label ID from theme list on this source. Applied before counting and pagination."});
                 f["filters"]["description"] = json!(
-                    "favorites_only selects starred files across favorite labels. include_tags and exclude_tags match file tags. For one favorite label, use theme show and intersect asset_ref values on the same source."
+                    "favorites_only selects starred files across favorite labels. include_tags and exclude_tags match file tags. Use design_theme_id for one favorite label."
                 );
                 out = json!({"type":"object","required":["source_key","results","groups","returned_count"],"properties":{
                     "results":{"type":"array","items":{"type":"object","required":["asset_ref","filename","matched_queries"],
@@ -216,15 +233,18 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                 );
                 f["cursor"] = s.clone();
                 let mut group = object(
-                    json!({"text":keyword,"kind":{"type":"string","enum":["main","layer"]},"layer":{"type":"string"}}),
+                    json!({"text":keyword,"kind":{"type":"string","enum":["main","layer"]},"layer":{"type":"string","maxLength":40}}),
                 );
                 group["required"] = json!(["text"]);
+                group["if"] = json!({"required":["kind"],"properties":{"kind":{"const":"layer"}}});
+                group["then"] =
+                    json!({"required":["layer"],"properties":{"layer":{"pattern":r"\S"}}});
                 f["queries"] = json!({"type":"array","items":group,"maxItems":12,"minItems":1});
                 example = json!({"queries":[{"text":"ice crack"},{"text":"crystal shimmer","kind":"layer","layer":"tail"}],"limit":10});
             } else {
                 required.push("intent");
                 f["layers"] = b.clone();
-                f["engine"] = json!({"type":"string","enum":["offline","configured"]});
+                f["engine"] = json!({"type":"string","enum":["offline","configured"],"description":"Optional explicit planning only. Agents should normally compose their own query groups and call search directly. Configured may send text and incur charges."});
                 example = json!({"intent":"科幻爆炸","engine":"offline","layers":true});
             }
         }
@@ -356,6 +376,9 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                 f[key] = json!({"type":"string"});
             }
             f["favorite"] = b.clone();
+            f["color"]["pattern"] = json!("^(#[0-9a-fA-F]{6})?$");
+            f["expected_revision"] = json!({"type":"integer","minimum":0,"description":"Required for remote writes. Use the snapshot_revision you reviewed. Omit for a local library."});
+            f["dry_run"] = json!({"type":"boolean","description":"Inspect current values and proposed patch without sending writes."});
             f["tag_mode"] = json!({"type":"string","enum":["append","remove","replace"]});
             example = json!({"refs":["<asset_ref>"],"tags":"review","tag_mode":"append"});
         }
@@ -363,8 +386,8 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             required.push("action");
             f["action"] = json!({"type":"string","enum":["status","play","pause","stop","seek","volume","audition"]});
             f["ref"] = s.clone();
-            f["volume"] = n.clone();
-            f["seconds"] = n.clone();
+            f["volume"] = json!({"type":"number","minimum":0,"maximum":1});
+            f["seconds"] = json!({"type":"number","minimum":0});
             f["rate"] = n.clone();
             f["pitch"] = n.clone();
             f["mono"] = b.clone();
@@ -418,7 +441,7 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             example = json!({"path":"Sounds"});
         }
         "skill" => {
-            f["action"] = json!({"type":"string","enum":["export"]});
+            f["action"] = json!({"type":"string","enum":["export","status","check"],"description":"status/check compares managed files in <destination>/audiolib-explorer without reading local bindings or replacing files. export requires a fresh directory."});
             f["destination"] = s;
             f["bind_cli"] = b;
             required.extend(["action", "destination"]);
@@ -481,14 +504,21 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             out["required"] = json!(["version", "operations", "platform", "limits", "offline_ai"])
         }
         "describe" => {
-            out["required"] = json!(["operation", "input_schema", "output_schema", "example"])
+            out["required"] = json!(["operation", "input_schema", "output_schema", "example"]);
+            out["properties"] = json!({"keyword_prompt":{"type":"string","description":"Optional sound-design guidance for search. Adapt or skip it."}});
         }
         "history" => out = json!({"type":"array","items":{"type":"object"}}),
-        "suggest" => out["required"] = json!(["intent", "queries"]),
+        "suggest" => {
+            out["required"] = json!(["intent", "queries", "search"]);
+            out["properties"] = json!({"search":{"type":"object","required":["stdin"],"description":"Pass search.stdin to search. Preserve your own source and filters."}});
+        }
         "folders" | "albums" => out["required"] = json!([op]),
-        "skill" => out["required"] = json!(["directory", "files"]),
+        "skill" => {
+            out["oneOf"] = json!([{"required":["directory","files"]},{"required":["installed","matches","missing","different","embedded"]}])
+        }
         _ => {}
     }
+    contract::complete(op, &mut schema, &mut out);
     Ok(
         json!({"operation":op,"input_schema":schema,"example":example,
         "output_schema":{"type":"object","required":["api_version","success","data","error_code","request_id","warnings","execution_time_ms"],
@@ -533,7 +563,14 @@ fn validate(v: &Value, spec: &Value) -> Result<()> {
             );
         }
         Some("boolean") => ensure!(v.is_boolean(), "Expected a boolean"),
-        Some("number") => ensure!(v.is_number(), "Expected a number"),
+        Some("number") => {
+            let value = v.as_f64().context("Expected a number")?;
+            ensure!(
+                spec["minimum"].as_f64().is_none_or(|min| value >= min)
+                    && spec["maximum"].as_f64().is_none_or(|max| value <= max),
+                "Out of range"
+            );
+        }
         _ => {
             let t = v.as_str().context("Expected a string")?;
             ensure!(
@@ -555,7 +592,7 @@ fn validate(v: &Value, spec: &Value) -> Result<()> {
 /// Parse flags with the same allowlist as the JSON input. No shell evaluation.
 pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
     let op = args.first().map(String::as_str).unwrap_or("capabilities");
-    let description = describe(op)?;
+    let description = contract_for(op)?;
     let spec = &description["input_schema"];
     let mut input = json!({});
     let mut words = args.iter().skip(1).peekable();
@@ -675,69 +712,51 @@ pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
             );
         }
     }
-    if op == "theme" {
-        let (fields, needed): (&[&str], &[&str]) = match input["action"].as_str() {
-            Some("show") => (&["id", "limit", "offset"], &["id"]),
-            Some("create") => (&["name"], &["name"]),
-            Some("rename") => (&["id", "name"], &["id", "name"]),
-            Some("delete") => {
-                ensure!(
-                    input["confirm"] == true,
-                    "Deleting a theme requires --confirm"
-                );
-                (&["id", "confirm"], &["id"])
-            }
-            Some("add" | "remove") => (&["id", "refs"], &["id", "refs"]),
-            _ => (&[], &[]),
-        };
-        for field in needed {
-            ensure!(input.get(field).is_some(), "Missing {field}");
-        }
-        for key in input.as_object().unwrap().keys() {
+    contract::check_action(&input, spec)?;
+    if op == "search" {
+        ensure!(
+            input.get("query").is_some() != input.get("queries").is_some(),
+            "Supply query or queries"
+        );
+        for group in input["queries"].as_array().into_iter().flatten() {
             ensure!(
-                key == "action" || key == "source" || fields.contains(&key.as_str()),
-                "Unexpected theme field {key}"
+                group["kind"] != "layer"
+                    || group["layer"]
+                        .as_str()
+                        .is_some_and(|v| !v.trim().is_empty()),
+                "Layer queries need a nonempty layer"
             );
         }
     }
-    if matches!(op, "desktop" | "playback") {
-        let action = input["action"].as_str().unwrap();
-        let fields: &[&str] = match action {
-            "select" | "play" => &["ref", "source"],
-            "show" => &["query", "source"],
-            "job" | "cancel" => &["job_id"],
-            "seek" => &["seconds"],
-            "volume" => &["volume"],
-            "audition" => &["pitch", "rate", "mono", "repeat"],
-            _ => &[],
-        };
-        for key in input.as_object().unwrap().keys() {
-            ensure!(
-                key == "action" || fields.contains(&key.as_str()),
-                "Unexpected field {key} for {action}"
-            );
-        }
-        match action {
-            "select" | "job" | "cancel" | "volume" | "seek" => {
-                ensure!(!input[fields[0]].is_null(), "Missing {}", fields[0]);
-            }
-            "play" if !input["source"].is_null() => {
-                ensure!(!input["ref"].is_null(), "Specify ref with source")
-            }
-            "show" => {
-                for q in input["query"].as_array().context("Missing query")? {
-                    audiolib_core::ai_search::validate_ai_query(q.as_str().unwrap())?;
-                }
-            }
-            _ => {}
-        }
-        if let Some(volume) = input["volume"].as_f64() {
-            ensure!((0.0..=1.0).contains(&volume), "Volume must be 0..=1");
-        }
+    if let Some(id) = input["filters"]["design_theme_id"].as_str() {
+        audiolib_core::design_theme::validate_id(id)?;
+    }
+    if op == "edit" {
         ensure!(
-            input["seconds"].as_f64().is_none_or(|s| s >= 0.),
-            "Seek time must be nonnegative"
+            ["tags", "notes", "favorite", "color"]
+                .iter()
+                .any(|key| input.get(key).is_some()),
+            "Missing annotation fields"
         );
+    }
+    if matches!(
+        op,
+        "audio_compare" | "audio_preview_batch" | "audio_analyze"
+    ) {
+        let clips = usize::from(input.get("asset_ref").is_some())
+            + ["items", "paths", "refs"]
+                .iter()
+                .map(|k| input[*k].as_array().map_or(0, Vec::len))
+                .sum::<usize>();
+        ensure!(
+            (1..=12).contains(&clips) && (op != "audio_compare" || clips >= 2),
+            "Expected 1–12 clips or at least two to compare"
+        );
+    }
+    if op == "desktop" && input["action"] == "show" {
+        for q in input["query"].as_array().context("Missing query")? {
+            audiolib_core::ai_search::validate_ai_query(q.as_str().unwrap())?;
+        }
     }
     Ok((op, input))
 }

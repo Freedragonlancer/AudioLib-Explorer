@@ -203,7 +203,7 @@ try {
     Copy-Item -LiteralPath $validator,(Join-Path $PSScriptRoot 'package-agent-skill.ps1') -Destination $tools
     $pack = Join-Path $tools 'package-agent-skill.ps1'
     $fixtureFiles = @('SKILL.md','agents/openai.yaml','references/asset-export.md',
-        'references/cli-api.md','references/desktop-control.md','references/semantic-search.md',
+        'references/cli-api.md','references/desktop-control.md','references/semantic-search.md', 'references/keyword-prompt.md',
         'references/waveform.md','references/sound-design.md','references/dsp.md','references/envelopes.md',
         'audio-process/references/constructive-dsp.md', 'audio-process/references/corrective-dsp.md',
         'audio-process/references/creative-dsp.md', 'audio-process/references/effect-chain-recipes.md',
