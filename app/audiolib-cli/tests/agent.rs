@@ -647,6 +647,18 @@ fn discovery_validation_and_skill_are_library_independent() {
     );
     let skill = root.join("skills/audiolib-explorer");
     assert!(skill.join("SKILL.md").is_file());
+    let guidance = fs::read_to_string(skill.join("references/keyword-prompt.md")).unwrap();
+    assert!(!guidance.trim().is_empty());
+    let search = call(root, &["agent", "describe", "search"], None, 0);
+    assert_eq!(search["data"]["keyword_prompt"], guidance.trim());
+    assert!(
+        search["data"]["input_schema"]["properties"]
+            .get("keyword_prompt")
+            .is_none()
+    );
+    let other = call(root, &["agent", "describe", "index"], None, 0);
+    assert!(other["data"].get("keyword_prompt").is_none());
+    assert!(!root.join("profile").exists());
     assert!(skill.join("audio-process/SKILL.md").is_file());
     for guide in ["sound-design.md", "waveform.md", "dsp.md", "envelopes.md"] {
         assert!(skill.join("references").join(guide).is_file());
@@ -2709,6 +2721,22 @@ fn action_contracts_and_direct_queries_work_without_personal_state() {
     let root = temp.path();
     for (op, args) in [
         ("theme", json!({"action":"show"})),
+        (
+            "search",
+            json!({"queries":[{"text":"click","kind":"layer"}]}),
+        ),
+        (
+            "search",
+            json!({"queries":[{"text":"click","kind":"layer","layer":"  "}]}),
+        ),
+        (
+            "search",
+            json!({"queries":[{"text":"click","layer":"x".repeat(41)}]}),
+        ),
+        (
+            "search",
+            json!({"query":["click"],"queries":[{"text":"snap"}]}),
+        ),
         ("audio_compare", json!({"asset_ref":"only-one"})),
         ("edit", json!({"refs":["no-changes"]})),
         (

@@ -55,6 +55,21 @@ fn page(fields: &mut Value) {
 }
 
 pub(super) fn describe(op: &str) -> Result<Value> {
+    let mut description = contract_for(op)?;
+    if op == "search" {
+        // Only return the optional guide on discovery. It never enters search
+        // input, local recommendations, or configured provider requests.
+        description["keyword_prompt"] = json!(
+            include_str!(
+                "../../../../.agents/skills/audiolib-explorer/references/keyword-prompt.md"
+            )
+            .trim()
+        );
+    }
+    Ok(description)
+}
+
+fn contract_for(op: &str) -> Result<Value> {
     ensure!(
         OPS.contains(&op),
         "Unknown operation. Use agent capabilities"
@@ -218,9 +233,12 @@ pub(super) fn describe(op: &str) -> Result<Value> {
                 );
                 f["cursor"] = s.clone();
                 let mut group = object(
-                    json!({"text":keyword,"kind":{"type":"string","enum":["main","layer"]},"layer":{"type":"string"}}),
+                    json!({"text":keyword,"kind":{"type":"string","enum":["main","layer"]},"layer":{"type":"string","maxLength":40}}),
                 );
                 group["required"] = json!(["text"]);
+                group["if"] = json!({"required":["kind"],"properties":{"kind":{"const":"layer"}}});
+                group["then"] =
+                    json!({"required":["layer"],"properties":{"layer":{"pattern":r"\S"}}});
                 f["queries"] = json!({"type":"array","items":group,"maxItems":12,"minItems":1});
                 example = json!({"queries":[{"text":"ice crack"},{"text":"crystal shimmer","kind":"layer","layer":"tail"}],"limit":10});
             } else {
@@ -486,7 +504,8 @@ pub(super) fn describe(op: &str) -> Result<Value> {
             out["required"] = json!(["version", "operations", "platform", "limits", "offline_ai"])
         }
         "describe" => {
-            out["required"] = json!(["operation", "input_schema", "output_schema", "example"])
+            out["required"] = json!(["operation", "input_schema", "output_schema", "example"]);
+            out["properties"] = json!({"keyword_prompt":{"type":"string","description":"Optional sound-design guidance for search. Adapt or skip it."}});
         }
         "history" => out = json!({"type":"array","items":{"type":"object"}}),
         "suggest" => {
@@ -573,7 +592,7 @@ fn validate(v: &Value, spec: &Value) -> Result<()> {
 /// Parse flags with the same allowlist as the JSON input. No shell evaluation.
 pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
     let op = args.first().map(String::as_str).unwrap_or("capabilities");
-    let description = describe(op)?;
+    let description = contract_for(op)?;
     let spec = &description["input_schema"];
     let mut input = json!({});
     let mut words = args.iter().skip(1).peekable();
@@ -694,6 +713,21 @@ pub(super) fn parse(args: &[String]) -> Result<(&str, Value)> {
         }
     }
     contract::check_action(&input, spec)?;
+    if op == "search" {
+        ensure!(
+            input.get("query").is_some() != input.get("queries").is_some(),
+            "Supply query or queries"
+        );
+        for group in input["queries"].as_array().into_iter().flatten() {
+            ensure!(
+                group["kind"] != "layer"
+                    || group["layer"]
+                        .as_str()
+                        .is_some_and(|v| !v.trim().is_empty()),
+                "Layer queries need a nonempty layer"
+            );
+        }
+    }
     if let Some(id) = input["filters"]["design_theme_id"].as_str() {
         audiolib_core::design_theme::validate_id(id)?;
     }

@@ -23,7 +23,7 @@ pub(super) fn complete(op: &str, input: &mut Value, out: &mut Value) {
     match op {
         "search" => {
             input["description"] = json!(
-                "Default entry point. Compose independent query groups directly from the user's request. No planning command is required."
+                "Default text search. Use your own sound-design judgment and library vocabulary. The keyword_prompt in describe search is optional. No planning command is required."
             );
         }
         "suggest" | "ai-search" => {

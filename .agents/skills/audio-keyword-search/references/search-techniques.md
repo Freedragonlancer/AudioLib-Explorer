@@ -1,18 +1,18 @@
 # 声音设计关键词技巧
 
-以下是资料归纳与本项目适配，不代表实库召回测试。社区经验用于提供创意方向；UCS 用于分类统一；编辑配方不属于 UCS 官方列表。
+以下例子按需借用，可以另选思路。真实命中取决于音库。UCS 用于分类，创意联想来自社区经验与编辑实践。
 
 | 技巧 | 操作与例子 | 依据 |
 | --- | --- | --- |
-| 先事件，再限定 | `explosion` → `plasma explosion`；每次只增加一个限制，定位哪个词让结果消失 | [PSE 检索指南](https://blog.prosoundeffects.com/how-to-find-the-right-sound-effects) |
+| 先事件，再限定 | `explosion` → `plasma explosion`；可逐步增加限制，看看哪个词改变了结果 | [PSE 检索指南](https://blog.prosoundeffects.com/how-to-find-the-right-sound-effects) |
 | 按可听维度描述 | 对象、动作、材质、节奏、距离、空间分别提取，`footstep gravel` 后再试 `boots gravel` | [PSE 特定音效](https://blog.prosoundeffects.com/how-to-find-a-specific-sound-effect) |
-| 成品与素材双路径 | 找不到完整科幻爆炸，拆为音头、低频、纹理、尾音，各自检索 | [社区分层讨论](https://www.reddit.com/r/sounddesign/comments/qfklal/) |
+| 成品与素材双路径 | 找不到完整科幻爆炸，可单独找缺少的音头、低频、纹理或尾音 | [社区分层讨论](https://www.reddit.com/r/sounddesign/comments/qfklal/) |
 | 同义词轮换 | explosion / blast / detonation 分别查；已有匹配后再加修饰 | [社区分层讨论](https://www.reddit.com/r/sounddesign/comments/qfklal/) |
 | 用途词补充声源词 | `sweetener`、`bowed`、`pneumatic` 可打开设计方向；不是每个库都这样标注 | [社区灵感词](https://www.reddit.com/r/sounddesign/comments/bqjbcr/) |
 | 保留原声源 | 煎炸声可为雨层提供质感，但原声源仍是 frying；创意映射不回写原 Metadata | [AudioPost 讨论](https://www.reddit.com/r/AudioPost/comments/1hcqeah/) |
 | UCS 和普通词双查 | CatID `EXPLDsgn` 是有 UCS 命名的素材的入口；普通库仍查 explosion | [UCS](https://universalcategorysystem.com/) |
 | 描述搜索优先 | 同时利用文件名、描述与已有 Metadata；避免仅凭简短文件名判断素材 | [Metadata 风格指南](https://www.asoundeffect.com/metadata-style-guide/) |
-| 短词与缩写降权 | imp / fs / amb / ele 属于不同程度的简写；先用 impact / footsteps / ambience / electronic | 个人表与编辑适配 |
+| 参考音库缩写 | 库内常用 imp / fs / amb / ele 时可以沿用，或试 impact / footsteps / ambience / electronic | 个人表与编辑适配 |
 | 拼写变体并列 | scifi / sci fi / sci-fi，flyby / fly by / passby 单独尝试；不把变体全 AND 起来 | 个人表与当前解析器 |
 | 先消歧再收窄 | drone=无人机或持续音；close=近距离或关闭；ring=鸣响、戒指或铃响 | 个人表与编辑适配 |
 | 空间不能靠标签保证 | dry / wet 既可能描述混响也可能描述材质；close / distant 是提示，仍需试听 | 个人表与编辑适配 |

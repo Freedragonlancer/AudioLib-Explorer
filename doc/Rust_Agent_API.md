@@ -4,6 +4,10 @@
 
 **默认检索路径**　Agent 根据需求自主构词，直接用 `agent search`。无需先查离线词表，无需运行 `suggest` 或 `ai-search`。用户明确选择内置推荐时才使用相应工具。配置模型可能外发描述并产生费用。
 
+### 可选的自然语言转检索词提示词
+
+`AudioLibCli agent describe search` 会在 `data.keyword_prompt` 返回随 Skill 分发的[参考提示词](../.agents/skills/audiolib-explorer/references/keyword-prompt.md)。可以直接使用、改写或跳过，选择语言、检索角度和分组数量由 Agent 判断。只需要关键词时无需打开音库。查库时传 `query` 或 `queries`，不把提示词作为输入字段。读取提示词不运行推荐模型，也不修改桌面端的自定义提示词。
+
 ## 从 Release 安装 Skill
 
 从 [GitHub Releases](https://github.com/Freedragonlancer/AudioLib-Explorer/releases) 下载与客户端版本匹配的 `AudioLibExplorer-<tag>-cli-skill.zip` 和 `.sha256`。核对 ZIP 的 SHA256 后解压，将整个 `audiolib-explorer` 目录放入支持 Agent Skills 的工具的技能目录。Codex 用户级目录为 `$HOME/.agents/skills/`，安装后应能看到 `$HOME/.agents/skills/audiolib-explorer/SKILL.md`。保留已有的个人配置。
