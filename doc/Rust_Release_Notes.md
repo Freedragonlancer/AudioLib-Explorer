@@ -9,6 +9,8 @@
 
 **升级提示**　使用 Agent 远程编辑前请先将服务端升级到 v1.7.17。旧服务端缺少条件写入接口时，客户端会停止提交，不会自动改用无版本检查的写入方式。
 
+[下载 1.7.17](https://github.com/Freedragonlancer/AudioLib-Explorer/releases/tag/v1.7.17) · [1.7.17 发布记录](Rust_Release_1.7.17.md)
+
 # 1.7.16 全部加入收藏标签与侧栏封面改进
 
 程序 1.7.16 | API /api/v1/ | 本地写 schema 8 | 服务端迁移 schema 9 | 快照兼容 3..=9
